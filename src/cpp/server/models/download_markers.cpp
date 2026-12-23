@@ -16,7 +16,7 @@ namespace {
 // nested in the repository (Moonshine's onnx/tiny).
 fs::path find_manifest(const fs::path& start) {
     for (fs::path dir = start; !dir.empty(); dir = dir.parent_path()) {
-        const fs::path manifest = dir / ".download_manifest.json";
+        const fs::path manifest = dir / kDownloadManifest;
         if (utils::safe_exists(manifest)) return manifest;
         if (dir.parent_path().filename() == "snapshots" || dir == dir.parent_path()) break;
     }

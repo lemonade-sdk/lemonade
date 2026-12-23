@@ -1,5 +1,6 @@
 #pragma once
 
+#include <lemon/cuda_device_selection.h>
 #include <lemon/system_info.h>
 
 #include <algorithm>
@@ -91,14 +92,25 @@ inline GpuMemoryVendor gpu_memory_vendor_for_target(const std::string& backend,
 inline bool gpu_memory_spans_amd_heaps(const std::string& backend,
                                        const std::string& device,
                                        const std::vector<GPUInfo>& nvidia_gpus) {
+    const std::string lower_backend = gpu_memory_ascii_lower(backend);
+    const std::string lower_device = gpu_memory_ascii_lower(device);
+#ifdef _WIN32
+    // On Windows, HIP allocates from dedicated and shared memory like Vulkan
+    // (WDDM manages both); on Linux, ROCm sees only the KFD pool. HIP lists
+    // only AMD GPUs, so an NVIDIA GPU cannot take a ROCm load.
+    if (lower_backend.rfind("rocm", 0) == 0 ||
+        (lower_backend == "system" && lower_device.rfind("rocm", 0) == 0)) {
+        return true;
+    }
+#endif
+    const bool vulkan = lower_backend == "vulkan" || lower_backend == "nathanw" ||
+        (lower_backend == "system" && lower_device.rfind("vulkan", 0) == 0);
+    if (!vulkan) return false;
     // llama.cpp prefers a discrete GPU, and GPUInfo has no Vulkan ordinal to match.
     for (const auto& gpu : nvidia_gpus) {
         if (gpu.available) return false;
     }
-    const std::string lower_backend = gpu_memory_ascii_lower(backend);
-    if (lower_backend == "vulkan" || lower_backend == "nathanw") return true;
-    return lower_backend == "system" &&
-        gpu_memory_ascii_lower(device).rfind("vulkan", 0) == 0;
+    return true;
 }
 
 inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
@@ -153,16 +165,28 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
         auto target = gpu_indices_for_target(device, "ROCm");
         if (target.targets_vendor && !target.valid) return {};
         if (!target.indices.empty()) {
+#ifdef _WIN32
+            const bool probed = std::any_of(devices.begin(), devices.end(),
+                                            [](const GPUInfo* gpu) { return gpu->hip_index >= 0; });
+#else
+            const bool probed = false;
+#endif
             std::vector<GpuMemoryPool> pools;
-            // llama.cpp numbers ROCm devices by HSA-agent order. SystemInfo currently
-            // exposes the iGPU followed by dGPUs, which is the order used here until it
-            // carries a runtime ordinal for each AMD device.
             for (int index : target.indices) {
-                if (index >= static_cast<int>(devices.size())) continue;
-                const auto& gpu = *devices[index];
-                pools.push_back(pool_for(gpu, "AMD ROCm" + std::to_string(index),
+                const GPUInfo* match = nullptr;
+                if (probed) {
+                    for (const GPUInfo* gpu : devices) {
+                        if (gpu->hip_index != index) continue;
+                        if (match) return {};
+                        match = gpu;
+                    }
+                } else if (index < static_cast<int>(devices.size())) {
+                    match = devices[index];
+                }
+                if (!match) continue;
+                pools.push_back(pool_for(*match, "AMD ROCm" + std::to_string(index),
                                          GpuMemoryVendor::Amd,
-                                         &gpu == &amd_igpu));
+                                         match == &amd_igpu));
             }
             return most_constrained(pools);
         }
@@ -176,6 +200,23 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
         return {};
     };
     auto select_nvidia = [&](bool apply_visibility) -> GpuMemoryPool {
+        // Stable UUID selections pin the physical GPU, not its position in the
+        // inherited CUDA visibility mask. Use the same selection as the launcher.
+        if (has_cuda_uuid_selection(device)) {
+            try {
+                const auto selected = resolve_cuda_uuid_selection(device, nvidia_gpus);
+                std::vector<GpuMemoryPool> pools;
+                for (std::size_t i = 0; i < selected.positions.size(); ++i) {
+                    const auto& gpu = nvidia_gpus[selected.positions[i]];
+                    if (gpu.vram_gb <= 0.0) return {};
+                    pools.push_back(pool_for(gpu, "NVIDIA CUDA" + std::to_string(i),
+                                             GpuMemoryVendor::Nvidia));
+                }
+                return most_constrained(pools);
+            } catch (const std::invalid_argument&) {
+                return {};  // Do not silently size against a different GPU.
+            }
+        }
         auto target = gpu_indices_for_target(device, "CUDA");
         if (target.targets_vendor && !target.valid) return {};
         std::vector<const GPUInfo*> visible_gpus;
@@ -247,6 +288,16 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
     if (vendor == GpuMemoryVendor::Nvidia) return select_nvidia(true);
     if (vendor == GpuMemoryVendor::Metal) return select_metal();
 
+    if (has_cuda_uuid_selection(device)) {
+        // A full NVIDIA UUID is unambiguous even if the backend is still auto.
+        // ROCr UUIDs also start with GPU-, so only opt in for a known NVIDIA ID.
+        const auto first = cuda_uuid_ascii_lower(device.substr(0, device.find(',')));
+        for (const auto& gpu : nvidia_gpus) {
+            if (!gpu.uuid.empty() && cuda_uuid_ascii_lower(gpu.uuid) == first) {
+                return select_nvidia(true);
+            }
+        }
+    }
     auto pool = select_amd();
     if (pool.total_gb > 0) return pool;
     pool = select_nvidia(false);

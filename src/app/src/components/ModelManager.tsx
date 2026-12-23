@@ -1,5 +1,5 @@
 import React, { Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import api, { ModelInfo, LoadedModel, PullCallbacks, PullVariantsResult, HFModelResult, ModelRegistryProvider, searchHuggingFace, searchModelScope, friendlyErrorMessage } from '../api';
+import api, { LemonadeRequestError, ModelInfo, LoadedModel, PullCallbacks, PullVariantsResult, HFModelResult, ModelRegistryProvider, searchHuggingFace, searchModelScope, friendlyErrorMessage } from '../api';
 import { copyTextToClipboard } from '../clipboard';
 import { capabilityFromModelInfo, modelCapabilityTags, modelSupportsChatImageInput } from '../modelCapabilities';
 import { Icon } from './Icon';
@@ -10,9 +10,10 @@ import {
   detectHuggingFaceBackend,
   isCompatibleHuggingFaceRecipe,
   isCompatibleHuggingFaceVariantResult,
+  isStrataGguf,
 } from '../features/models/huggingFaceSearch';
 import { DEFAULT_CONTEXT_SIZE } from '../modelConfiguration';
-import { canAddEngineVariant, engineVariantGroups, variantNameTaken, variantSource, type VariantSource } from '../features/models/engineVariants';
+import { canAddEngineVariant, collectCompanionCheckpoints, companionCheckpointFields, engineVariantGroups, modelCompanionCheckpoints, variantNameTaken, variantSource, type VariantSource } from '../features/models/engineVariants';
 import { DownloadListItem, activeDownloadForModel, downloadStore, isDownloadActive } from '../features/downloadManager/downloadStore';
 import { isModelSyncRunning, modelSyncFailureText, modelSyncStore, openServerLogs, type ModelSyncSnapshot } from '../features/models/modelSyncStore';
 import { ModelListPanel, capabilityTagIconTarget, modelIsCustom, modelMatchesBackends, modelMatchesTags, modelMatchesTasks } from './ModelListPanel';
@@ -170,7 +171,9 @@ function implicitCustomModelName(displayName: string, checkpoint: string, fallba
 
 const RECIPE_BADGES: Record<string, string> = {
   llamacpp: 'llama.cpp',
+  strata: 'Strata',
   vllm: 'vLLM',
+  sglang: 'SGLang',
   moonshine: 'Moonshine',
   acestep: 'ACE-Step',
   thinksound: 'ThinkSound',
@@ -184,14 +187,15 @@ const RECIPE_BADGES: Record<string, string> = {
 type CustomRecipeOption = { value: string; recipe: string; backend?: string; label: string; hint: string };
 type CustomCheckpointExample = { key: string; label: string; checkpoint: string; note: string };
 
-function supportsVisionProjectorField(capability: CustomModelCapability): boolean {
-  return capability === 'chat' || capability === 'omni';
-}
 type CustomRecipeSuggestion = { checkpoint: string; note: string; extraCheckpoints?: CustomCheckpointExample[] };
 
-const CUSTOM_LLM_RECIPE_ORDER = ['llamacpp', 'flm', 'ryzenai-llm', 'vllm'];
+const CUSTOM_LLM_RECIPE_ORDER = ['llamacpp', 'strata', 'flm', 'ryzenai-llm', 'vllm', 'sglang'];
 
 const CUSTOM_RECIPE_SUGGESTIONS: Record<string, CustomRecipeSuggestion> = {
+  strata: {
+    checkpoint: 'unsloth/Qwen3.6-35B-A3B-MTP-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf',
+    note: 'Text-only Qwen3.6-35B-A3B GGUF: UD-Q4_K_XL, UD-Q6_K_XL or Q8_0. Shares weights with llama.cpp.',
+  },
   llamacpp: {
     checkpoint: 'unsloth/Qwen3-8B-GGUF:Q4_K_M',
     note: 'GGUF repo plus quantization suffix; Lemonade can download the selected quantization.',
@@ -207,6 +211,10 @@ const CUSTOM_RECIPE_SUGGESTIONS: Record<string, CustomRecipeSuggestion> = {
   vllm: {
     checkpoint: 'Qwen/Qwen3-4B',
     note: 'Upstream Hugging Face transformer checkpoint; vLLM loads the repo directly.',
+  },
+  sglang: {
+    checkpoint: 'Qwen/Qwen3-0.6B',
+    note: 'Hugging Face text checkpoint; Lemonade downloads it and SGLang loads the local copy.',
   },
   flm: {
     checkpoint: 'qwen3-0.6b-FLM',
@@ -297,7 +305,7 @@ const CHAT_RECIPE_OPTIONS: CustomRecipeOption[] = [
 ];
 
 const CUSTOM_RECIPE_OPTIONS: Record<CustomModelCapability, CustomRecipeOption[]> = {
-  chat: CHAT_RECIPE_OPTIONS,
+  chat: [...CHAT_RECIPE_OPTIONS, customRecipeOption('strata', 'Strata', 'Text-only Qwen3.6 GGUF backend')],
   omni: CHAT_RECIPE_OPTIONS,
   classification: [customRecipeOption('onnxruntime', 'ONNX Runtime', 'Text classification through /classify')],
   video: [customRecipeOption('sd-cpp', 'Stable Diffusion', 'Text-to-video generation through /videos')],
@@ -342,8 +350,10 @@ function dedupeRecipeOptions(options: CustomRecipeOption[]): CustomRecipeOption[
 }
 
 const CUSTOM_RECIPE_CAPABILITIES: Record<string, CustomModelCapability[]> = {
+  strata: ['chat'],
   llamacpp: ['chat', 'omni', 'embedding', 'reranking'],
   vllm: ['chat', 'omni'],
+  sglang: ['chat'],
   flm: ['chat', 'omni'],
   'ryzenai-llm': ['chat', 'omni'],
   'sd-cpp': ['image'],
@@ -370,7 +380,9 @@ function recipeCapabilities(recipe: string, backendNames: string[], supportedMod
       'audio-generation': ['audio-generation'],
       '3d': ['model3d'],
     };
-    return [...new Set(supportedModes.flatMap(mode => byMode[String(mode).toLowerCase()] || []))];
+    const capabilities = [...new Set(supportedModes.flatMap(mode => byMode[String(mode).toLowerCase()] || []))];
+    // SGLang starts with --disable-multimodal, so its chat mode takes no images.
+    return recipe === 'sglang' ? capabilities.filter(c => c !== 'omni') : capabilities;
   }
   const explicit = CUSTOM_RECIPE_CAPABILITIES[recipe];
   if (explicit) return explicit;
@@ -519,7 +531,11 @@ const PROVIDER_META: Record<ModelRegistryProvider, { label: string; compactLabel
   },
 };
 
-function remoteVariantCheckpoint(modelId: string, variantName: string, recipe: string): string {
+function remoteVariantCheckpoint(modelId: string, variantName: string, recipe: string, variants?: PullVariantsResult): string {
+  if (recipe === 'strata') {
+    const file = variants?.variants.find(variant => variant.name === variantName)?.primary_file || variantName;
+    return `${modelId}:${file}`;
+  }
   return String(recipe || '').toLowerCase() === 'llamacpp'
     ? `${modelId}:${variantName}`
     : modelId;
@@ -534,6 +550,7 @@ function remoteDefaultModelName(
 ): string {
   const suggested = variants?.suggested_name || modelId.split('/').pop() || modelId;
   const providerScoped = provider === 'modelscope' ? `${suggested}-modelscope` : suggested;
+  if (recipe === 'strata') return `${providerScoped}-${variantName}-Strata`;
   if (String(recipe || '').toLowerCase() !== 'llamacpp' || !variantName) return providerScoped;
   return `${providerScoped}-${variantName}`;
 }
@@ -572,9 +589,7 @@ type CustomModelDraftState = {
   name: string;
   displayName: string;
   checkpoint: string;
-  mmproj: string;
-  imageTextEncoder: string;
-  imageVae: string;
+  companionCheckpoints: Record<string, string>;
   recipe: string;
   capability: CustomModelCapability;
   maxContextWindow: string;
@@ -735,9 +750,7 @@ function createEmptyCustomDraft(mode: CustomFormMode = 'model'): CustomModelDraf
     name: '',
     displayName: '',
     checkpoint: '',
-    mmproj: '',
-    imageTextEncoder: '',
-    imageVae: '',
+    companionCheckpoints: {},
     recipe: isOmniCollection ? 'collection.omni' : 'llamacpp',
     capability: isOmniCollection ? 'omni' : 'chat',
     maxContextWindow: '',
@@ -766,9 +779,7 @@ function customDraftFromModel(model: ModelInfo): CustomModelDraftState {
     name: modelName(model),
     displayName: String(model.display_name || modelName(model)),
     checkpoint: String((model as any).checkpoint || checkpoints.main || ''),
-    mmproj: String((model as any).mmproj || checkpoints.mmproj || ''),
-    imageTextEncoder: String(checkpoints.text_encoder || ''),
-    imageVae: String(checkpoints.vae || ''),
+    companionCheckpoints: modelCompanionCheckpoints(model),
     recipe: String((model as any).recipe || (collection ? 'collection.omni' : 'llamacpp')),
     capability,
     maxContextWindow: String((model as any).max_context_window || ''),
@@ -1104,9 +1115,11 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   const connectionStatus = serverModelState.status;
   const modelsLoading = serverModelState.refreshing && !fullModelStateReady && fastLocalModels.length === 0;
   const [busyModels, setBusyModels] = useState<ReadonlySet<string>>(() => new Set());
-  const markBusy = (name: string) => setBusyModels(prev => new Set(prev).add(name));
+  const connection = api.connectionId;
+  const isCurrentConnection = () => api.connectionId === connection;
+  const markBusy = (name: string) => setBusyModels(prev => isCurrentConnection() ? new Set(prev).add(name) : prev);
   const clearBusy = (name: string) => setBusyModels(prev => {
-    if (!prev.has(name)) return prev;
+    if (!isCurrentConnection() || !prev.has(name)) return prev;
     const next = new Set(prev);
     next.delete(name);
     return next;
@@ -1114,6 +1127,10 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   // Errors are keyed by model so overlapping operations keep each other's
   // messages, and each auto-clear timer removes only the entry it created.
   const [loadErrors, setLoadErrors] = useState<ReadonlyMap<string, { message: string }>>(() => new Map());
+  useEffect(() => api.onServerChange(() => {
+    setBusyModels(new Set());
+    setLoadErrors(new Map());
+  }), []);
   const clearModelError = (name: string, entry?: { message: string }) => setLoadErrors(prev => {
     const current = prev.get(name);
     if (!current || (entry && current !== entry)) return prev;
@@ -1122,6 +1139,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     return next;
   });
   const showModelError = (name: string, message: string, autoClearMs: number | null = 6000) => {
+    if (!isCurrentConnection()) return;
     const entry = { message };
     setLoadErrors(prev => new Map(prev).set(name, entry));
     if (autoClearMs !== null) window.setTimeout(() => clearModelError(name, entry), autoClearMs);
@@ -1586,12 +1604,13 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     recipe: string,
     variants?: PullVariantsResult,
   ): string => {
-    const checkpoint = remoteVariantCheckpoint(modelId, variantName, recipe);
+    const checkpoint = remoteVariantCheckpoint(modelId, variantName, recipe, variants);
     const defaultName = remoteDefaultModelName(provider, modelId, variants, variantName, recipe);
     const lookup = (bareName: string): ModelInfo | null => (
       findCurrentModel(`user.${bareName}`) || findCurrentModel(bareName)
     );
-    const matchesCheckpoint = (info: ModelInfo | null): boolean => modelCheckpoint(info) === checkpoint;
+    const matchesCheckpoint = (info: ModelInfo | null): boolean =>
+      modelCheckpoint(info) === checkpoint && String(info?.recipe || '').toLowerCase() === recipe.toLowerCase();
 
     const existingDefault = lookup(defaultName);
     if (!existingDefault || matchesCheckpoint(existingDefault)) return `user.${defaultName}`;
@@ -1821,42 +1840,40 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
       showExternalModelDeleteNotice(model);
       return;
     }
-    if (modelIsCustom(model) && String((model as any).recipe || '').toLowerCase() === ROUTER_RECIPE) {
+    const custom = modelIsCustom(model);
+    if (custom && String((model as any).recipe || '').toLowerCase() === ROUTER_RECIPE) {
       setRouterDeleteError(null);
       setRouterDeleteCandidate(model);
       return;
     }
-    if (modelIsCustom(model)) {
-      const displayName = model.display_name || name;
-      const message = isCollectionModel(model)
-        ? `Delete Omni collection "${displayName}"? This removes only the collection definition. Component model files will not be removed.`
-        : `Delete custom model "${displayName}"? This removes the model definition and downloaded model files, if present.`;
-      const confirmation = isCollectionModel(model) ? message : `${message}
+    const displayName = model.display_name || name;
+    const collection = custom && isCollectionModel(model);
+    const message = collection
+      ? `Delete Omni collection "${displayName}"? This removes only the collection definition. Component model files will not be removed.`
+      : custom
+        ? `Delete custom model "${displayName}"? This removes the model definition and downloaded model files, if present.`
+        : `Delete the downloaded files for "${displayName}"? If the model is loaded, it will be unloaded first.`;
+    const confirmation = collection ? message : `${message}
 
 ${t('Shared model files are kept while another registration references them.')}`;
-      if (!confirm(confirmation)) return;
-      try {
-        if (!api.isConnected) throw new Error('Connect to the Lemonade server before deleting a custom model.');
-        await api.deleteModel(name);
-        await refresh();
-        setSelectedDetailModelId(current => current === name ? null : current);
-      } catch (err) {
-        console.error('Custom model delete failed:', err);
-      }
-      return;
-    }
-    const confirmation = `Delete "${model.display_name || name}"? This removes the downloaded files. If the model is loaded, it will be unloaded first.`;
-    if (!confirm(`${confirmation}
-
-${t('Shared model files are kept while another registration references them.')}`)) return;
+    if (!confirm(confirmation)) return;
+    clearModelError(name);
     markBusy(name);
     try {
+      if (custom && !api.isConnected) throw new Error('Connect to the Lemonade server before deleting a custom model.');
       await api.deleteModel(name);
+      if (!isCurrentConnection()) return;
       await refresh();
-    } catch (err: any) {
-      console.error('Delete failed:', err);
+      if (custom && isCurrentConnection()) setSelectedDetailModelId(current => current === name ? null : current);
+    } catch (err) {
+      const failure = err as LemonadeRequestError;
+      const reason = failure?.serverMessage === undefined
+        ? friendlyErrorMessage(err)
+        : failure.serverMessage || t('Could not delete {name} (HTTP {status}). Check the server log.', { name, status: String(failure.status) });
+      showModelError(name, reason, null);
+    } finally {
+      clearBusy(name);
     }
-    clearBusy(name);
   };
 
   const handlePull = async (model: ModelInfo) => {
@@ -1974,7 +1991,7 @@ ${t('Shared model files are kept while another registration references them.')}`
       await handlePull(registeredModel);
       return;
     }
-    const checkpoint = remoteVariantCheckpoint(modelId, variantName, recipe);
+    const checkpoint = remoteVariantCheckpoint(modelId, variantName, recipe, vdata);
     const targetModelName = resolveRemoteModelName(provider, modelId, variantName, recipe, vdata);
     const ac = new AbortController();
     pullRemoteAbortRef.current[key] = ac;
@@ -2017,9 +2034,10 @@ ${t('Shared model files are kept while another registration references them.')}`
     };
 
     const labels = new Set(vdata?.suggested_labels || []);
-    if (vdata?.mmproj_files?.length) labels.add('vision');
+    if (recipe !== 'strata' && vdata?.mmproj_files?.length) labels.add('vision');
+    if (recipe === 'strata') labels.delete('vision');
 
-    const draftFile = vdata?.variants.find(v => v.name === variantName)?.draft_file;
+    const draftFile = recipe !== 'strata' ? vdata?.variants.find(v => v.name === variantName)?.draft_file : undefined;
     const checkpoints = draftFile
       ? { main: checkpoint, draft: `${modelId}:${draftFile}` }
       : undefined;
@@ -2028,7 +2046,7 @@ ${t('Shared model files are kept while another registration references them.')}`
         checkpoint,
         recipe,
         source: provider,
-        mmproj: vdata?.mmproj_files?.[0],
+        mmproj: recipe !== 'strata' ? vdata?.mmproj_files?.[0] : undefined,
         checkpoints,
         labels: [...labels],
         vision: labels.has('vision'),
@@ -2092,7 +2110,7 @@ ${t('Shared model files are kept while another registration references them.')}`
   const openEngineVariantForm = (model: ModelInfo) => {
     const source = variantSource(model);
     const capability = capabilityFromModelInfo(model);
-    if (!source || !canAddEngineVariant(model) || !CUSTOM_CAPABILITIES.some(c => c.value === capability)) return;
+    if (!source || !canAddEngineVariant(model, systemInfo) || !CUSTOM_CAPABILITIES.some(c => c.value === capability)) return;
     const draft = customDraftFromModel({ ...model, type: capability });
     const baseName = `${draft.displayName} variant`;
     let displayName = baseName;
@@ -2362,13 +2380,23 @@ ${t('Shared model files are kept while another registration references them.')}`
       }
       const selectedRecipe = selectedRecipeOption.recipe;
       const checkpoint = customDraft.checkpoint.trim();
-      const extraCheckpoints: Record<string, string> = {};
-      if (selectedRecipe === 'llamacpp' && supportsVisionProjectorField(customDraft.capability) && customDraft.mmproj.trim()) {
-        extraCheckpoints.mmproj = customDraft.mmproj.trim();
+      const labels = customDraft.labels.split(',');
+      const fields = isOmniCollection ? [] : companionCheckpointFields(
+        selectedRecipe, customDraft.capability, systemInfo,
+        customImagePurpose(selectedRecipe, labels) === 'upscaling',
+        customDraft.companionCheckpoints,
+      );
+      const extraCheckpoints: Record<string, string> = isOmniCollection ? {} : collectCompanionCheckpoints(
+        fields, customDraft.companionCheckpoints, (kind, roles) => kind === 'unsupported'
+          ? t('Selected recipe does not support checkpoint roles: {roles}. Choose another recipe or clear those fields.', { roles })
+          : t('Missing required checkpoint roles: {roles}.', { roles }),
+      );
+      // Preserve the existing conditional image-pipeline validation. The
+      // descriptor declares accepted roles, not per-model requirements.
+      if (customDraft.capability === 'image') {
+        customImageCompanionCheckpoints(selectedRecipe, labels,
+          extraCheckpoints.text_encoder ?? '', extraCheckpoints.vae ?? '');
       }
-      Object.assign(extraCheckpoints, customImageCompanionCheckpoints(
-        selectedRecipe, customDraft.labels.split(','), customDraft.imageTextEncoder, customDraft.imageVae,
-      ));
       const checkpoints = checkpoint && Object.keys(extraCheckpoints).length > 0
         ? { main: checkpoint, ...extraCheckpoints }
         : undefined;
@@ -2378,7 +2406,6 @@ ${t('Shared model files are kept while another registration references them.')}`
         displayName: customDraft.displayName,
         checkpoint,
         checkpoints,
-        mmproj: selectedRecipe === 'llamacpp' ? customDraft.mmproj : undefined,
         recipe: selectedRecipe || customDraft.recipe,
         recipeOptions: undefined,
         system_prompt: isOmniCollection && omniSystemPrompt && omniSystemPrompt !== DEFAULT_OMNI_SYSTEM_PROMPT_TEMPLATE
@@ -2619,8 +2646,9 @@ ${t('Shared model files are kept while another registration references them.')}`
 
   const filterRemoteResults = useCallback((provider: ModelRegistryProvider, results: HFModelResult[]) => {
     if (!providerEnabled[provider] || searchQuery.trim().length < 2 || primaryFilter !== 'all') return [];
+    const strataBackends = systemRecipeEntries(systemInfo)?.flatMap(
+      ([recipe, raw]) => recipe === 'strata' ? visibleBackendEntries(raw).map(([backend]) => backend) : []) || [];
     return results.filter(result => {
-      if (provider !== 'huggingface' && localRegistryRefs.has(result.id.toLowerCase())) return false;
       const key = providerKey(provider, result.id);
       const variants = remoteVariants[key];
       if (provider === 'huggingface'
@@ -2628,11 +2656,16 @@ ${t('Shared model files are kept while another registration references them.')}`
         && !isCompatibleHuggingFaceRecipe(hfDetectedRecipes[key])) return false;
       const info = remoteResultAsModelInfo(result, variants);
       if (!modelMatchesTasks(info, taskFilters)) return false;
-      if (!modelMatchesBackends(info, backendFilters)) return false;
+      const strataMatch = variants?.recipe === 'llamacpp'
+        && variants.variants.some(variant => !variant.sharded && isStrataGguf(variant.primary_file, allModels, strataBackends))
+        && modelMatchesBackends({ ...info, recipe: 'strata' }, backendFilters);
+      if (provider !== 'huggingface' && localRegistryRefs.has(result.id.toLowerCase())
+        && !(backendFilters.has('strata') && strataMatch)) return false;
+      if (!modelMatchesBackends(info, backendFilters) && !strataMatch) return false;
       if (!modelMatchesTags(info, tagFilters)) return false;
       return true;
     });
-  }, [providerEnabled, searchQuery, primaryFilter, localRegistryRefs, remoteVariants, hfDetectedRecipes, taskFilters, backendFilters, tagFilters]);
+  }, [providerEnabled, searchQuery, primaryFilter, localRegistryRefs, remoteVariants, hfDetectedRecipes, taskFilters, backendFilters, tagFilters, systemInfo, allModels]);
 
   const filteredHfResults = useMemo(
     () => filterRemoteResults('huggingface', hfResults),
@@ -2783,7 +2816,8 @@ ${t('Shared model files are kept while another registration references them.')}`
   const selectedCustomRecipeName = selectedCustomRecipe?.recipe || optionRecipe(customDraft.recipe);
   const imagePurpose = customImagePurpose(selectedCustomRecipeName, customDraft.labels.split(','));
   const isStandaloneUpscaler = imagePurpose === 'upscaling';
-  const requiresTheNoiseCompanions = selectedCustomRecipeName === 'thenoise' && !isStandaloneUpscaler;
+  const requiresTheNoiseCompanions = selectedCustomRecipeName === 'thenoise'
+    && customDraft.capability === 'image' && !isStandaloneUpscaler;
   const missingTheNoiseCompanions = Boolean(customError?.startsWith('TheNoise requires a text encoder and VAE checkpoint'));
   const selectedCustomRecipeSuggestion: CustomRecipeSuggestion | undefined = isStandaloneUpscaler
     ? {
@@ -2794,14 +2828,10 @@ ${t('Shared model files are kept while another registration references them.')}`
       }
     : CUSTOM_RECIPE_SUGGESTIONS[selectedCustomRecipeName];
   const primaryCheckpointPlaceholder = selectedCustomRecipeSuggestion?.checkpoint || t('org/model:Q4_K_M.gguf or /path/to/model.gguf');
-  const mmprojCheckpointExample = selectedCustomRecipeSuggestion?.extraCheckpoints?.find(example => example.key === 'mmproj');
-  const textEncoderCheckpointExample = selectedCustomRecipeSuggestion?.extraCheckpoints?.find(example => example.key === 'text_encoder');
-  const vaeCheckpointExample = selectedCustomRecipeSuggestion?.extraCheckpoints?.find(example => example.key === 'vae');
-  const showLlamacppMmprojField = !isCustomOmniCollectionDraft
-    && selectedCustomRecipeName === 'llamacpp'
-    && supportsVisionProjectorField(customDraft.capability);
-  const showImageExtraCheckpointFields = !isCustomOmniCollectionDraft
-    && ['sd-cpp', 'thenoise'].includes(selectedCustomRecipeName) && !isStandaloneUpscaler;
+  const companionFields = isCustomOmniCollectionDraft ? [] : companionCheckpointFields(
+    selectedCustomRecipeName, customDraft.capability, systemInfo, isStandaloneUpscaler,
+    customDraft.companionCheckpoints,
+  );
   const updateImagePurpose = (purpose: CustomImagePurpose) => {
     const labels = customImageLabelsForPurpose(customDraft.labels.split(','), purpose);
     handleCustomDraftChange({ labels: labels.join(', ') });
@@ -3188,54 +3218,38 @@ ${t('Shared model files are kept while another registration references them.')}`
                       placeholder={primaryCheckpointPlaceholder}
                     />
                   </label>
-                  {showLlamacppMmprojField && (
-                    <label className="custom-model-form__field custom-model-form__wide">Vision projector (mmproj)
-                      <InlineCheckpointExample
-                        checkpoint={mmprojCheckpointExample?.checkpoint || 'repo/model:mmproj-model-f16.gguf'}
-                        note={mmprojCheckpointExample?.note}
-                      />
-                      <input
-                        className="input"
-                        value={customDraft.mmproj}
-                        onChange={e => handleCustomDraftChange({ mmproj: e.target.value })}
-                        placeholder={t('Optional')}
-                      />
-                    </label>
-                  )}
-                  {showImageExtraCheckpointFields && (
-                    <>
-                      <label className="custom-model-form__field">Text encoder checkpoint {requiresTheNoiseCompanions && `(${t('Required')})`}
-                        <InlineCheckpointExample
-                          checkpoint={textEncoderCheckpointExample?.checkpoint || 'repo/text-encoder:model.safetensors'}
-                          note={textEncoderCheckpointExample?.note}
-                        />
+                  {companionFields.map(field => {
+                    const { role, supported } = field;
+                    const example = selectedCustomRecipeSuggestion?.extraCheckpoints?.find(item => item.key === role);
+                    const label = role === 'mmproj' ? t('Vision projector (MMProj)')
+                      : role === 'text_encoder' ? t('Text encoder checkpoint')
+                      : role === 'vae' ? t('VAE checkpoint') : t('{role} checkpoint', { role });
+                    const value = Object.prototype.hasOwnProperty.call(customDraft.companionCheckpoints, role)
+                      ? customDraft.companionCheckpoints[role] : '';
+                    const required = supported && (field.required || (requiresTheNoiseCompanions && ['text_encoder', 'vae'].includes(role)));
+                    const invalid = !supported || (required && !value.trim() && (missingTheNoiseCompanions || Boolean(customError)));
+                    const fallbackExample = role === 'mmproj' ? 'repo/model:mmproj-model-f16.gguf'
+                      : role === 'text_encoder' ? 'repo/text-encoder:model.safetensors'
+                      : role === 'vae' ? 'repo/vae:model.safetensors' : undefined;
+                    const exampleCheckpoint = example?.checkpoint || fallbackExample;
+                    return (
+                      <label key={role} data-checkpoint-role={role}
+                        className={`custom-model-form__field${role === 'mmproj' ? ' custom-model-form__wide' : ''}`}>
+                        {label} {required && `(${t('Required')})`}
+                        {exampleCheckpoint && <InlineCheckpointExample checkpoint={exampleCheckpoint} note={example?.note} />}
                         <input
                           className="input"
-                          value={customDraft.imageTextEncoder}
-                          onChange={e => handleCustomDraftChange({ imageTextEncoder: e.target.value })}
-                          placeholder={requiresTheNoiseCompanions ? t('Required') : t('Optional')}
-                          aria-required={requiresTheNoiseCompanions}
-                          aria-invalid={missingTheNoiseCompanions && !customDraft.imageTextEncoder.trim()}
-                          aria-describedby={missingTheNoiseCompanions && !customDraft.imageTextEncoder.trim() ? 'custom-model-editor-error' : undefined}
+                          value={value}
+                          onChange={e => handleCustomDraftChange({ companionCheckpoints: { ...customDraft.companionCheckpoints, [role]: e.target.value } })}
+                          placeholder={required ? t('Required') : t('Optional')}
+                          aria-required={required}
+                          aria-invalid={invalid}
+                          aria-describedby={invalid && customError ? 'custom-model-editor-error' : undefined}
                         />
+                        {!supported && <small>{t('Not supported by the selected recipe. Clear this field to omit it or choose another recipe.')}</small>}
                       </label>
-                      <label className="custom-model-form__field">VAE checkpoint {requiresTheNoiseCompanions && `(${t('Required')})`}
-                        <InlineCheckpointExample
-                          checkpoint={vaeCheckpointExample?.checkpoint || 'repo/vae:model.safetensors'}
-                          note={vaeCheckpointExample?.note}
-                        />
-                        <input
-                          className="input"
-                          value={customDraft.imageVae}
-                          onChange={e => handleCustomDraftChange({ imageVae: e.target.value })}
-                          placeholder={requiresTheNoiseCompanions ? t('Required') : t('Optional')}
-                          aria-required={requiresTheNoiseCompanions}
-                          aria-invalid={missingTheNoiseCompanions && !customDraft.imageVae.trim()}
-                          aria-describedby={missingTheNoiseCompanions && !customDraft.imageVae.trim() ? 'custom-model-editor-error' : undefined}
-                        />
-                      </label>
-                    </>
-                  )}
+                    );
+                  })}
                 </>
               )}
 
@@ -3417,11 +3431,12 @@ ${t('Shared model files are kept while another registration references them.')}`
       ) : (
         <Suspense fallback={<div className="view-loading" role="status"><span className="spinner" aria-hidden="true" /></div>}>
         <ModelDetailPanel
+          key={connection}
           model={selectedDetailModel}
           models={allModels}
           engineVariants={selectedDetailModelId ? variantGroups.get(selectedDetailModelId) : undefined}
           onSelectEngineVariant={setSelectedDetailModelId}
-          onAddEngineVariant={fullModelStateReady && selectedDetailModel && canAddEngineVariant(selectedDetailModel)
+          onAddEngineVariant={fullModelStateReady && selectedDetailModel && canAddEngineVariant(selectedDetailModel, systemInfo)
             && CUSTOM_CAPABILITIES.some(c => c.value === capabilityFromModelInfo(selectedDetailModel))
             ? openEngineVariantForm : undefined}
           loadedModel={selectedDetailModelId

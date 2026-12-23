@@ -208,6 +208,7 @@
         "auto_evict": false,
         "auto_evict_threshold_pct": 0.9,
         "auto_update_models": false,
+        "backend_startup_timeout_seconds": 0,
         "broadcast": true,
         "cloud_providers": [],
         "config_version": 2,
@@ -224,13 +225,14 @@
           "args": "",
           "prefer_system": false
         },
-        "global_timeout": 600,
+        "global_timeout": 0,
         "host": "localhost",
         "hrx": {
           "args": "",
           "hrx_bin": "builtin"
         },
         "inhibit_suspend": true,
+        "inference_io_idle_timeout_seconds": -1,
         "kokoro": {
           "cpu_bin": "builtin"
         },
@@ -380,6 +382,7 @@
         "auto_evict": false,
         "auto_evict_threshold_pct": 0.9,
         "auto_update_models": false,
+        "backend_startup_timeout_seconds": 0,
         "broadcast": true,
         "cloud_providers": [],
         "config_version": 2,
@@ -396,13 +399,14 @@
           "args": "",
           "prefer_system": false
         },
-        "global_timeout": 600,
+        "global_timeout": 0,
         "host": "localhost",
         "hrx": {
           "args": "",
           "hrx_bin": "builtin"
         },
         "inhibit_suspend": true,
+        "inference_io_idle_timeout_seconds": -1,
         "kokoro": {
           "cpu_bin": "builtin"
         },
@@ -1333,59 +1337,22 @@
           {
             "backend_alive": true,
             "backend_health": "ready",
-            "backend_url": "http://127.0.0.1:8005/v1",
-            "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
-            "device": "gpu",
-            "is_busy": false,
-            "is_streaming": false,
-            "last_use": 74815978,
-            "launch_command": [
-              "~/.cache/lemonade/bin/llamacpp/vulkan/llama-server",
-              "-m",
-              "~/.cache/huggingface/hub/models--nomic-ai--nomic-embed-text-v1-GGUF/snapshots/90c80ac5c2a0d13de9a36cf1dec39f34acee54a8/nomic-embed-text-v1.Q4_K_S.gguf",
-              "--ctx-size",
-              "8192",
-              "--port",
-              "8005",
-              "--jinja",
-              "--metrics",
-              "--embeddings",
-              "--parallel",
-              "1"
-            ],
-            "loaded": true,
-            "max_context_window": 2048,
-            "model_name": "nomic-embed-text-v1-GGUF",
-            "pid": 1283552,
-            "pinned": false,
-            "recipe": "llamacpp",
-            "recipe_options": {
-              "ctx_size": 8192,
-              "llamacpp_args": "--parallel 1"
-            },
-            "residency_class": "standard",
-            "slot_pool": "standard/embedding",
-            "status": "ready",
-            "type": "embedding",
-            "watchdog_reset": false
-          },
-          {
-            "backend_alive": true,
-            "backend_health": "ready",
-            "backend_url": "http://127.0.0.1:8007/v1",
+            "backend_url": "http://127.0.0.1:8002/v1",
             "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0",
             "device": "gpu",
             "is_busy": false,
             "is_streaming": false,
-            "last_use": 74834150,
+            "last_use": 501728587,
             "launch_command": [
               "~/.cache/lemonade/bin/llamacpp/vulkan/llama-server",
               "-m",
               "~/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf",
               "--ctx-size",
               "40960",
+              "--parallel",
+              "1",
               "--port",
-              "8007",
+              "8002",
               "--jinja",
               "--metrics",
               "--temp",
@@ -1397,19 +1364,24 @@
               "--min-p",
               "0.0",
               "--repeat-penalty",
-              "1.0",
-              "--parallel",
-              "1"
+              "1.0"
             ],
             "loaded": true,
             "max_context_window": 40960,
+            "memory_used_bytes": 5521346560,
             "model_name": "Qwen3-0.6B-GGUF",
-            "pid": 1284130,
+            "parallel": {
+              "context_tokens": 40960,
+              "kv": "per_request",
+              "requests": 1,
+              "verified": true
+            },
+            "pid": 1820628,
             "pinned": false,
             "recipe": "llamacpp",
             "recipe_options": {
               "ctx_size": 40960,
-              "llamacpp_args": "--temp 0.6 --top-p 0.85 --top-k 20 --min-p 0.0 --repeat-penalty 1.0 --parallel 1"
+              "llamacpp_args": "--temp 0.6 --top-p 0.85 --top-k 20 --min-p 0.0 --repeat-penalty 1.0"
             },
             "residency_class": "standard",
             "slot_pool": "standard/llm",
@@ -1433,7 +1405,7 @@
           "status": "idle",
           "sync_id": 0
         },
-        "models_generation": 5,
+        "models_generation": 1,
         "pinned_helper_models": {
           "classification": 0,
           "embedding": 0,
@@ -1454,10 +1426,13 @@
         },
         "status": "ok",
         "telemetry": {
-          "enabled": false
+          "enabled": false,
+          "usage_log": {
+            "enabled": false
+          }
         },
-        "update_check_done": true,
-        "version": "2026.47.0~1769.72f32ebd",
+        "update_check_done": false,
+        "version": "2026.52.0~1941.a65974dd",
         "websocket_port": 9001
       }
     }
@@ -1978,7 +1953,8 @@
           "registry_source": "huggingface",
           "source": "huggingface",
           "suggested": true,
-          "update_available": false
+          "update_available": false,
+          "user_registered": true
         },
         "model_name": "Phi-4-Mini-GGUF",
         "status": "success"
@@ -7458,18 +7434,18 @@
         "{\"data\": {\"choices\": [\"{\\\"delta\\\": {\\\"content\\\": \\\"null\\\", \\\"role\\\": \\\"string\\\"}, \\\"finish_reason\\\": \\\"null\\\", \\\"index\\\": \\\"number\\\"}\"], \"created\": \"number\", \"id\": \"string\", \"model\": \"string\", \"object\": \"string\", \"system_fingerprint\": \"string\"}, \"event\": null}",
         "{\"data\": {\"choices\": [\"{\\\"delta\\\": {\\\"content\\\": \\\"string\\\"}, \\\"finish_reason\\\": \\\"null\\\", \\\"index\\\": \\\"number\\\"}\"], \"created\": \"number\", \"id\": \"string\", \"model\": \"string\", \"object\": \"string\", \"system_fingerprint\": \"string\"}, \"event\": null}",
         "{\"data\": {\"choices\": [\"{\\\"delta\\\": {\\\"reasoning_content\\\": \\\"string\\\"}, \\\"finish_reason\\\": \\\"null\\\", \\\"index\\\": \\\"number\\\"}\"], \"created\": \"number\", \"id\": \"string\", \"model\": \"string\", \"object\": \"string\", \"system_fingerprint\": \"string\"}, \"event\": null}",
-        "{\"data\": {\"choices\": [\"{\\\"delta\\\": {}, \\\"finish_reason\\\": \\\"string\\\", \\\"index\\\": \\\"number\\\"}\"], \"created\": \"number\", \"id\": \"string\", \"model\": \"string\", \"object\": \"string\", \"system_fingerprint\": \"string\", \"timings\": {\"cache_n\": \"number\", \"predicted_ms\": \"number\", \"predicted_n\": \"number\", \"predicted_per_second\": \"number\", \"predicted_per_token_ms\": \"number\", \"prompt_ms\": \"number\", \"prompt_n\": \"number\", \"prompt_per_second\": \"number\", \"prompt_per_token_ms\": \"number\"}}, \"event\": null}"
+        "{\"data\": {\"choices\": [\"{\\\"delta\\\": {}, \\\"finish_reason\\\": \\\"string\\\", \\\"index\\\": \\\"number\\\"}\"], \"created\": \"number\", \"id\": \"string\", \"model\": \"string\", \"object\": \"string\", \"system_fingerprint\": \"string\", \"x_lemonade_context\": {\"cached_prompt_tokens\": \"number\", \"capacity_tokens\": \"number\", \"evaluated_prompt_tokens\": \"number\", \"last_prompt_tokens\": \"number\", \"retained_context_tokens\": \"number\", \"slot_id\": \"number\", \"uncached_prompt_tokens\": \"number\"}}, \"event\": null}"
       ],
       "head": [
-        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null}}],\"created\":1795449067,\"id\":\"chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b12633-9c10c94e1\",\"object\":\"chat.completion.chunk\"}",
-        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"reasoning_content\":\"Okay\"}}],\"created\":1795449067,\"id\":\"chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b12633-9c10c94e1\",\"object\":\"chat.completion.chunk\"}",
-        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"reasoning_content\":\",\"}}],\"created\":1795449067,\"id\":\"chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b12633-9c10c94e1\",\"object\":\"chat.completion.chunk\"}"
+        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null}}],\"created\":1797182243,\"id\":\"chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b13171-88405c1af\",\"object\":\"chat.completion.chunk\"}",
+        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"reasoning_content\":\"Okay\"}}],\"created\":1797182243,\"id\":\"chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b13171-88405c1af\",\"object\":\"chat.completion.chunk\"}",
+        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"reasoning_content\":\",\"}}],\"created\":1797182243,\"id\":\"chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b13171-88405c1af\",\"object\":\"chat.completion.chunk\"}"
       ],
       "tail": [
-        "data: {\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"delta\":{}}],\"created\":1795449067,\"id\":\"chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b12633-9c10c94e1\",\"object\":\"chat.completion.chunk\",\"timings\":{\"cache_n\":14,\"prompt_n\":1,\"prompt_ms\":3.862,\"prompt_per_token_ms\":3.862,\"prompt_per_second\":258.9331952356292,\"predicted_n\":220,\"predicted_ms\":607.302,\"predicted_per_token_ms\":2.773068493150685,\"predicted_per_second\":360.6113597518204}}",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}],\"created\":1797182244,\"id\":\"chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":\"b13171-88405c1af\",\"x_lemonade_context\":{\"cached_prompt_tokens\":14,\"capacity_tokens\":40960,\"evaluated_prompt_tokens\":1,\"last_prompt_tokens\":15,\"retained_context_tokens\":250,\"slot_id\":0,\"uncached_prompt_tokens\":1}}",
         "data: [DONE]"
       ],
-      "count": 218
+      "count": 234
     }
   },
   "f403a5c1aa4f51bfa025cc5b27b0c2e150ac0f5f244ee9e89eb3bff6dbbb962b": {
@@ -7564,35 +7540,44 @@
             "finish_reason": "stop",
             "index": 0,
             "message": {
-              "content": "The population of Paris, France, is approximately **1,215,000** as of the latest available data. This number reflects the city's significant size and historical importance as the capital of France.",
-              "reasoning_content": "Okay, so I need to find out the population of Paris. Let me think... I remember ... (1,176 characters)",
+              "content": "The population of Paris, France, is approximately **2.5 million**. This number is widely recognized and cited in official sources, including local government statistics and international demographic reports.",
+              "reasoning_content": "Okay, so I need to find out the population of Paris. Let me think. I remember that Paris is a city in France, right? And I think it's a big city with a lot of people. But how do I find the exact number?\n\nWait, maybe I should check some sources. I recall that the population of Paris is around 2.5 million people. But I'm not sure. Let me think. Oh right, I think it's approximately 2.5 million. But I'm not 100% sure. Maybe I should verify this. Alternatively, I remember that some sources mention around 2.5 million or 2.4 million. But I think the correct answer is 2.5 million. Yeah, I think that's it.\n",
               "role": "assistant"
             }
           }
         ],
-        "created": 1793827645,
-        "id": "chatcmpl-cJjl2vW81HgtjvknoAdqxCGKeEtNOG4u",
+        "created": 1797182243,
+        "id": "chatcmpl-e29HJzY3Mcu5lTqa8gO5ele1wNPhPQDA",
         "model": "Qwen3-0.6B-GGUF",
         "object": "chat.completion",
-        "system_fingerprint": "b12109-13ec8f614",
+        "system_fingerprint": "b13171-88405c1af",
         "timings": {
           "cache_n": 0,
-          "predicted_ms": 3151.928,
-          "predicted_n": 364,
-          "predicted_per_second": 115.16760535139127,
-          "predicted_per_token_ms": 8.682997245179063,
-          "prompt_ms": 220.395,
+          "predicted_ms": 654.259,
+          "predicted_n": 201,
+          "predicted_per_second": 305.68933709738803,
+          "predicted_per_token_ms": 3.2712950000000003,
+          "prompt_ms": 528.956,
           "prompt_n": 15,
-          "prompt_per_second": 68.05962022731913,
-          "prompt_per_token_ms": 14.693000000000001
+          "prompt_per_second": 28.357746201952523,
+          "prompt_per_token_ms": 35.263733333333334
         },
         "usage": {
-          "completion_tokens": 364,
+          "completion_tokens": 201,
           "prompt_tokens": 15,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 379
+          "total_tokens": 216
+        },
+        "x_lemonade_context": {
+          "cached_prompt_tokens": 0,
+          "capacity_tokens": 40960,
+          "evaluated_prompt_tokens": 15,
+          "last_prompt_tokens": 15,
+          "retained_context_tokens": 215,
+          "slot_id": 0,
+          "uncached_prompt_tokens": 15
         }
       }
     }
@@ -7637,35 +7622,44 @@
             "finish_reason": "stop",
             "index": 0,
             "message": {
-              "content": "This is a logo image featuring a solid red circle centered on a gradient background. The background transitions from a teal and green mix on the left to a grey on the right side.",
-              "reasoning_content": "The user wants me to identify the visual content of the provided image.\n\n1.  **A... (1,535 characters)",
+              "content": "Based on the visual content, this image shows a simple graphic design featuring a **red circle**.\n\nHere are the specific details:\n*   **The Circle:** A large, solid red circle is the main focus. It is positioned centrally on a gradient background.\n*   **The Background:** The gradient is a mix of blue on the left side and a greyish-blue/greenish tone on the right. This looks like the common background used for social media posts or cards (like Instagram or Twitter).",
+              "reasoning_content": "The user wants me to identify the content of the provided image.\n\n1.  **Analyze ... (1,814 characters)",
               "role": "assistant"
             }
           }
         ],
-        "created": 1793827657,
-        "id": "chatcmpl-bykV6FdzHGGdiC5ePf9PBFOxRu0AFTBi",
+        "created": 1797182265,
+        "id": "chatcmpl-QW7LABfRBGas22Frd0VEQn2p8pOcSi9I",
         "model": "Qwen3.5-0.8B-GGUF",
         "object": "chat.completion",
-        "system_fingerprint": "b12109-13ec8f614",
+        "system_fingerprint": "b13171-88405c1af",
         "timings": {
           "cache_n": 0,
-          "predicted_ms": 1989.104,
-          "predicted_n": 405,
-          "predicted_per_second": 203.10652434462952,
-          "predicted_per_token_ms": 4.923524752475248,
-          "prompt_ms": 465.51,
+          "predicted_ms": 4867.6,
+          "predicted_n": 540,
+          "predicted_per_second": 110.7321883474402,
+          "predicted_per_token_ms": 9.030797773654918,
+          "prompt_ms": 8649.348,
           "prompt_n": 82,
-          "prompt_per_second": 176.15088827307684,
-          "prompt_per_token_ms": 5.676951219512195
+          "prompt_per_second": 9.480483384412327,
+          "prompt_per_token_ms": 105.47985365853658
         },
         "usage": {
-          "completion_tokens": 405,
+          "completion_tokens": 540,
           "prompt_tokens": 82,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 487
+          "total_tokens": 622
+        },
+        "x_lemonade_context": {
+          "cached_prompt_tokens": 0,
+          "capacity_tokens": 262144,
+          "evaluated_prompt_tokens": 82,
+          "last_prompt_tokens": 82,
+          "retained_context_tokens": 621,
+          "slot_id": 0,
+          "uncached_prompt_tokens": 82
         }
       }
     }
@@ -9608,7 +9602,8 @@
             "size": 0.25,
             "source": "huggingface",
             "suggested": false,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0",
@@ -9642,7 +9637,8 @@
             "size": 0.356,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Qwen3-0.6B-Q4_0.gguf",
@@ -9676,7 +9672,8 @@
             "size": 0.356,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "amd/realesrgan-x4plus:RealESRGAN_x4plus.pth",
@@ -9707,7 +9704,8 @@
             "size": 0.062,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "stabilityai/sd-turbo:sd_turbo.safetensors",
@@ -9744,7 +9742,8 @@
             "size": 4.86,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "ilintar/trellis2-gguf",
@@ -9774,7 +9773,8 @@
             "size": 30.7,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "ilintar/thinksound-gguf",
@@ -9804,7 +9804,8 @@
             "size": 6.4,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "ggerganov/whisper.cpp:ggml-tiny.bin",
@@ -9843,7 +9844,8 @@
             "size": 0.072,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "mradermacher/jina-reranker-v1-tiny-en-GGUF:Q8_0",
@@ -9875,7 +9877,8 @@
             "size": 0.034,
             "source": "huggingface",
             "suggested": false,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "mikkoph/kokoro-onnx",
@@ -9905,7 +9908,8 @@
             "registry_source": "huggingface",
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
@@ -9937,7 +9941,8 @@
             "size": 0.073,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           }
         ],
         "object": "list"
@@ -9990,7 +9995,8 @@
         "size": 0.356,
         "source": "huggingface",
         "suggested": true,
-        "update_available": false
+        "update_available": false,
+        "user_registered": false
       }
     }
   },
@@ -10195,20 +10201,20 @@
         "{\"data\": {\"content_index\": \"number\", \"item_id\": \"string\", \"output_index\": \"number\", \"text\": \"string\", \"type\": \"string\"}, \"event\": \"response.output_text.done\"}",
         "{\"data\": {\"item\": {\"content\": [\"{\\\"annotations\\\": [], \\\"logprobs\\\": [], \\\"text\\\": \\\"string\\\", \\\"type\\\": \\\"string\\\"}\"], \"id\": \"string\", \"role\": \"string\", \"status\": \"string\", \"type\": \"string\"}, \"output_index\": \"number\", \"type\": \"string\"}, \"event\": \"response.output_item.done\"}",
         "{\"data\": {\"item\": {\"content\": [], \"id\": \"string\", \"role\": \"string\", \"status\": \"string\", \"type\": \"string\"}, \"output_index\": \"number\", \"type\": \"string\"}, \"event\": \"response.output_item.added\"}",
-        "{\"data\": {\"response\": {\"created_at\": \"number\", \"id\": \"string\", \"model\": \"string\", \"object\": \"string\", \"output\": [\"{\\\"content\\\": [\\\"{\\\\\\\"annotations\\\\\\\": [], \\\\\\\"logprobs\\\\\\\": [], \\\\\\\"text\\\\\\\": \\\\\\\"string\\\\\\\", \\\\\\\"type\\\\\\\": \\\\\\\"string\\\\\\\"}\\\"], \\\"id\\\": \\\"string\\\", \\\"role\\\": \\\"string\\\", \\\"status\\\": \\\"string\\\", \\\"type\\\": \\\"string\\\"}\"], \"status\": \"string\", \"usage\": {\"input_tokens\": \"number\", \"input_tokens_details\": {\"cached_tokens\": \"number\"}, \"output_tokens\": \"number\", \"total_tokens\": \"number\"}}, \"timings\": {\"cache_n\": \"number\", \"predicted_ms\": \"number\", \"predicted_n\": \"number\", \"predicted_per_second\": \"number\", \"predicted_per_token_ms\": \"number\", \"prompt_ms\": \"number\", \"prompt_n\": \"number\", \"prompt_per_second\": \"number\", \"prompt_per_token_ms\": \"number\"}, \"type\": \"string\"}, \"event\": \"response.completed\"}",
+        "{\"data\": {\"response\": {\"completed_at\": \"number\", \"created_at\": \"number\", \"id\": \"string\", \"incomplete_details\": \"null\", \"model\": \"string\", \"object\": \"string\", \"output\": [\"{\\\"content\\\": [\\\"{\\\\\\\"annotations\\\\\\\": [], \\\\\\\"logprobs\\\\\\\": [], \\\\\\\"text\\\\\\\": \\\\\\\"string\\\\\\\", \\\\\\\"type\\\\\\\": \\\\\\\"string\\\\\\\"}\\\"], \\\"id\\\": \\\"string\\\", \\\"role\\\": \\\"string\\\", \\\"status\\\": \\\"string\\\", \\\"type\\\": \\\"string\\\"}\"], \"status\": \"string\", \"usage\": {\"input_tokens\": \"number\", \"input_tokens_details\": {\"cached_tokens\": \"number\"}, \"output_tokens\": \"number\", \"total_tokens\": \"number\"}}, \"timings\": {\"cache_n\": \"number\", \"predicted_ms\": \"number\", \"predicted_n\": \"number\", \"predicted_per_second\": \"number\", \"predicted_per_token_ms\": \"number\", \"prompt_ms\": \"number\", \"prompt_n\": \"number\", \"prompt_per_second\": \"number\", \"prompt_per_token_ms\": \"number\"}, \"type\": \"string\"}, \"event\": \"response.completed\"}",
         "{\"data\": {\"response\": {\"id\": \"string\", \"object\": \"string\", \"status\": \"string\"}, \"type\": \"string\"}, \"event\": \"response.created\"}",
         "{\"data\": {\"response\": {\"id\": \"string\", \"object\": \"string\", \"status\": \"string\"}, \"type\": \"string\"}, \"event\": \"response.in_progress\"}"
       ],
       "head": [
-        "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_6rGgQX8oQrdxXK2GVq5Bl3IyNNuJtlib\",\"object\":\"response\",\"status\":\"in_progress\"}}",
-        "event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_6rGgQX8oQrdxXK2GVq5Bl3IyNNuJtlib\",\"object\":\"response\",\"status\":\"in_progress\"}}",
-        "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"content\":[],\"id\":\"msg_jitUQYoxxFtguuoteSOdYKfhBYzWNMB6\",\"role\":\"assistant\",\"status\":\"in_progress\",\"type\":\"message\"}}"
+        "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz\",\"object\":\"response\",\"status\":\"in_progress\"}}",
+        "event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz\",\"object\":\"response\",\"status\":\"in_progress\"}}",
+        "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"content\":[],\"id\":\"msg_iKWR5VTla9gRnuflbrwvHEgrKzbeKY1G\",\"role\":\"assistant\",\"status\":\"in_progress\",\"type\":\"message\"}}"
       ],
       "tail": [
-        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_6rGgQX8oQrdxXK2GVq5Bl3IyNNuJtlib\",\"object\":\"response\",\"created_at\":1795449099,\"status\":\"completed\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Llama-3.2-1B-Instruct-GGUF\\\\snapshots\\\\b69aef112e9f895e6f98d7ae0949f72ff09aa401\\\\Llama-3.2-1B-Instruct-UD-Q4_K_XL.gguf\",\"output\":[{\"type\":\"message\",\"status\":\"completed\",\"id\":\"msg_jitUQYoxxFtguuoteSOdYKfhBYzWNMB6\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"As of my knowledge cutoff in December 2023, the estimated population of Paris is approximately 2.1 million people within the city limits. However, the larger metropolitan area of Paris, also known as Île-de-France, has a population of over 12.2 million people, making it one of the most populous metropolitan areas in Europe.\"}],\"role\":\"assistant\"}],\"usage\":{\"input_tokens\":42,\"output_tokens\":72,\"total_tokens\":114,\"input_tokens_details\":{\"cached_tokens\":41}}},\"timings\":{\"cache_n\":41,\"prompt_n\":1,\"prompt_ms\":4.94,\"prompt_per_token_ms\":4.94,\"prompt_per_second\":202.42914979757083,\"predicted_n\":72,\"predicted_ms\":313.894,\"predicted_per_token_ms\":4.421042253521127,\"predicted_per_second\":226.1910071552817}}",
+        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz\",\"object\":\"response\",\"created_at\":1797788934,\"completed_at\":1797788934,\"status\":\"completed\",\"incomplete_details\":null,\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Llama-3.2-1B-Instruct-GGUF\\\\snapshots\\\\b69aef112e9f895e6f98d7ae0949f72ff09aa401\\\\Llama-3.2-1B-Instruct-UD-Q4_K_XL.gguf\",\"output\":[{\"type\":\"message\",\"status\":\"completed\",\"id\":\"msg_iKWR5VTla9gRnuflbrwvHEgrKzbeKY1G\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"The population of Paris is approximately 2.1 million people within its city limits and about 12.2 million in the metropolitan area, which includes the surrounding areas and suburbs.\"}],\"role\":\"assistant\"}],\"usage\":{\"input_tokens\":42,\"output_tokens\":37,\"total_tokens\":79,\"input_tokens_details\":{\"cached_tokens\":41}}},\"timings\":{\"cache_n\":41,\"prompt_n\":1,\"prompt_ms\":5.341,\"prompt_per_token_ms\":5.341,\"prompt_per_second\":187.23085564501028,\"predicted_n\":37,\"predicted_ms\":156.349,\"predicted_per_token_ms\":4.3430277777777775,\"predicted_per_second\":230.2541109952734}}",
         "data: [DONE]"
       ],
-      "count": 80
+      "count": 45
     }
   },
   "1e9b58604695ca076e0b836f2d2d1f5e36b66a899fc579a82d7200486ecaf830": {
@@ -10230,9 +10236,10 @@
       "status": 200,
       "content_type": "application/json",
       "body": {
-        "completed_at": 1793827678,
-        "created_at": 1793827678,
-        "id": "resp_Cxow6uUoxWRLPnhhXU7QEvXjMrKaBGYi",
+        "completed_at": 1797788934,
+        "created_at": 1797788934,
+        "id": "resp_8VmjKGB3bniVxuaJjqiQKl4Tplru0leX",
+        "incomplete_details": null,
         "model": "Llama-3.2-1B-Instruct-GGUF",
         "object": "response",
         "output": [
@@ -10241,11 +10248,11 @@
               {
                 "annotations": [],
                 "logprobs": [],
-                "text": "As of the latest available data from the French National Institute for Statistics and Economic Studies (Institut National de la Statistique et des Études Économiques, INSEE), the population of Paris is approximately 2.1 million people within the city limits and over 12 million people in the metropolitan area, which includes the surrounding suburbs and regions.",
+                "text": "As of my cut-off knowledge date (01 March 2023), the estimated population of Paris, the capital city of France, is approximately 2.1 million. However, please note that population figures can change due to various factors like migration and urban development.\n\nHere's a rough breakdown:\n\n- As of 2020, the official population of Paris was around 1.76 million.\n- A 2021 report estimated that the Paris metropolitan area has a population of around 12.1 million.\n\nKeep in mind that these numbers might have changed slightly since my cut-off date. For the most up-to-date information, I recommend checking with a reliable source or a recent census report.",
                 "type": "output_text"
               }
             ],
-            "id": "msg_zkaZoMfka6ivKETrMiMf7f8NzXFj7FCQ",
+            "id": "msg_d2cLhizl4rHvfAKzgrh8kkHZeD3VIvD2",
             "role": "assistant",
             "status": "completed",
             "type": "message"
@@ -10257,8 +10264,8 @@
           "input_tokens_details": {
             "cached_tokens": 0
           },
-          "output_tokens": 73,
-          "total_tokens": 115
+          "output_tokens": 140,
+          "total_tokens": 182
         }
       }
     }

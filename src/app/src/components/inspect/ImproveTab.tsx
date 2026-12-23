@@ -152,7 +152,7 @@ export default function ImproveTab({ selectedTrace }: ImproveTabProps) {
   const [testRunning, setTestRunning] = useState(false);
   const [testStreamingText, setTestStreamingText] = useState('');
   const [testStreamingReasoning, setTestStreamingReasoning] = useState('');
-  const [testStats, setTestStats] = useState<{ ttft: number | null; tps: number | null; elapsed: number | null } | null>(null);
+  const [testStats, setTestStats] = useState<{ ttft: number | null; tps: number | null; tpsEstimated?: boolean; elapsed: number | null } | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
   const [testValidationError, setTestValidationError] = useState<string | null>(null);
 
@@ -842,6 +842,7 @@ ${truncatedOutput}
 
     try {
       await api.chatCompletion(testSelectedModel, formattedMessages, {
+        includeUsage: true,
         params: {
           temperature: sliderTemp,
           top_p: selectedTrace.topP ?? 1.0,
@@ -863,6 +864,7 @@ ${truncatedOutput}
           setTestStats({
             ttft: rawTtft ? parseInt(rawTtft, 10) : Math.round(performance.now() - startTime),
             tps: rawTps ? parseFloat(rawTps) : 0,
+            tpsEstimated: stats.tpsEstimated,
             elapsed: Math.round(performance.now() - startTime),
           });
           setTestRunning(false);
@@ -1542,7 +1544,7 @@ ${truncatedOutput}
                   <span className="iteration-metric-pill">
                     Throughput: {testStats.tps ? (
                       <>
-                        {testStats.tps.toFixed(1)}
+                        {testStats.tpsEstimated ? '≈' : ''}{testStats.tps.toFixed(1)}
                         <span className="metric-card__unit"> tok/s</span>
                       </>
                     ) : '—'}

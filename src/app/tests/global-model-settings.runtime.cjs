@@ -197,7 +197,7 @@ assert.match(stylesSource, /\.connect__section > \.global-model-settings__body\s
 assert.match(chatSource, /defaultThinkingOpen=\{!globalModelSettings\.collapseThinkingByDefault\}/);
 assert.match(chatSource, /GLOBAL_MODEL_SETTINGS_EVENT/);
 assert.doesNotMatch(chatSource, /loadWithGlobalModelPolicy|isMemoryPressureError|evictionPlanForLoad/);
-assert.match(chatSource, /return api\.loadModel\(modelName, recipeOptions, target\)/);
+assert.match(chatSource, /return api\.loadModel\(modelName, recipeOptions, target(?:, undefined, expectedBaseUrl)?\)/);
 assert.match(monitorSource, /evictionRuntimeSettingsFromConfig/);
 assert.match(monitorSource, /eviction\.autoEvict \? eviction\.autoEvictThresholdPercent : null/);
 assert.match(monitorSource, /dash2-gauge__threshold/);

@@ -111,7 +111,15 @@ inline CustomArgsMap build_custom_args_map(const std::vector<std::string>& token
     return result;
 }
 
-inline std::string validate_custom_args(const std::string& custom_args_str, const std::set<std::string>& reserved_flags) {
+// `abbreviations`: the engine's parser also takes an unambiguous start of a long flag (Python's argparse does),
+// so the start of a reserved flag is refused like the flag itself.
+inline std::string validate_custom_args(const std::string& custom_args_str, const std::set<std::string>& reserved_flags,
+                                        bool abbreviations = false) {
+    // execvp ends an argument at the first NUL, so "--port\0x" would arrive as "--port".
+    if (custom_args_str.find('\0') != std::string::npos) {
+        return "Arguments cannot contain a NUL character.";
+    }
+
     std::vector<std::string> custom_args = parse_custom_args(custom_args_str);
 
     for (const auto& arg : custom_args) {
@@ -121,7 +129,13 @@ inline std::string validate_custom_args(const std::string& custom_args_str, cons
             flag = flag.substr(0, eq_pos);
         }
 
-        if (!flag.empty() && flag[0] == '-' && reserved_flags.find(flag) != reserved_flags.end()) {
+        bool is_reserved = reserved_flags.find(flag) != reserved_flags.end();
+        if (!is_reserved && abbreviations && flag.size() > 2 && flag.compare(0, 2, "--") == 0) {
+            const auto next = reserved_flags.lower_bound(flag);
+            is_reserved = next != reserved_flags.end() && next->compare(0, flag.size(), flag) == 0;
+        }
+
+        if (!flag.empty() && flag[0] == '-' && is_reserved) {
             std::string reserved_list;
             for (const auto& reserved_flag : reserved_flags) {
                 if (!reserved_list.empty()) {

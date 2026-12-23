@@ -53,6 +53,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `max_tokens` | No | Upper bound on generated tokens. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `max_completion_tokens` | No | OpenAI's name for `max_tokens`. Send one of the two: when both are sent, the backend picks, and llama.cpp uses `max_tokens` while vLLM uses `max_completion_tokens`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `enable_thinking` | No | Lemonade extension: `false` turns off reasoning on models that think. `thinking: false` does the same, and `enable_thinking` wins when both are sent. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `reasoning_effort` | No | Model-native reasoning effort. Use a value from the loaded model's `reasoning_effort_levels` in `/v1/health`, when available. Omit for model default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `route_trace` | No | Lemonade extension for `collection.router` models: `true` adds the per-condition `trace` to `x_lemonade_route`. Defaults to `false`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `ctx_size` | No | Lemonade extension: context size to load the model with, when this request loads it. Ignored when the model is already loaded. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
@@ -105,38 +106,47 @@ Both non-streaming and `stream: true` are supported. In streaming mode the media
 
 ```json
 {
-  "id": "chatcmpl-cJjl2vW81HgtjvknoAdqxCGKeEtNOG4u",
+  "id": "chatcmpl-e29HJzY3Mcu5lTqa8gO5ele1wNPhPQDA",
   "object": "chat.completion",
-  "created": 1793827645,
+  "created": 1797182243,
   "model": "Qwen3-0.6B-GGUF",
-  "system_fingerprint": "b12109-13ec8f614",
+  "system_fingerprint": "b13171-88405c1af",
   "choices": [
     {
       "index": 0,
       "message": {
         "role": "assistant",
-        "content": "The population of Paris, France, is approximately **1,215,000** as of the latest available data. This number reflects the city's significant size and historical importance as the capital of France.",
-        "reasoning_content": "Okay, so I need to find out the population of Paris. Let me think... I remember ... (1,176 characters)"
+        "content": "The population of Paris, France, is approximately **2.5 million**. This number is widely recognized and cited in official sources, including local government statistics and international demographic reports.",
+        "reasoning_content": "Okay, so I need to find out the population of Paris. Let me think. I remember that Paris is a city in France, right? And I think it's a big city with a lot of people. But how do I find the exact number?\n\nWait, maybe I should check some sources. I recall that the population of Paris is around 2.5 million people. But I'm not sure. Let me think. Oh right, I think it's approximately 2.5 million. But I'm not 100% sure. Maybe I should verify this. Alternatively, I remember that some sources mention around 2.5 million or 2.4 million. But I think the correct answer is 2.5 million. Yeah, I think that's it.\n"
       },
       "finish_reason": "stop"
     }
   ],
   "usage": {
     "prompt_tokens": 15,
-    "completion_tokens": 364,
-    "total_tokens": 379,
+    "completion_tokens": 201,
+    "total_tokens": 216,
     "prompt_tokens_details": {"cached_tokens": 0}
   },
   "timings": {
     "cache_n": 0,
-    "predicted_ms": 3151.928,
-    "predicted_n": 364,
-    "predicted_per_second": 115.16760535139127,
-    "predicted_per_token_ms": 8.682997245179063,
-    "prompt_ms": 220.395,
+    "predicted_ms": 654.259,
+    "predicted_n": 201,
+    "predicted_per_second": 305.68933709738803,
+    "predicted_per_token_ms": 3.2712950000000003,
+    "prompt_ms": 528.956,
     "prompt_n": 15,
-    "prompt_per_second": 68.05962022731913,
-    "prompt_per_token_ms": 14.693000000000001
+    "prompt_per_second": 28.357746201952523,
+    "prompt_per_token_ms": 35.263733333333334
+  },
+  "x_lemonade_context": {
+    "slot_id": 0,
+    "last_prompt_tokens": 15,
+    "evaluated_prompt_tokens": 15,
+    "cached_prompt_tokens": 0,
+    "uncached_prompt_tokens": 15,
+    "capacity_tokens": 40960,
+    "retained_context_tokens": 215
   }
 }
 ```
@@ -172,11 +182,11 @@ Both non-streaming and `stream: true` are supported. In streaming mode the media
 **Response:** `200 OK`
 
 ```text
-data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null}, "finish_reason": null}]}
-data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {"reasoning_content": "Okay"}, "finish_reason": null}]}
-data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {"reasoning_content": ","}, "finish_reason": null}]}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null}, "finish_reason": null}]}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"reasoning_content": "Okay"}, "finish_reason": null}]}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"reasoning_content": ","}, "finish_reason": null}]}
 ...
-data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "timings": {"cache_n": 14, "prompt_n": 1, "prompt_ms": 3.862, "prompt_per_token_ms": 3.862, "prompt_per_second": 258.9331952356292, "predicted_n": 220, "predicted_ms": 607.302, "predicted_per_token_ms": 2.773068493150685, "predicted_per_second": 360.6113597518204}}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182244, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "x_lemonade_context": {"slot_id": 0, "last_prompt_tokens": 15, "evaluated_prompt_tokens": 1, "cached_prompt_tokens": 14, "uncached_prompt_tokens": 1, "capacity_tokens": 40960, "retained_context_tokens": 250}}
 data: [DONE]
 ```
 
@@ -240,38 +250,47 @@ Asks a vision model what `image.png` shows. A `messages[*].content` array mixes 
 
 ```json
 {
-  "id": "chatcmpl-bykV6FdzHGGdiC5ePf9PBFOxRu0AFTBi",
+  "id": "chatcmpl-QW7LABfRBGas22Frd0VEQn2p8pOcSi9I",
   "object": "chat.completion",
-  "created": 1793827657,
+  "created": 1797182265,
   "model": "Qwen3.5-0.8B-GGUF",
-  "system_fingerprint": "b12109-13ec8f614",
+  "system_fingerprint": "b13171-88405c1af",
   "choices": [
     {
       "index": 0,
       "message": {
         "role": "assistant",
-        "content": "This is a logo image featuring a solid red circle centered on a gradient background. The background transitions from a teal and green mix on the left to a grey on the right side.",
-        "reasoning_content": "The user wants me to identify the visual content of the provided image.\n\n1.  **A... (1,535 characters)"
+        "content": "Based on the visual content, this image shows a simple graphic design featuring a **red circle**.\n\nHere are the specific details:\n*   **The Circle:** A large, solid red circle is the main focus. It is positioned centrally on a gradient background.\n*   **The Background:** The gradient is a mix of blue on the left side and a greyish-blue/greenish tone on the right. This looks like the common background used for social media posts or cards (like Instagram or Twitter).",
+        "reasoning_content": "The user wants me to identify the content of the provided image.\n\n1.  **Analyze ... (1,814 characters)"
       },
       "finish_reason": "stop"
     }
   ],
   "usage": {
     "prompt_tokens": 82,
-    "completion_tokens": 405,
-    "total_tokens": 487,
+    "completion_tokens": 540,
+    "total_tokens": 622,
     "prompt_tokens_details": {"cached_tokens": 0}
   },
   "timings": {
     "cache_n": 0,
-    "predicted_ms": 1989.104,
-    "predicted_n": 405,
-    "predicted_per_second": 203.10652434462952,
-    "predicted_per_token_ms": 4.923524752475248,
-    "prompt_ms": 465.51,
+    "predicted_ms": 4867.6,
+    "predicted_n": 540,
+    "predicted_per_second": 110.7321883474402,
+    "predicted_per_token_ms": 9.030797773654918,
+    "prompt_ms": 8649.348,
     "prompt_n": 82,
-    "prompt_per_second": 176.15088827307684,
-    "prompt_per_token_ms": 5.676951219512195
+    "prompt_per_second": 9.480483384412327,
+    "prompt_per_token_ms": 105.47985365853658
+  },
+  "x_lemonade_context": {
+    "slot_id": 0,
+    "last_prompt_tokens": 82,
+    "evaluated_prompt_tokens": 82,
+    "cached_prompt_tokens": 0,
+    "uncached_prompt_tokens": 82,
+    "capacity_tokens": 262144,
+    "retained_context_tokens": 621
   }
 }
 ```
@@ -371,6 +390,14 @@ Runs the [server-side tools](#server-side-tools) loop on `LMX-Omni-5.5B-Lite`, w
   - `prompt_tokens_details` - Breakdown of the prompt tokens, such as `cached_tokens`, when the backend reports it.
 - `timings` - Prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.
 - `x_lemonade_route` - The routing decision, when `model` names a `collection.router` model. See [Routing](./router.md#routing-collectionrouter) for the decision object.
+- `x_lemonade_context` - Request-scoped context for single-choice chat completions. Only available fields are returned.
+  - `slot_id` - Actual backend slot ID, when reported.
+  - `last_prompt_tokens` - Total prepared prompt tokens, including cached tokens.
+  - `evaluated_prompt_tokens` - Newly processed prompt tokens, when directly reported by the backend.
+  - `cached_prompt_tokens` - Prompt tokens reused from cache, when reported.
+  - `uncached_prompt_tokens` - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.
+  - `capacity_tokens` - Loaded model context limit (per slot when applicable), not free shared KV capacity.
+  - `retained_context_tokens` - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.
 
 #### Event stream
 
@@ -396,6 +423,14 @@ A chunk of the assistant's message.
 - `usage` - Token counts for the request, on an extra last chunk with an empty `choices`. Sent when the request sets `stream_options.include_usage`, and always by vLLM models.
 - `timings` - Final chunk only: prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.
 - `x_lemonade_route` - The routing decision, when `model` names a `collection.router` model. See [Routing](./router.md#routing-collectionrouter) for the decision object.
+- `x_lemonade_context` - Final choice chunk only: Request-scoped context for single-choice chat completions. Only available fields are returned.
+  - `slot_id` - Actual backend slot ID, when reported.
+  - `last_prompt_tokens` - Total prepared prompt tokens, including cached tokens.
+  - `evaluated_prompt_tokens` - Newly processed prompt tokens, when directly reported by the backend.
+  - `cached_prompt_tokens` - Prompt tokens reused from cache, when reported.
+  - `uncached_prompt_tokens` - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.
+  - `capacity_tokens` - Loaded model context limit (per slot when applicable), not free shared KV capacity.
+  - `retained_context_tokens` - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.
 
 ##### Error event
 
@@ -796,23 +831,24 @@ A request that continues earlier responses, through `previous_response_id`, `con
 
 ```json
 {
-  "id": "resp_Cxow6uUoxWRLPnhhXU7QEvXjMrKaBGYi",
+  "id": "resp_8VmjKGB3bniVxuaJjqiQKl4Tplru0leX",
   "object": "response",
-  "created_at": 1793827678,
-  "completed_at": 1793827678,
+  "created_at": 1797788934,
+  "completed_at": 1797788934,
   "model": "Llama-3.2-1B-Instruct-GGUF",
   "status": "completed",
+  "incomplete_details": null,
   "output": [
     {
       "content": [
         {
           "annotations": [],
           "logprobs": [],
-          "text": "As of the latest available data from the French National Institute for Statistics and Economic Studies (Institut National de la Statistique et des Études Économiques, INSEE), the population of Paris is approximately 2.1 million people within the city limits and over 12 million people in the metropolitan area, which includes the surrounding suburbs and regions.",
+          "text": "As of my cut-off knowledge date (01 March 2023), the estimated population of Paris, the capital city of France, is approximately 2.1 million. However, please note that population figures can change due to various factors like migration and urban development.\n\nHere's a rough breakdown:\n\n- As of 2020, the official population of Paris was around 1.76 million.\n- A 2021 report estimated that the Paris metropolitan area has a population of around 12.1 million.\n\nKeep in mind that these numbers might have changed slightly since my cut-off date. For the most up-to-date information, I recommend checking with a reliable source or a recent census report.",
           "type": "output_text"
         }
       ],
-      "id": "msg_zkaZoMfka6ivKETrMiMf7f8NzXFj7FCQ",
+      "id": "msg_d2cLhizl4rHvfAKzgrh8kkHZeD3VIvD2",
       "role": "assistant",
       "status": "completed",
       "type": "message"
@@ -820,8 +856,8 @@ A request that continues earlier responses, through `previous_response_id`, `con
   ],
   "usage": {
     "input_tokens": 42,
-    "output_tokens": 73,
-    "total_tokens": 115,
+    "output_tokens": 140,
+    "total_tokens": 182,
     "input_tokens_details": {"cached_tokens": 0}
   }
 }
@@ -859,14 +895,14 @@ A request that continues earlier responses, through `previous_response_id`, `con
 
 ```text
 event: response.created
-data: {"type": "response.created", "response": {"id": "resp_6rGgQX8oQrdxXK2GVq5Bl3IyNNuJtlib", "object": "response", "status": "in_progress"}}
+data: {"type": "response.created", "response": {"id": "resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz", "object": "response", "status": "in_progress"}}
 event: response.in_progress
-data: {"type": "response.in_progress", "response": {"id": "resp_6rGgQX8oQrdxXK2GVq5Bl3IyNNuJtlib", "object": "response", "status": "in_progress"}}
+data: {"type": "response.in_progress", "response": {"id": "resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz", "object": "response", "status": "in_progress"}}
 event: response.output_item.added
-data: {"type": "response.output_item.added", "item": {"content": [], "id": "msg_jitUQYoxxFtguuoteSOdYKfhBYzWNMB6", "role": "assistant", "status": "in_progress", "type": "message"}, "output_index": 0}
+data: {"type": "response.output_item.added", "item": {"content": [], "id": "msg_iKWR5VTla9gRnuflbrwvHEgrKzbeKY1G", "role": "assistant", "status": "in_progress", "type": "message"}, "output_index": 0}
 ...
 event: response.completed
-data: {"type": "response.completed", "response": {"id": "resp_6rGgQX8oQrdxXK2GVq5Bl3IyNNuJtlib", "object": "response", "created_at": 1795449099, "status": "completed", "model": "~\\.cache\\huggingface\\hub/models--unsloth--Llama-3.2-1B-Instruct-GGUF\\snapshots\\b69aef112e9f895e6f98d7ae0949f72ff09aa401\\Llama-3.2-1B-Instruct-UD-Q4_K_XL.gguf", "output": [{"type": "message", "status": "completed", "id": "msg_jitUQYoxxFtguuoteSOdYKfhBYzWNMB6", "content": [{"type": "output_text", "annotations": [], "logprobs": [], "text": "As of my knowledge cutoff in December 2023, the estimated population of Paris is approximately 2.1 million people within the city limits. However, the larger metropolitan area of Paris, also known as Île-de-France, has a population of over 12.2 million people, making it one of the most populous metropolitan areas in Europe."}], "role": "assistant"}], "usage": {"input_tokens": 42, "output_tokens": 72, "total_tokens": 114, "input_tokens_details": {"cached_tokens": 41}}}, "timings": {"cache_n": 41, "prompt_n": 1, "prompt_ms": 4.94, "prompt_per_token_ms": 4.94, "prompt_per_second": 202.42914979757083, "predicted_n": 72, "predicted_ms": 313.894, "predicted_per_token_ms": 4.421042253521127, "predicted_per_second": 226.1910071552817}}
+data: {"type": "response.completed", "response": {"id": "resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz", "object": "response", "created_at": 1797788934, "completed_at": 1797788934, "status": "completed", "incomplete_details": null, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Llama-3.2-1B-Instruct-GGUF\\snapshots\\b69aef112e9f895e6f98d7ae0949f72ff09aa401\\Llama-3.2-1B-Instruct-UD-Q4_K_XL.gguf", "output": [{"type": "message", "status": "completed", "id": "msg_iKWR5VTla9gRnuflbrwvHEgrKzbeKY1G", "content": [{"type": "output_text", "annotations": [], "logprobs": [], "text": "The population of Paris is approximately 2.1 million people within its city limits and about 12.2 million in the metropolitan area, which includes the surrounding areas and suburbs."}], "role": "assistant"}], "usage": {"input_tokens": 42, "output_tokens": 37, "total_tokens": 79, "input_tokens_details": {"cached_tokens": 41}}}, "timings": {"cache_n": 41, "prompt_n": 1, "prompt_ms": 5.341, "prompt_per_token_ms": 5.341, "prompt_per_second": 187.23085564501028, "predicted_n": 37, "predicted_ms": 156.349, "predicted_per_token_ms": 4.3430277777777775, "predicted_per_second": 230.2541109952734}}
 data: [DONE]
 ```
 
@@ -880,6 +916,7 @@ data: [DONE]
 - `completed_at` - Unix timestamp of when the response completed, when the backend reports it.
 - `model` - The model that generated the response.
 - `status` - State of the response, such as `completed`.
+- `incomplete_details` - Details about why the response is incomplete, or `null` for a completed response.
 - `output` - Output items; a message item carries its text in `content[].text`.
 - `usage` - Token counts for the request.
   - `input_tokens` - Tokens in the input.
@@ -1803,6 +1840,7 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
       "downloaded": true,
       "update_available": false,
       "suggested": false,
+      "user_registered": false,
       "labels": ["classification"],
       "components": [],
       "checkpoints": {"main": "lemonade-sdk/phishing-email-detection-distilbert-ONNX"},
@@ -1828,6 +1866,7 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
   - `owned_by` - Always `"lemonade"`.
   - `checkpoint` - The main checkpoint in the model's registry; see `registry_source`.
   - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
+  - `supported_backends` - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.
   - `size` - Size in GB; omitted when unknown.
   - `max_context_window` - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.
   - `context_length` - Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known.
@@ -1836,6 +1875,7 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
   - `downloaded` - Whether the model is downloaded.
   - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.
   - `suggested` - Whether the model is recommended for general use.
+  - `user_registered` - Whether the model is a user registration, even when its public ID has no `user.` prefix.
   - `labels` - The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels).
   - `components` - The names of a collection's component models, in order; empty for other models.
   - `models` - Omni collections only: each component's full model object, in the order of `components`, so an exported collection can be imported elsewhere through [`/v1/pull`](./lemonade.md#post-v1pull).
@@ -1926,7 +1966,7 @@ an error naming it; the file is left for you to correct.
 
 | Label | Description |
 |-------|-------------|
-| `mtp` | Enables llama.cpp MTP draft decoding defaults (`--spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.75`); users can override these with `llamacpp_args`. |
+| `mtp` | Enables llama.cpp MTP draft decoding defaults (`--spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.75`); users can override these with `llamacpp_args`. For SGLang it enables `--speculative-algorithm NEXTN` with two draft steps; see [SGLang](../guide/configuration/sglang.md#launch-settings). |
 
 **Execution labels:** control how a model is invoked:
 
@@ -1995,6 +2035,7 @@ Requires `LEMONADE_API_KEY` when it is set.
   "downloaded": true,
   "update_available": false,
   "suggested": true,
+  "user_registered": false,
   "labels": ["chat", "reasoning", "tool-calling"],
   "components": [],
   "checkpoints": {"main": "unsloth/Qwen3-0.6B-GGUF:Q4_0"},
@@ -2015,6 +2056,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `owned_by` - Always `"lemonade"`.
 - `checkpoint` - The main checkpoint in the model's registry; see `registry_source`.
 - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
+- `supported_backends` - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.
 - `size` - Size in GB; omitted when unknown.
 - `max_context_window` - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.
 - `context_length` - Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known.
@@ -2023,6 +2065,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `downloaded` - Whether the model is downloaded.
 - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.
 - `suggested` - Whether the model is recommended for general use.
+- `user_registered` - Whether the model is a user registration, even when its public ID has no `user.` prefix.
 - `labels` - The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels).
 - `components` - The names of a collection's component models, in order; empty for other models.
 - `models` - Omni collections only: each component's full model object, in the order of `components`, so an exported collection can be imported elsewhere through [`/v1/pull`](./lemonade.md#post-v1pull).
@@ -2211,7 +2254,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | Parameter | Required | Description | Status |
 |-----------|----------|-------------|--------|
 | `id` (path) | Yes | Model id, as listed by [`GET /v1/models`](#get-v1models), or an alias. A trailing `:latest`, the tag Ollama clients append, names the bare id when nothing is registered under the tagged name. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
-| `ctx_size` | No | Context size: a positive whole number, or `-1` to size it automatically even when the server-wide `ctx_size` is a specific number. Only recipes that take a context size use it, such as `llamacpp`, `flm`, `ryzenai-llm` and `vllm`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `ctx_size` | No | Context size: a positive whole number, or `-1` to size it automatically even when the server-wide `ctx_size` is a specific number. Only recipes that take a context size use it, such as `llamacpp`, `flm`, `ryzenai-llm`, `vllm` and `sglang`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `dry_run` | No | `true` reports what the request would do without doing it. Defaults to `false`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `model_name` | No | Ignored; the URL names the model. Accepted so `effective` can be posted back as is. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 

@@ -2,6 +2,7 @@
 #include "lemon/backends/fastflowlm/fastflowlm.h"
 #include "lemon/backends/fastflowlm/fastflowlm_models.h"
 #include "lemon/backends/fastflowlm/flm_arg_resolver.h"
+#include "lemon/backends/fastflowlm/flm_output_log.h"
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
@@ -61,6 +62,9 @@ InstallParams FastFlowLMServer::get_install_params(const std::string& backend, c
     params.filename = "fastflowlm_" + bare_version + "_linux.tar.gz";
 #endif
 
+    if (auto* cfg = RuntimeConfig::global(); cfg && cfg->backend_string("flm", "runtime") == "hrx") {
+        params.filename = "HRX_" + params.filename;
+    }
     return params;
 }
 
@@ -157,14 +161,7 @@ void FastFlowLMServer::load(const std::string& model_name,
     // We use checkpoint_ (base class field) for FLM API calls
 
     if (fastflowlm::find_flm_in_path().empty()) {
-        try {
-            backend_manager_->install_backend(fastflowlm::spec()->recipe, "npu");
-        } catch (const std::exception&) {
-            if (fastflowlm::find_flm_executable().empty()) {
-                throw;
-            }
-            LOG(DEBUG, "FastFlowLM") << "Using system FLM from PATH" << std::endl;
-        }
+        backend_manager_->install_backend(fastflowlm::spec()->recipe, "npu");
     }
 
     std::string flm_path = get_flm_path();
@@ -208,7 +205,10 @@ void FastFlowLMServer::load(const std::string& model_name,
                                                                       : "/api/tags";
     try {
         // 5 minutes: large models can take time to load
-        start_server(std::make_unique<NativeProcess>(ProcessOutput{is_debug(), true}), command, 300);
+        const bool inherit_output = (log_level_ == "info") || is_debug();
+        start_server(std::make_unique<NativeProcess>(
+                         ProcessOutput{inherit_output, true, FlmOutputClassifier{}}),
+                     command);
     } catch (const std::runtime_error&) {
         if (load_cancelled()) throw;
         LOG(ERROR, "FastFlowLM") << "Troubleshooting tips:" << std::endl;
@@ -469,6 +469,9 @@ void FastFlowLMServer::forward_streaming_request(const std::string& endpoint,
 }
 
 std::string FastFlowLMServer::get_flm_path() {
+    if (!fastflowlm::flm_runtime_matches()) {
+        throw std::runtime_error("Update FastFlowLM before running the selected build.");
+    }
     std::string flm_path = fastflowlm::find_flm_executable();
     if (!flm_path.empty()) {
         LOG(INFO, "FastFlowLM") << "Found flm at: " << flm_path << std::endl;
@@ -536,14 +539,27 @@ public:
         return file_version;
     }
 
-    InstallCheck check_install(const std::string&, bool binary_found) const override {
+    InstallCheck check_install(const std::string&, bool) const override {
+        if (!flm_runtime_matches()) {
+            return {false, "Installed FastFlowLM build does not match 'flm.runtime'."};
+        }
         return {!find_flm_executable().empty(), ""};
+    }
+
+    std::optional<UnavailableState> classify_unavailable(
+        const std::string&, const std::string& install_error, const std::string& install_command) const override {
+        if (install_error.empty()) return std::nullopt;
+        return UnavailableState{"update_required", install_error, install_command, true};
     }
 
 };
 }  // namespace
 
-const BackendSpec* spec() { return make_spec<FastFlowLMServer>(descriptor); }
+const BackendSpec* spec() {
+    static const BackendSpec spec(descriptor.recipe, descriptor.binary,
+                                 FastFlowLMServer::get_install_params, false, flm_build_matches);
+    return &spec;
+}
 const BackendOps* ops() { return single_ops<FlmOps>(); }
 }  // namespace fastflowlm
 }  // namespace backends

@@ -10,7 +10,11 @@
 #include <optional>
 #include <utility>
 #include <cstdio>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <string>
 #include <vector>
 
 using lemon::GgufMetadata;
@@ -667,6 +671,66 @@ static void test_auto_context_budget() {
           huge.max_tokens == std::numeric_limits<int64_t>::max());
 }
 
+static void write_file(const std::filesystem::path& path, const std::string& content) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::trunc);
+    file << content;
+}
+
+static void test_cgroup_free_memory() {
+    namespace fs = std::filesystem;
+    using lemon::auto_context_cgroup_free_gib;
+    const fs::path root = fs::temp_directory_path() /
+        ("lemonade_cgroup_" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path self = root / "self_cgroup";
+    const std::string gib = std::to_string(1ull << 30);
+
+    write_file(self, "0::/\n");
+    write_file(root / "memory.max", "3221225472\n");
+    write_file(root / "memory.current", gib + "\n");
+    write_file(root / "memory.stat", "anon 805306368\nfile 268435456\ninactive_file 268435456\n");
+    const auto container = auto_context_cgroup_free_gib(root, self);
+    check("cgroup: a limit on the namespace root caps free memory",
+          container && approx_eq(*container, 2.25));
+
+    write_file(self, "0::/kubepods.slice/pod/container\n");
+    write_file(root / "memory.max", "max\n");
+    write_file(root / "kubepods.slice" / "memory.max", std::to_string(8ull << 30));
+    write_file(root / "kubepods.slice" / "memory.current", std::to_string(7ull << 30));
+    write_file(root / "kubepods.slice" / "pod" / "memory.max", std::to_string(4ull << 30));
+    write_file(root / "kubepods.slice" / "pod" / "memory.current", gib);
+    write_file(root / "kubepods.slice" / "pod" / "container" / "memory.max", "max\n");
+    write_file(root / "kubepods.slice" / "pod" / "container" / "memory.current", "4096\n");
+    const auto nested = auto_context_cgroup_free_gib(root, self);
+    check("cgroup: the tightest level on the path wins",
+          nested && approx_eq(*nested, 1.0));
+
+    write_file(root / "kubepods.slice" / "memory.max", "max\n");
+    write_file(root / "kubepods.slice" / "pod" / "memory.max", "max\n");
+    check("cgroup: max on every level is no limit",
+          !auto_context_cgroup_free_gib(root, self));
+
+    write_file(self, "0::/\n");
+    write_file(root / "memory.max", gib);
+    write_file(root / "memory.current", std::to_string(2ull << 30));
+    write_file(root / "memory.stat", "inactive_file 0\n");
+    const auto over = auto_context_cgroup_free_gib(root, self);
+    check("cgroup: usage over the limit leaves no free memory",
+          over && approx_eq(*over, 0.0));
+
+    write_file(self, "12:memory:/docker/abc\n");
+    check("cgroup: a v1-only process has no v2 limit",
+          !auto_context_cgroup_free_gib(root, self));
+    check("cgroup: an unreadable /proc/self/cgroup is no limit",
+          !auto_context_cgroup_free_gib(root, root / "missing"));
+    write_file(self, "0::/user.slice\n");
+    check("cgroup: a hierarchy without memory files is no limit",
+          !auto_context_cgroup_free_gib(root / "unified", self));
+
+    fs::remove_all(root);
+}
+
 static void set_swa_test_env(const char* name, const char* value) {
 #if defined(_WIN32)
     _putenv_s(name, value ? value : "");
@@ -976,6 +1040,7 @@ static void test_bounded_swa_fallbacks_and_runtime() {
 
 int main() {
     test_auto_context_budget();
+    test_cgroup_free_memory();
     test_llamacpp_kv_cache_formats();
     test_scalar_head_count_kv();
     test_array_head_count_kv();

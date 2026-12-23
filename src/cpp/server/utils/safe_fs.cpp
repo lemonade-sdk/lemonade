@@ -84,6 +84,16 @@ void ensure_create_directories(const std::filesystem::path& path) {
 }
 #endif
 
+std::FILE* open_private_file(const std::filesystem::path& path, const char* mode) {
+#ifdef _WIN32
+    const std::string flagged = std::string(mode) + "N";
+    const std::wstring wide_mode(flagged.begin(), flagged.end());
+    return _wfopen(path.c_str(), wide_mode.c_str());
+#else
+    return std::fopen(path.c_str(), mode);
+#endif
+}
+
 std::error_code probe_directory_writable(const std::filesystem::path& dir) {
     const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
 #ifdef _WIN32

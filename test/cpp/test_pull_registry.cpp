@@ -13,6 +13,7 @@
 #include <lemon/registry_files.h>
 #include <lemon/utils/path_utils.h>
 
+#include "show_all_models.h"
 #include "support/test_state_isolation.h"
 
 #include <nlohmann/json.hpp>
@@ -378,6 +379,121 @@ void test_a_suggested_pull_uses_the_default_source() {
           !fs::exists(fs::path(restarted.get_hf_cache_dir()) /
                       lemon::registry_repo_cache_dir_name(repo, RegistryId("huggingface"))),
           "a later name-only pull keeps the complete ModelScope copy instead of re-fetching it");
+}
+
+ModelManagerConfig fixed_source_config(Fixture& fx, const std::string& source) {
+    ModelManagerConfig config;
+    config.default_model_source = [&] { return source; };
+    config.repository_for = [&](const ArtifactRef& ref) {
+        return std::make_unique<ScriptedRepository>(ref, fx.script, fx.stage.string(), &fx.trace);
+    };
+    return config;
+}
+
+void test_fixed_source_switch_keeps_the_installed_gemma_variant() {
+    ShowAllModels show_all;
+    Fixture fx = make_fixture();
+    const std::string name = "Gemma-4-E4B-it-GGUF";
+    const std::string repo = "unsloth/gemma-4-E4B-it-GGUF";
+    const std::string main = "gemma-4-E4B-it-Q4_K_M.gguf", projector = "mmproj-F16.gguf";
+    stage(fx.stage / "unsloth-gemma-4-E4B-it-GGUF" / main, staged_gguf("main"));
+    stage(fx.stage / "unsloth-gemma-4-E4B-it-GGUF" / projector, staged_gguf("vision"));
+    fx.script[repo] = ScriptedRepo{"gemma-rev", {file(main), file(projector)}};
+
+    std::string source = "huggingface";
+    const auto config = fixed_source_config(fx, source);
+    lemon::utils::set_models_dir(lemon::utils::path_to_utf8(lemon::test::make_scratch_dir("gemma-switch")));
+    ModelManager mm(config);
+    ModelInfo hf;
+    for (const std::string installed : {"huggingface", "modelscope"}) {
+        reset_trace(fx);
+        mm.download_registered_model(mm.get_model_info(name), true);
+        const auto copy = mm.get_model_info(name);
+        check(copy.downloaded && copy.registry_source == installed && !fx.trace.urls.empty(),
+              "a missing Gemma variant downloads from the fixed default");
+        if (installed == "huggingface") {
+            hf = copy;
+            source = "modelscope";
+            check(ModelManager(config).get_model_info(name).resolved_paths == hf.resolved_paths,
+                  "a fresh catalog with MS selected finds the installed HF variant");
+        } else {
+            stage(fs::u8path(hf.resolved_path("mmproj")), staged_gguf("vision"));
+            source = "huggingface";
+        }
+        mm.invalidate_models_cache(true);
+        reset_trace(fx);
+        const auto local = mm.get_model_info(name);
+        check(mm.get_downloaded_models().count(name) && mm.is_model_downloaded(name) &&
+              local.registry_source == installed && local.resolved_paths == copy.resolved_paths &&
+              fs::is_regular_file(fs::u8path(local.resolved_path("mmproj"))),
+              "the list and load use the same installed weights and projector after a source switch");
+        check(fx.trace.listings.empty() && fx.trace.urls.empty(), "local lookup does not contact a registry");
+        fs::remove(fs::u8path(copy.resolved_path("mmproj")));
+    }
+    const auto ms = mm.get_model_info(name);
+    mm.download_registered_model(ms);
+    auto recovered = mm.get_model_info(name);
+    check(recovered.downloaded && recovered.registry_source == "huggingface" &&
+          recovered.resolved_paths == hf.resolved_paths && fx.trace.listings.empty() && fx.trace.urls.empty(),
+          "a missing MS projector restores the complete HF variant without contacting a registry");
+    stage(fs::u8path(ms.resolved_path("mmproj")), staged_gguf("vision"));
+    fs::remove(fs::u8path(hf.resolved_path("mmproj")));
+    mm.ensure_downloaded_for_load(name, recovered);
+    check(recovered.downloaded && recovered.registry_source == "modelscope" && recovered.resolved_paths == ms.resolved_paths &&
+          fx.trace.listings.empty() && fx.trace.urls.empty(),
+          "a missing default HF projector loads the complete MS variant without contacting a registry");
+    lemon::utils::set_models_dir("auto");
+}
+
+void test_fixed_source_switch_keeps_repository_backed_upscaler() {
+    ShowAllModels show_all;
+    Fixture fx = make_fixture();
+    const std::string name = "RealESRGAN-x4plus-anime", weights = "RealESRGAN_x4plus_anime_6B.pth";
+    stage(fx.stage / "amd-realesrgan-x4plus-anime-6b" / weights, std::string(128, 'x'));
+    fx.script["amd/realesrgan-x4plus-anime-6b"] = ScriptedRepo{"upscaler-rev", {file(weights)}};
+    std::string source = "huggingface";
+    ModelManager mm(fixed_source_config(fx, source));
+    mm.download_registered_model(mm.get_model_info(name), true);
+    const auto path = mm.get_model_info(name).resolved_path();
+    source = "modelscope";
+    mm.invalidate_models_cache(true);
+    const auto installed_at = fs::last_write_time(fs::u8path(path));
+    mm.download_model(name, nlohmann::json::object(), false, nullptr, {}, true);
+    check(mm.get_model_info(name).registry_source == "huggingface" && fs::last_write_time(fs::u8path(path)) == installed_at,
+          "a name-only pull reuses the installed upscaler");
+
+    const auto selected = mm.get_model_info(name);
+    const auto ms = fs::path(mm.get_hf_cache_dir()) /
+        lemon::registry_repo_cache_dir_name("amd/realesrgan-x4plus-anime-6b", RegistryId(source));
+    stage(ms / "refs" / "main", "upscaler-rev");
+    const auto replacement = ms / "snapshots" / "upscaler-rev" / weights;
+    stage(replacement, read_file(fs::u8path(path)));
+    fs::remove(fs::u8path(path));
+    reset_trace(fx);
+    mm.download_registered_model(selected, true);
+    const auto recovered = mm.get_model_info(name);
+    check(recovered.downloaded && recovered.registry_source == source &&
+          fs::equivalent(fs::u8path(recovered.resolved_path()), replacement) &&
+          fx.trace.listings.empty() && fx.trace.urls.empty(),
+          "a missing HF upscaler recovers its complete MS copy without contacting a registry");
+    mm.download_model(name, {{"source", "huggingface"}}, false, nullptr, {}, true);
+    check(!fx.trace.urls.empty() && fs::is_regular_file(fs::u8path(path)) &&
+          mm.get_model_info(name).registry_source == "huggingface",
+          "an explicit HF pull downloads from HF despite the complete MS copy");
+    auto explicit_hf = mm.get_model_info(name);
+    fs::remove(fs::u8path(path));
+    reset_trace(fx);
+    mm.ensure_downloaded_for_load(name, explicit_hf);
+    check(explicit_hf.registry_source == "huggingface" && fs::is_regular_file(fs::u8path(path)) && !fx.trace.urls.empty(),
+          "a load after an explicit HF pull refetches HF despite the complete MS copy");
+    mm.download_model(name, {{"source", "modelscope"}}, false, nullptr, {}, true);
+    fs::remove(replacement);
+    mm.invalidate_models_cache();
+    auto explicit_ms = mm.get_model_info(name);
+    reset_trace(fx);
+    mm.ensure_downloaded_for_load(name, explicit_ms);
+    check(explicit_ms.registry_source == "modelscope" && fs::is_regular_file(replacement) && !fx.trace.urls.empty(),
+          "an explicit pull of the default MS source survives a rebuild while HF is complete");
 }
 
 void test_a_second_pull_reselects_but_refetches_nothing() {
@@ -801,6 +917,8 @@ int main() {
     lemon::test::state_dir();
     test_a_pull_lands_exactly_the_selected_files();
     test_a_suggested_pull_uses_the_default_source();
+    test_fixed_source_switch_keeps_the_installed_gemma_variant();
+    test_fixed_source_switch_keeps_repository_backed_upscaler();
     test_a_second_pull_reselects_but_refetches_nothing();
     test_a_missing_aux_checkpoint_is_refused_in_words();
     test_a_scheme_prefixed_router_downloads_from_its_repository();
