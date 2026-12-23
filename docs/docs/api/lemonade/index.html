@@ -10487,6 +10487,12 @@ data: {"file": "", "file_index": 2, "total_files": 2, "bytes_downloaded": 0, "by
 <td>Where to download the model's backend from if this load installs it, <code>github</code> or <code>modelscope</code>, for this load only. Defaults to the server's <code>backend_source</code>.</td>
 <td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
+<tr>
+<td><code>parallel_requests</code></td>
+<td>No</td>
+<td>Chat requests that run at the same time in total (<code>0</code> leaves it to the backend, usually one). Each request gets the whole <code>ctx_size</code>: <code>llamacpp</code> starts that many slots with a separate KV cache each, <code>gufo</code> that many sessions, and <code>loom</code> that many rows on an elastic KV pool. An automatic <code>ctx_size</code> is shared among the requests. Takes effect on load. See <code>parallel</code> in <a href="#get-v1health"><code>GET /v1/health</code></a>.</td>
+<td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
+</tr>
 </tbody>
 </table>
 <p>Loading a collection (<code>recipe: "collection.omni"</code>) loads each component in turn with the component's own saved options; options in the request are not forwarded. A <code>collection.router</code> model loads nothing until a request routes to a candidate.</p>
@@ -11747,7 +11753,7 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 <p><strong>Response:</strong> <code>200 OK</code></p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"ok"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026.51.0~1892.baf2515c"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026.52.0~1949.0c167ad4"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"model_loaded"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Qwen3-0.6B-GGUF"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"update_check_done"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"models_generation"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span>
@@ -11756,32 +11762,32 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 <span class="w">    </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"model_name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nomic-embed-text-v1-GGUF"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"checkpoint"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"last_use"</span><span class="p">:</span><span class="w"> </span><span class="mi">1066013033</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"last_use"</span><span class="p">:</span><span class="w"> </span><span class="mi">53265925</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"embedding"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"device"</span><span class="p">:</span><span class="w"> </span><span class="s2">"gpu"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"pinned"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"is_busy"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"is_streaming"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"backend_url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"http://127.0.0.1:8002/v1"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"pid"</span><span class="p">:</span><span class="w"> </span><span class="mi">7928</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"pid"</span><span class="p">:</span><span class="w"> </span><span class="mi">7900</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"launch_command"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">        </span><span class="s2">"~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"-m"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--ctx-size"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"8192"</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">"--parallel"</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">"1"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--port"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"8002"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--jinja"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--metrics"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"-lv"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"4"</span><span class="p">,</span>
-<span class="w">        </span><span class="s2">"--embeddings"</span><span class="p">,</span>
-<span class="w">        </span><span class="s2">"--parallel"</span><span class="p">,</span>
-<span class="w">        </span><span class="s2">"1"</span>
+<span class="w">        </span><span class="s2">"--embeddings"</span>
 <span class="w">      </span><span class="p">],</span>
 <span class="w">      </span><span class="nt">"recipe"</span><span class="p">:</span><span class="w"> </span><span class="s2">"llamacpp"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"recipe_options"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"ctx_size"</span><span class="p">:</span><span class="w"> </span><span class="mi">8192</span><span class="p">,</span><span class="w"> </span><span class="nt">"llamacpp_args"</span><span class="p">:</span><span class="w"> </span><span class="s2">"--parallel 1"</span><span class="p">},</span>
+<span class="w">      </span><span class="nt">"recipe_options"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"ctx_size"</span><span class="p">:</span><span class="w"> </span><span class="mi">8192</span><span class="p">,</span><span class="w"> </span><span class="nt">"llamacpp_args"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span><span class="p">},</span>
 <span class="w">      </span><span class="nt">"residency_class"</span><span class="p">:</span><span class="w"> </span><span class="s2">"standard"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"slot_pool"</span><span class="p">:</span><span class="w"> </span><span class="s2">"standard/embedding"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"ready"</span><span class="p">,</span>
@@ -11842,6 +11848,15 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 <li><code>watchdog_reset</code> - Always <code>false</code> for a listed model, since a model whose backend the watchdog reset is left out.</li>
 <li><code>watchdog_reset_reason</code> - Why the watchdog reset the backend; present after a reset.</li>
 <li><code>max_context_window</code> - Largest context the model supports, when known.</li>
+<li><code>parallel</code> - How many chat requests compute at once and how much context each may use, for clients that send requests side by side. Present when the backend reports it (<code>llamacpp</code>, <code>gufo</code>, <code>loom</code>, <code>vllm</code>). See <code>parallel_requests</code> in <a href="#post-v1load"><code>POST /v1/load</code></a>.<ul>
+<li><code>requests</code> - Requests that compute at once. Further requests wait for a free one. Absent when unknown.</li>
+<li><code>context_tokens</code> - Context each request may use, in tokens.</li>
+<li><code>kv</code> - <code>per_request</code>: each request has its own reserved context. <code>shared</code>: one pool that may not hold every request at full context at once. <code>paged</code>: continuous batching over a paged cache.</li>
+<li><code>on_overflow</code> - For <code>shared</code> and <code>paged</code>: <code>queue</code> when a request waits for room, <code>error</code> when it fails. Absent when unknown.</li>
+<li><code>verified</code> - <code>true</code> when <code>requests</code> and <code>context_tokens</code> were read back from the running backend, <code>false</code> when inferred from its launch arguments. <code>kv</code> and <code>on_overflow</code> always follow from the launch arguments.</li>
+</ul>
+</li>
+<li><code>reasoning_effort_levels</code> - Native reasoning effort values available for this loaded model, when known.</li>
 <li><code>cost_input_per_million</code> - Cloud models only: USD per million input tokens, when the provider reports it.</li>
 <li><code>cost_output_per_million</code> - Cloud models only: USD per million output tokens, when the provider reports it.</li>
 <li><code>pinned_models</code> - Loaded pinned models, counted per model type, such as <code>llm</code> or <code>embedding</code>.</li>
@@ -12088,7 +12103,7 @@ lemonade_loaded_models 4
 <p>This endpoint does not take any parameters.</p>
 <p><code>HEAD</code> returns <code>200 OK</code> with an empty body.</p>
 <h3 id="backend-tiers-and-formats">Backend Tiers and Formats</h3>
-<p>A backend's tier is <code>core</code>, <code>experimental</code>, or <code>guest</code>, as defined by the <a href="../../dev/adding-a-backend/#support-tier">backend support tier policy</a>. The models of a recipe whose only backends on this system are guest backends stay hidden from <a href=".././openai/#get-v1models"><code>GET /v1/models</code></a> with <code>show_all=true</code> until one of those backends is installed.</p>
+<p>A backend's tier is <code>core</code>, <code>experimental</code>, or <code>guest</code>, as defined by the <a href="../../dev/adding-a-backend/#support-tier">backend support tier policy</a>. The models of a recipe whose only supported backends are experimental or guest stay hidden from <a href=".././openai/#get-v1models"><code>GET /v1/models</code></a> with <code>show_all=true</code> until one of those backends is installed.</p>
 <table>
 <thead>
 <tr>
@@ -12233,7 +12248,7 @@ lemonade_loaded_models 4
 <li><code>cpu</code> - CPU information (name, cores, threads)</li>
 <li><code>amd_gpu</code> - Usable AMD GPUs, both integrated and discrete, integrated first; empty when there are none. Each entry may carry <code>hip_index</code>, the number HIP gives the GPU (<code>ROCm&lt;hip_index&gt;</code> is what the <code>*_device</code> options select), which need not follow this list's order; <code>pci_bus_id</code>, such as <code>0000:c3:00.0</code>; and, on Linux, <code>uuid</code>, the ROCr agent UUID. Each is absent when it could not be determined.</li>
 <li><code>nvidia_gpu</code> - NVIDIA GPUs. When none is found, it holds one entry whose <code>available</code> is <code>false</code> and whose <code>error</code> says why.</li>
-<li><code>amd_npu</code> - The AMD NPU. Always present; <code>available</code> is <code>false</code> when none is found, and <code>error</code> says why.</li>
+<li><code>amd_npu</code> - The AMD NPU. Always present; <code>available</code> is <code>false</code> when none is found, and <code>error</code> says why. <code>error</code> may also be set while <code>available</code> is <code>true</code> when the NPU is present but cannot be opened (e.g. permission denied).</li>
 <li><code>recipes</code> - Software recipes and their backend support status</li>
 <li>One entry per recipe, such as <code>llamacpp</code> or <code>flm</code>.<ul>
 <li><code>default_backend</code> - Preferred backend for this system: the one set in <code>config.json</code>, else the first in preference order that this system's devices can run, favoring an installed one. Absent when none is set and none can run here.</li>

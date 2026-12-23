@@ -3739,7 +3739,7 @@
 - <code>llamacpp:rocm</code>: core, native
 - <code>vllm:rocm</code>: experimental, python
 - <code>halogen:rocm</code>: guest, container</p>
-<p>Models specific to a guest backend should not be displayed in <code>/v1/models?show_all=true</code> until the backend has been installed.</p>
+<p>Models of recipes with only supported experimental or guest backends should not be displayed in <code>/v1/models?show_all=true</code> until one of those backends has been installed.</p>
 <blockquote>
 <p>Note: tier replaces the descriptor's <code>experimental</code> boolean. <code>/system-info</code> keeps each recipe's <code>experimental</code> field, <code>true</code> when its <code>default_backend</code> has the <code>experimental</code> or <code>guest</code> tier.</p>
 </blockquote>

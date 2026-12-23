@@ -6163,6 +6163,12 @@
 <td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 <tr>
+<td><code>reasoning_effort</code></td>
+<td>No</td>
+<td>Model-native reasoning effort. Use a value from the loaded model's <code>reasoning_effort_levels</code> in <code>/v1/health</code>, when available. Omit for model default.</td>
+<td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
+</tr>
+<tr>
 <td><code>route_trace</code></td>
 <td>No</td>
 <td>Lemonade extension for <code>collection.router</code> models: <code>true</code> adds the per-condition <code>trace</code> to <code>x_lemonade_route</code>. Defaults to <code>false</code>.</td>
@@ -6216,38 +6222,47 @@
 </div>
 <p><strong>Response:</strong> <code>200 OK</code></p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
-<span class="w">  </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"chatcmpl-cJjl2vW81HgtjvknoAdqxCGKeEtNOG4u"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"chatcmpl-e29HJzY3Mcu5lTqa8gO5ele1wNPhPQDA"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"object"</span><span class="p">:</span><span class="w"> </span><span class="s2">"chat.completion"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"created"</span><span class="p">:</span><span class="w"> </span><span class="mi">1793827645</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"created"</span><span class="p">:</span><span class="w"> </span><span class="mi">1797182243</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"model"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Qwen3-0.6B-GGUF"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"system_fingerprint"</span><span class="p">:</span><span class="w"> </span><span class="s2">"b12109-13ec8f614"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"system_fingerprint"</span><span class="p">:</span><span class="w"> </span><span class="s2">"b13171-88405c1af"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"choices"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"index"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">        </span><span class="nt">"role"</span><span class="p">:</span><span class="w"> </span><span class="s2">"assistant"</span><span class="p">,</span>
-<span class="w">        </span><span class="nt">"content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"The population of Paris, France, is approximately **1,215,000** as of the latest available data. This number reflects the city's significant size and historical importance as the capital of France."</span><span class="p">,</span>
-<span class="w">        </span><span class="nt">"reasoning_content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Okay, so I need to find out the population of Paris. Let me think... I remember ... (1,176 characters)"</span>
+<span class="w">        </span><span class="nt">"content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"The population of Paris, France, is approximately **2.5 million**. This number is widely recognized and cited in official sources, including local government statistics and international demographic reports."</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"reasoning_content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Okay, so I need to find out the population of Paris. Let me think. I remember that Paris is a city in France, right? And I think it's a big city with a lot of people. But how do I find the exact number?\n\nWait, maybe I should check some sources. I recall that the population of Paris is around 2.5 million people. But I'm not sure. Let me think. Oh right, I think it's approximately 2.5 million. But I'm not 100% sure. Maybe I should verify this. Alternatively, I remember that some sources mention around 2.5 million or 2.4 million. But I think the correct answer is 2.5 million. Yeah, I think that's it.\n"</span>
 <span class="w">      </span><span class="p">},</span>
 <span class="w">      </span><span class="nt">"finish_reason"</span><span class="p">:</span><span class="w"> </span><span class="s2">"stop"</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">],</span>
 <span class="w">  </span><span class="nt">"usage"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"prompt_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">15</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"completion_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">364</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"total_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">379</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"completion_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">201</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"total_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">216</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"prompt_tokens_details"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"cached_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">}</span>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"timings"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"cache_n"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"predicted_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">3151.928</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"predicted_n"</span><span class="p">:</span><span class="w"> </span><span class="mi">364</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"predicted_per_second"</span><span class="p">:</span><span class="w"> </span><span class="mf">115.16760535139127</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"predicted_per_token_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">8.682997245179063</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"prompt_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">220.395</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"predicted_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">654.259</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"predicted_n"</span><span class="p">:</span><span class="w"> </span><span class="mi">201</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"predicted_per_second"</span><span class="p">:</span><span class="w"> </span><span class="mf">305.68933709738803</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"predicted_per_token_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">3.2712950000000003</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"prompt_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">528.956</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"prompt_n"</span><span class="p">:</span><span class="w"> </span><span class="mi">15</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"prompt_per_second"</span><span class="p">:</span><span class="w"> </span><span class="mf">68.05962022731913</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"prompt_per_token_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">14.693000000000001</span>
+<span class="w">    </span><span class="nt">"prompt_per_second"</span><span class="p">:</span><span class="w"> </span><span class="mf">28.357746201952523</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"prompt_per_token_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">35.263733333333334</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"x_lemonade_context"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"slot_id"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"last_prompt_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">15</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"evaluated_prompt_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">15</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"cached_prompt_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"uncached_prompt_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">15</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"capacity_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">40960</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"retained_context_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">215</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
@@ -6279,11 +6294,11 @@
 </div>
 </div>
 <p><strong>Response:</strong> <code>200 OK</code></p>
-<div class="highlight"><pre><span></span><code>data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null}, "finish_reason": null}]}
-data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {"reasoning_content": "Okay"}, "finish_reason": null}]}
-data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {"reasoning_content": ","}, "finish_reason": null}]}
+<div class="highlight"><pre><span></span><code>data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null}, "finish_reason": null}]}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"reasoning_content": "Okay"}, "finish_reason": null}]}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"reasoning_content": ","}, "finish_reason": null}]}
 ...
-data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "timings": {"cache_n": 14, "prompt_n": 1, "prompt_ms": 3.862, "prompt_per_token_ms": 3.862, "prompt_per_second": 258.9331952356292, "predicted_n": 220, "predicted_ms": 607.302, "predicted_per_token_ms": 2.773068493150685, "predicted_per_second": 360.6113597518204}}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182244, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "x_lemonade_context": {"slot_id": 0, "last_prompt_tokens": 15, "evaluated_prompt_tokens": 1, "cached_prompt_tokens": 14, "uncached_prompt_tokens": 1, "capacity_tokens": 40960, "retained_context_tokens": 250}}
 data: [DONE]
 </code></pre></div>
 <h4 id="image-input">Image input</h4>
@@ -6342,38 +6357,47 @@ data: [DONE]
 </div>
 <p><strong>Response:</strong> <code>200 OK</code></p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
-<span class="w">  </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"chatcmpl-bykV6FdzHGGdiC5ePf9PBFOxRu0AFTBi"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"chatcmpl-QW7LABfRBGas22Frd0VEQn2p8pOcSi9I"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"object"</span><span class="p">:</span><span class="w"> </span><span class="s2">"chat.completion"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"created"</span><span class="p">:</span><span class="w"> </span><span class="mi">1793827657</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"created"</span><span class="p">:</span><span class="w"> </span><span class="mi">1797182265</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"model"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Qwen3.5-0.8B-GGUF"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"system_fingerprint"</span><span class="p">:</span><span class="w"> </span><span class="s2">"b12109-13ec8f614"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"system_fingerprint"</span><span class="p">:</span><span class="w"> </span><span class="s2">"b13171-88405c1af"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"choices"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"index"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">        </span><span class="nt">"role"</span><span class="p">:</span><span class="w"> </span><span class="s2">"assistant"</span><span class="p">,</span>
-<span class="w">        </span><span class="nt">"content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"This is a logo image featuring a solid red circle centered on a gradient background. The background transitions from a teal and green mix on the left to a grey on the right side."</span><span class="p">,</span>
-<span class="w">        </span><span class="nt">"reasoning_content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"The user wants me to identify the visual content of the provided image.\n\n1.  **A... (1,535 characters)"</span>
+<span class="w">        </span><span class="nt">"content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Based on the visual content, this image shows a simple graphic design featuring a **red circle**.\n\nHere are the specific details:\n*   **The Circle:** A large, solid red circle is the main focus. It is positioned centrally on a gradient background.\n*   **The Background:** The gradient is a mix of blue on the left side and a greyish-blue/greenish tone on the right. This looks like the common background used for social media posts or cards (like Instagram or Twitter)."</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"reasoning_content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"The user wants me to identify the content of the provided image.\n\n1.  **Analyze ... (1,814 characters)"</span>
 <span class="w">      </span><span class="p">},</span>
 <span class="w">      </span><span class="nt">"finish_reason"</span><span class="p">:</span><span class="w"> </span><span class="s2">"stop"</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">],</span>
 <span class="w">  </span><span class="nt">"usage"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"prompt_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">82</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"completion_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">405</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"total_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">487</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"completion_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">540</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"total_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">622</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"prompt_tokens_details"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"cached_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">}</span>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"timings"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"cache_n"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"predicted_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">1989.104</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"predicted_n"</span><span class="p">:</span><span class="w"> </span><span class="mi">405</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"predicted_per_second"</span><span class="p">:</span><span class="w"> </span><span class="mf">203.10652434462952</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"predicted_per_token_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">4.923524752475248</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"prompt_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">465.51</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"predicted_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">4867.6</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"predicted_n"</span><span class="p">:</span><span class="w"> </span><span class="mi">540</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"predicted_per_second"</span><span class="p">:</span><span class="w"> </span><span class="mf">110.7321883474402</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"predicted_per_token_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">9.030797773654918</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"prompt_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">8649.348</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"prompt_n"</span><span class="p">:</span><span class="w"> </span><span class="mi">82</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"prompt_per_second"</span><span class="p">:</span><span class="w"> </span><span class="mf">176.15088827307684</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"prompt_per_token_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">5.676951219512195</span>
+<span class="w">    </span><span class="nt">"prompt_per_second"</span><span class="p">:</span><span class="w"> </span><span class="mf">9.480483384412327</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"prompt_per_token_ms"</span><span class="p">:</span><span class="w"> </span><span class="mf">105.47985365853658</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"x_lemonade_context"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"slot_id"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"last_prompt_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">82</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"evaluated_prompt_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">82</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"cached_prompt_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"uncached_prompt_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">82</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"capacity_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">262144</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"retained_context_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">621</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
@@ -6468,6 +6492,14 @@ data: [DONE]
 <li><code>prompt_tokens_details</code> - Breakdown of the prompt tokens, such as <code>cached_tokens</code>, when the backend reports it.</li>
 <li><code>timings</code> - Prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.</li>
 <li><code>x_lemonade_route</code> - The routing decision, when <code>model</code> names a <code>collection.router</code> model. See <a href=".././router/#routing-collectionrouter">Routing</a> for the decision object.</li>
+<li><code>x_lemonade_context</code> - Request-scoped context for single-choice chat completions. Only available fields are returned.</li>
+<li><code>slot_id</code> - Actual backend slot ID, when reported.</li>
+<li><code>last_prompt_tokens</code> - Total prepared prompt tokens, including cached tokens.</li>
+<li><code>evaluated_prompt_tokens</code> - Newly processed prompt tokens, when directly reported by the backend.</li>
+<li><code>cached_prompt_tokens</code> - Prompt tokens reused from cache, when reported.</li>
+<li><code>uncached_prompt_tokens</code> - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.</li>
+<li><code>capacity_tokens</code> - Loaded model context limit (per slot when applicable), not free shared KV capacity.</li>
+<li><code>retained_context_tokens</code> - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.</li>
 </ul>
 <h4 id="event-stream">Event stream</h4>
 <p>One event per <code>data:</code> line. The stream ends with <code>data: [DONE]</code>.</p>
@@ -6492,6 +6524,14 @@ data: [DONE]
 <li><code>usage</code> - Token counts for the request, on an extra last chunk with an empty <code>choices</code>. Sent when the request sets <code>stream_options.include_usage</code>, and always by vLLM models.</li>
 <li><code>timings</code> - Final chunk only: prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.</li>
 <li><code>x_lemonade_route</code> - The routing decision, when <code>model</code> names a <code>collection.router</code> model. See <a href=".././router/#routing-collectionrouter">Routing</a> for the decision object.</li>
+<li><code>x_lemonade_context</code> - Final choice chunk only: Request-scoped context for single-choice chat completions. Only available fields are returned.</li>
+<li><code>slot_id</code> - Actual backend slot ID, when reported.</li>
+<li><code>last_prompt_tokens</code> - Total prepared prompt tokens, including cached tokens.</li>
+<li><code>evaluated_prompt_tokens</code> - Newly processed prompt tokens, when directly reported by the backend.</li>
+<li><code>cached_prompt_tokens</code> - Prompt tokens reused from cache, when reported.</li>
+<li><code>uncached_prompt_tokens</code> - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.</li>
+<li><code>capacity_tokens</code> - Loaded model context limit (per slot when applicable), not free shared KV capacity.</li>
+<li><code>retained_context_tokens</code> - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.</li>
 </ul>
 <h5 id="error-event">Error event</h5>
 <p>Sent in place of the rest of the stream when the backend fails after the stream has started. No <code>[DONE]</code> follows it.</p>

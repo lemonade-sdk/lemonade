@@ -1198,6 +1198,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#rocm-channels" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        ROCm channels
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#deploying-on-mi300x-gfx942-and-mi350-gfx950" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3195,6 +3206,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#rocm-channels" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        ROCm channels
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#deploying-on-mi300x-gfx942-and-mi350-gfx950" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3290,14 +3312,14 @@
 <li><strong>Concurrency and multi-GPU.</strong> Paged-attention KV cache, continuous batching, and chunked prefill scale aggregate throughput with in-flight request count; tensor and pipeline parallelism are supported across multiple GPUs.</li>
 </ol>
 <blockquote>
-<p><strong>Status: experimental.</strong> The current bundle is validated end-to-end on <strong>gfx1151 (Strix Halo)</strong>, <strong>gfx942 (AMD Instinct MI300X)</strong> and <strong>gfx950 (AMD Instinct MI350)</strong>. The same bundle also carries kernels for <code>gfx110X</code> (RDNA3), <code>gfx120X</code> (RDNA4), and <strong>gfx1150 (Strix Point)</strong>, which Lemonade has exercised less end-to-end.</p>
+<p><strong>Status: experimental.</strong> The bundles pinned on both <a href="#rocm-channels">ROCm channels</a> passed AMD's qualification on <strong>gfx1151 (Strix Halo)</strong>, <strong>gfx942 (AMD Instinct MI300X)</strong> and <strong>gfx950 (AMD Instinct MI350)</strong>, and Lemonade's CI runs both channels on gfx1151. The <code>nightly</code> pin only moves to a bundle whose published qualification records pass on all three. The bundles also carry kernels for <code>gfx110X</code> (RDNA3), <code>gfx120X</code> (RDNA4), and <strong>gfx1150 (Strix Point)</strong>, which Lemonade has exercised less end-to-end.</p>
 </blockquote>
 <h2 id="available-backend">Available Backend</h2>
 <h3 id="rocm">ROCm</h3>
 <ul>
 <li><strong>Platform</strong>: Linux only</li>
 <li><strong>Hardware</strong>: gfx1150, gfx1151, gfx110X, gfx120X, gfx942 and gfx950</li>
-<li><strong>Bundle</strong>: AMD's self-contained "device-all" tarball, one file for every supported GPU, built against nightly ROCm and published at <a href="https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/">rocm.frameworks-nightlies.amd.com</a>. It holds a relocatable Python interpreter, PyTorch (ROCm), the ROCm user-space libs, Triton, and vLLM, so no system Python / PyTorch / ROCm install is required on the host. Expect a ~10 GB download and ~25 GB on disk; an install needs ~35 GB free in Lemonade's backend directory while the archive is unpacked.</li>
+<li><strong>Bundle</strong>: AMD's self-contained "device-all" tarball, one file for every supported GPU. Each <a href="#rocm-channels">ROCm channel</a> has its own bundle. It holds a relocatable Python interpreter, PyTorch (ROCm), the ROCm user-space libs, Triton, and vLLM, so no system Python / PyTorch / ROCm install is required on the host. Expect a ~10 GB download and ~25 GB on disk for each installed channel; an install needs ~35 GB free in Lemonade's backend directory while the archive is unpacked.</li>
 </ul>
 <h2 id="prerequisites">Prerequisites</h2>
 <p>vLLM on AMD ROCm requires a kernel that exports the CWSR sysfs properties and an <code>amdgpu</code> setup that doesn't shadow the built-in driver. Both are covered with verification commands and fixes on the <a href="https://lemonade-server.ai/gfx1151_linux.html">Kernel Update Required</a> page — that's the canonical reference; the same prerequisites apply to <code>llamacpp:rocm</code> and <code>sd-cpp:rocm-*</code>. Lemonade blocks install of <code>vllm:rocm</code> on systems missing the kernel fix and points users at that page.</p>
@@ -3310,14 +3332,46 @@
 <span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"recipe": "vllm", "backend": "rocm"}'</span>
 </code></pre></div></p>
-<p>The pin in <a href="https://github.com/lemonade-sdk/lemonade/blob/main/src/cpp/resources/backend_versions.json"><code>backend_versions.json</code></a> is the bundle's dated file name without <code>.tar.gz</code>, and the file's SHA-256 is pinned next to it under <code>checksums.vllm.rocm</code>. A weekly workflow moves the pin to AMD's newest bundle once it passes validation on a Strix Halo runner.</p>
+<h3 id="rocm-channels">ROCm channels</h3>
+<p><code>vllm:rocm</code> installs one of two bundles, chosen by the global <a href=".././"><code>rocm_channel</code></a> setting:</p>
+<table>
+<thead>
+<tr>
+<th><code>rocm_channel</code></th>
+<th>Bundle</th>
+<th>Published at</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>stable</code> (default)</td>
+<td>Built on a released ROCm</td>
+<td><a href="https://rocm.frameworks.amd.com/whl-multi-arch/vllm/tarball/">rocm.frameworks.amd.com</a></td>
+</tr>
+<tr>
+<td><code>nightly</code></td>
+<td>Built on nightly ROCm; may carry a newer vLLM</td>
+<td><a href="https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/">rocm.frameworks-nightlies.amd.com</a></td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code>lemonade<span class="w"> </span>config<span class="w"> </span><span class="nb">set</span><span class="w"> </span><span class="nv">rocm_channel</span><span class="o">=</span>nightly
+lemonade<span class="w"> </span>backends<span class="w"> </span>install<span class="w"> </span>vllm:rocm
+</code></pre></div>
 <ul>
-<li>The bundle is not on GitHub, so it is downloaded from AMD for every <code>backend_source</code>, including <code>modelscope</code>, and is never installed without its pinned SHA-256.</li>
-<li><code>vllm.rocm_bin</code> accepts <code>builtin</code> or the absolute path of an extracted bundle's <code>bin</code> directory. <code>latest</code> uses the built-in pin, which is already AMD's newest validated bundle. Another bundle file name is refused because its SHA-256 is not pinned.</li>
-<li><strong>Upgrading:</strong> older Lemonade versions installed <code>lemonade-sdk/vllm-rocm</code> builds. A <code>vllm.rocm_bin</code> pinned to one of those tags (e.g. <code>vllm0.20.1-rocm7.12.0</code>) now fails with a message to switch it back to <code>builtin</code>.</li>
+<li><code>rocm_channel</code> is one setting for every ROCm backend, so it also switches <code>llamacpp:rocm</code>.</li>
+<li>Each channel installs into its own folder. Switching back does not download again, and both bundles stay on disk until you uninstall one: <code>lemonade backends uninstall vllm:rocm</code> removes the active channel's bundle, and <code>vllm:rocm-stable</code> or <code>vllm:rocm-nightly</code> names one explicitly. Unload vLLM models before uninstalling a channel by its explicit name.</li>
+<li>A model that is already loaded keeps running on the bundle it started with. The next load uses the new channel.</li>
+</ul>
+<p>Each channel's pin in <a href="https://github.com/lemonade-sdk/lemonade/blob/main/src/cpp/resources/backend_versions.json"><code>backend_versions.json</code></a> (<code>vllm.rocm-stable</code>, <code>vllm.rocm-nightly</code>) is the bundle's dated file name without <code>.tar.gz</code>, and the file's SHA-256 is pinned under the same key in <code>checksums.vllm</code>. A weekly workflow moves each pin to AMD's best bundle for that channel (ranked by ROCm release, then vLLM version, then Python, then build date) once it passes validation on a Strix Halo runner.</p>
+<ul>
+<li>The bundles are not on GitHub, so they are downloaded from AMD for every <code>backend_source</code>, including <code>modelscope</code>, and are never installed without their pinned SHA-256.</li>
+<li><code>vllm.rocm_bin</code> applies to both channels. It accepts <code>builtin</code> or the absolute path of an extracted bundle's <code>bin</code> directory. <code>latest</code> uses the active channel's built-in pin, which is already AMD's best validated bundle. Another bundle file name is refused because its SHA-256 is not pinned.</li>
+<li><strong>Upgrading from a release without ROCm channels:</strong> those releases installed the nightly-ROCm bundle for everyone. That install is kept as the <code>nightly</code> channel's bundle, so <code>rocm_channel=nightly</code> keeps using it without downloading it again. On the default <code>stable</code> channel, the next install or model load downloads the stable bundle (~10 GB) next to it; without a connection that fails, and the error names the command to switch to <code>rocm_channel=nightly</code>. Run <code>lemonade backends uninstall vllm:rocm-nightly</code> to free the old bundle's disk space. If <code>vllm.rocm_bin</code> points into that old install, it is left where it is.</li>
+<li><strong>Upgrading from <code>lemonade-sdk/vllm-rocm</code> builds:</strong> a <code>vllm.rocm_bin</code> pinned to one of those tags (e.g. <code>vllm0.20.1-rocm7.12.0</code>) fails with a message to switch it back to <code>builtin</code>.</li>
 </ul>
 <h3 id="deploying-on-mi300x-gfx942-and-mi350-gfx950">Deploying on MI300X (gfx942) and MI350 (gfx950)</h3>
-<p><code>lemonade backends install vllm:rocm</code> installs the same bundle on these GPUs.</p>
+<p><code>lemonade backends install vllm:rocm</code> installs the active channel's bundle on these GPUs.</p>
 <ol>
 <li><strong>Recipes.</strong> The <code>Qwen3.6-27B-FP8-vLLM-{low,high}conc</code> and <code>Qwen3.6-35B-A3B-FP8-vLLM-{low,high}conc</code>
    recipes are built in; <code>lemonade run Qwen3.6-27B-FP8-vLLM-lowconc</code> pulls and serves. To register a
@@ -3376,7 +3430,7 @@
 <p><code>--enforce-eager</code> is a special case: it is normally managed by Lemonade (discrete-HBM GPUs such as MI300X default to CUDA-graph capture, while every other GPU — shared-memory APUs and consumer discrete dGPUs alike — defaults to eager), but you <strong>may</strong> pass <code>--enforce-eager</code> in <code>vllm_args</code> as a managed <em>intent</em> to force eager mode on a discrete-HBM GPU — either when bringing up a newly-added / not-yet-fully-supported model, or when an existing model's CUDA-graph capture misbehaves. Lemonade detects it and re-emits it exactly once (it is not passed through as a raw duplicate flag).</p>
 <h2 id="speculative-decoding-mtp">Speculative decoding (MTP)</h2>
 <p>Some FP8 Qwen3.6 recipes enable <strong>Multi-Token Prediction (MTP)</strong> speculative decoding through a structured <code>speculative_config</code> object in <a href="https://github.com/lemonade-sdk/lemonade/blob/main/src/cpp/resources/vllm_model_config.json"><code>vllm_model_config.json</code></a> (<code>{"method": "mtp", "num_speculative_tokens": 1}</code>). It is configured as an object rather than a <code>vllm_args</code> string because the space-delimited <code>vllm_args</code> tokenizer would corrupt inline JSON; Lemonade serializes it to a single <code>--speculative-config</code> argument.</p>
-<p><strong>Validation scope.</strong> MTP was verified on gfx942 / MI300X with an earlier vLLM 0.19.1 build: vLLM detects the model's MTP head, and the dense <code>Qwen3.6-27B-FP8</code> recipe reached ~80% draft-token acceptance. The <code>Qwen3.6-35B-A3B-FP8</code> MoE recipes were throughput-benched on the same GPU with the MTP head active. The recipes are <strong>not</strong> arch-restricted, so an RDNA host with enough VRAM can load them too, but MTP has not yet been re-validated on the current bundle or on RDNA.</p>
+<p><strong>Validation scope.</strong> MTP was verified on gfx942 / MI300X with an earlier vLLM 0.19.1 build: vLLM detects the model's MTP head, and the dense <code>Qwen3.6-27B-FP8</code> recipe reached ~80% draft-token acceptance. The <code>Qwen3.6-35B-A3B-FP8</code> MoE recipes were throughput-benched on the same GPU with the MTP head active. The recipes are <strong>not</strong> arch-restricted, so an RDNA host with enough VRAM can load them too, but MTP has not yet been re-validated on the current bundles or on RDNA.</p>
 <h2 id="tuning">Tuning</h2>
 <p>Free-form CLI args can be appended to <code>vllm-server</code> via <code>vllm.args</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="c1"># Allow more concurrent sequences and turn on prefix caching</span>

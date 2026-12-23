@@ -3732,9 +3732,9 @@ the generator instead. Prose outside the markers is preserved. -->
 <tr>
 <td><code>loom</code></td>
 <td>Loom</td>
+<td>yes</td>
 <td>no</td>
-<td>no</td>
-<td>hrx</td>
+<td>hrx, system</td>
 </tr>
 <tr>
 <td><code>moonshine</code></td>
@@ -3990,6 +3990,14 @@ the generator instead. Prose outside the markers is preserved. -->
 <td>native</td>
 <td>linux</td>
 <td>amd_gpu (gfx1100, gfx1151)</td>
+</tr>
+<tr>
+<td><code>loom</code></td>
+<td>system</td>
+<td>experimental</td>
+<td>native</td>
+<td>linux</td>
+<td>amd_gpu (gfx1151, gfx1201)</td>
 </tr>
 <tr>
 <td><code>loom</code></td>
@@ -4403,6 +4411,13 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 <td>""</td>
 <td>Custom arguments to pass to gufo serve llm</td>
 </tr>
+<tr>
+<td><code>parallel_requests</code></td>
+<td><code>--parallel-requests</code></td>
+<td>SIZE</td>
+<td>0</td>
+<td>Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required</td>
+</tr>
 </tbody>
 </table>
 <h4 id="llamacpp-llamacpp-gpu"><code>llamacpp</code> — Llama.cpp GPU</h4>
@@ -4444,6 +4459,13 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 <td>ARGS</td>
 <td>""</td>
 <td>Custom arguments to pass to llama-server</td>
+</tr>
+<tr>
+<td><code>parallel_requests</code></td>
+<td><code>--parallel-requests</code></td>
+<td>SIZE</td>
+<td>0</td>
+<td>Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required</td>
 </tr>
 </tbody>
 </table>
@@ -4488,11 +4510,25 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 </thead>
 <tbody>
 <tr>
+<td><code>loom_backend</code></td>
+<td><code>--loom</code></td>
+<td>BACKEND</td>
+<td>""</td>
+<td>Loom backend to use</td>
+</tr>
+<tr>
 <td><code>loom_args</code></td>
 <td><code>--loom-args</code></td>
 <td>ARGS</td>
 <td>""</td>
 <td>Custom arguments to pass to loom-serve</td>
+</tr>
+<tr>
+<td><code>parallel_requests</code></td>
+<td><code>--parallel-requests</code></td>
+<td>SIZE</td>
+<td>0</td>
+<td>Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required</td>
 </tr>
 </tbody>
 </table>
@@ -5033,12 +5069,12 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 <p>Voice design is opt-in through the <code>voice_design_description</code> extension and is never inferred from <code>voice</code>, which keeps its OpenAI-compatible meaning and is forwarded as an instruction. A client sending <code>"voice": "default"</code> gets speech rather than a design run for a voice literally named "default". The field is ignored when the request already carries <code>reference_wav_b64</code>. Request fields are read with a type-checking accessor rather than <code>json::value()</code>, which throws on a type mismatch instead of falling back to the default and would turn a client's wrong-typed field into a 500.</p>
 <p><code>MOSS-SoundEffect</code> uses the same recipe but is an audio-generation model: <code>audio_generations()</code> forwards to the backend's <code>/sfx</code> endpoint, accepting <code>duration</code>/<code>cfg</code> as aliases for <code>seconds</code>/<code>cfg_scale</code>.</p>
 <h3 id="llamacpp-llamacpp">llama.cpp (<code>llamacpp</code>)</h3>
-<p>Lemonade launches <code>llama-server</code> with <code>--parallel 1</code> and leaves the upstream <code>--cache-ram</code> host prompt cache at its default. <code>LlamaCppServer</code> does not override <code>downsize()</code>: slot <code>erase</code> frees no device memory (the KV buffer is allocated once at model load) and discards the slot's KV state without going through the host-cache save path, so soft idle leaves the slot resident and a resumed conversation reuses its cached prefix.</p>
+<p>Lemonade launches <code>llama-server</code> with <code>--parallel 1</code>, or with <code>--parallel N --no-kv-unified</code> and a total <code>--ctx-size</code> of N × <code>ctx_size</code> when <code>parallel_requests</code> is N (see <a href="../../guide/configuration/multi-model/#parallel-requests">Parallel Requests</a>), and leaves the upstream <code>--cache-ram</code> host prompt cache at its default. <code>LlamaCppServer</code> does not override <code>downsize()</code>: slot <code>erase</code> frees no device memory (the KV buffer is allocated once at model load) and discards the slot's KV state without going through the host-cache save path, so soft idle leaves the slot resident and a resumed conversation reuses its cached prefix.</p>
 <h3 id="strata-strata_1">Strata (<code>strata</code>)</h3>
 <p>Experimental; maintained by Julian Xhokaxhiu. Runs supported Qwen models using shared weights and Strata's bundled Python preparation tools/server. Engine and Control follow <code>backend_versions.json</code>; models are registered in <code>server_models.json</code>. Flash MTP (~5.2 GB on first load, <code>--mtp off</code> to disable), KV streaming and slot telemetry use upstream support. Memory filtering uses model-compatible devices, with system RAM for integrated AMD GPUs and Apple Silicon and the device memory pool otherwise.</p>
 <p>To upgrade Strata, bump its release pins. Exact asset names and hashes come from that release's checksum and Control install manifests, cached in memory without GitHub API lookups. A complete pinned install can be reused on metadata fetch failure unless installation is forced.</p>
 <h3 id="backend-auto-selection">Backend auto-selection</h3>
-<p>When a recipe's backend is not pinned in <code>config.json</code> (the <code>backend</code> key is absent or <code>"auto"</code>), the default backend reported in <code>system-info</code> — and used by <code>RecipeOptions</code> when resolving <code>*_backend</code> options — is chosen as follows: the first supported backend in <code>RECIPE_DEFS</code> preference order wins, unless a later supported backend is already locally installed (state <code>installed</code>, <code>update_available</code>, or <code>update_required</code>) while the earlier candidates are merely installable. In that case the first installed one wins. This makes explicitly installing a variant (e.g. the Vulkan build of a GPU backend) an effective override: auto-selection uses what is on disk instead of downloading the preference-order winner. An explicit <code>backend</code> value in <code>config.json</code> always takes precedence over both rules. The llamacpp <code>system</code> variant is never auto-selected unless <code>prefer_system</code> is set.</p>
+<p>When a recipe's backend is not pinned in <code>config.json</code> (the <code>backend</code> key is absent or <code>"auto"</code>), the default backend reported in <code>system-info</code> — and used by <code>RecipeOptions</code> when resolving <code>*_backend</code> options — is chosen as follows: the first supported backend in <code>RECIPE_DEFS</code> preference order wins, unless a later supported backend is already locally installed (state <code>installed</code>, <code>update_available</code>, or <code>update_required</code>) while the earlier candidates are merely installable, or has an explicit binary path override (<code>*_bin</code> in <code>config.json</code> or <code>LEMONADE_&lt;SECTION&gt;_&lt;VARIANT&gt;_BIN</code>). In those cases an explicit binary path override wins over non-overridden backends (including <code>system</code>), and otherwise the first installed one wins. This makes explicitly installing a variant (e.g. the Vulkan build of a GPU backend) or pointing <code>*_bin</code> at a custom binary an effective override: auto-selection uses what is configured on disk instead of downloading the preference-order winner. An explicit <code>backend</code> value in <code>config.json</code> always takes precedence over these rules. During auto-selection, a <code>system</code> variant (such as <code>llamacpp:system</code> or <code>loom:system</code>) is only preferred as <code>default_backend</code> when <code>prefer_system</code> is enabled for that recipe; when <code>prefer_system</code> is <code>false</code>, auto-selection omits it from <code>default_backend</code> in <code>system-info</code> (while an explicit <code>backend</code> such as <code>loom.backend=system</code> is still reported as <code>default_backend</code>), though <code>RecipeOptions</code> can still fall back to it if no other backend for the recipe is supported. When <code>loom:system</code> is auto-selected, model loading also checks <code>loom-serve --version</code> against the bundle's pinned Loom SDK release and falls back to the managed <code>loom:hrx</code> backend if the system SDK does not match.</p>
 
 
 

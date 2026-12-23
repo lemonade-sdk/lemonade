@@ -701,10 +701,32 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#docker-run-with-amd-npu-fastflowlm" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Docker Run with AMD NPU (FastFlowLM)
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#docker-run-with-amd-gpu-passthrough-using-rocm-on-wsl" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         Docker Run with AMD GPU Passthrough using ROCm on WSL
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#container-backends-through-host-podman-linux" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Container backends through host Podman (Linux)
       </span>
     </span>
   </a>
@@ -3178,10 +3200,32 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#docker-run-with-amd-npu-fastflowlm" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Docker Run with AMD NPU (FastFlowLM)
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#docker-run-with-amd-gpu-passthrough-using-rocm-on-wsl" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         Docker Run with AMD GPU Passthrough using ROCm on WSL
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#container-backends-through-host-podman-linux" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Container backends through host Podman (Linux)
       </span>
     </span>
   </a>
@@ -3365,6 +3409,77 @@ the host's numeric group ID instead. Find it on the host with:</p>
 </code></pre></div>
 <p>Then use the numbers, e.g. <code>--group-add 992 --group-add 44</code>.</p>
 </blockquote>
+<h3 id="docker-run-with-amd-npu-fastflowlm">Docker Run with AMD NPU (FastFlowLM)</h3>
+<p>The FastFlowLM (<code>flm</code>) backend needs read/write access to the NPU device node
+<code>/dev/accel/accel0</code>. On the host this is usually <code>root:render</code> with mode
+<code>0660</code>, and desktop sessions get access via <code>uaccess</code> ACLs, which do not
+apply inside a container. If the container user (UID 10001) can't open the
+device, Lemonade logs <code>AMD NPU found at /dev/accel/accel0 but it cannot be
+opened (permission denied)</code> and <code>lemonade backends --all</code> reports <code>flm</code> as
+<code>unsupported</code> with <code>NPU present but permission denied</code>. (Plain
+<code>lemonade backends</code> hides unsupported backends, so use <code>--all</code>.)</p>
+<p><strong>Rootful Docker / Podman:</strong> pass the device and add the numeric GID of the
+host group that owns it:</p>
+<div class="highlight"><pre><span></span><code>stat<span class="w"> </span>-c<span class="w"> </span>%g<span class="w"> </span>/dev/accel/accel0<span class="w">   </span><span class="c1"># e.g. 992</span>
+
+docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--name<span class="w"> </span>lemonade-server<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-p<span class="w"> </span><span class="m">13305</span>:13305<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-v<span class="w"> </span>lemonade-cache:/opt/lemonade/.cache/huggingface<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-v<span class="w"> </span>lemonade-llama:/opt/lemonade/llama<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-v<span class="w"> </span>lemonade-data:/opt/lemonade/.cache/lemonade<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-v<span class="w"> </span>lemonade-config:/opt/lemonade/.config/lemonade<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--device<span class="o">=</span>/dev/accel/accel0<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--group-add<span class="w"> </span><span class="m">992</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>ghcr.io/lemonade-sdk/lemonade-server:latest
+</code></pre></div>
+<p>The equivalent <code>docker-compose.yml</code> lines are:</p>
+<div class="highlight"><pre><span></span><code><span class="w">    </span><span class="nt">devices</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/dev/accel/accel0:/dev/accel/accel0</span>
+<span class="w">    </span><span class="nt">group_add</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"992"</span><span class="w">   </span><span class="c1"># output of: stat -c %g /dev/accel/accel0</span>
+</code></pre></div>
+<p>If you also pass through an AMD GPU, merge these into the existing <code>devices:</code> and
+<code>group_add:</code> lists instead of adding a second <code>devices:</code>/<code>group_add:</code> key. The
+accel GID is often the same as <code>render</code>'s, in which case no extra <code>group_add</code>
+entry is needed.</p>
+<p>If <code>/dev/accel</code> is bind-mounted as a volume instead of passed with <code>--device</code>,
+the container's device policy blocks access (the log says <code>operation not
+permitted</code>) and no <code>--group-add</code> will help; use <code>--device</code> as shown above.</p>
+<blockquote>
+<p>If <code>stat</code> prints <code>0</code> (the device is owned by the <code>root</code> group), adding GID 0
+gives the container user the root group. Prefer giving the device a dedicated
+group on the host (e.g. <code>render</code>) with a udev rule, then use that GID.</p>
+</blockquote>
+<p><strong>Rootless Docker / Podman:</strong> the device shows up inside the container as
+<code>nobody:nogroup</code>, so <code>--group-add &lt;GID&gt;</code> cannot help. With rootless Podman
+(crun runtime), the simplest option is <code>--group-add keep-groups</code>, which keeps
+your host user's supplementary groups (e.g. <code>render</code>) in the container and
+needs no host changes. Otherwise, add a narrow ACL on
+the host for the host GID that the container's <code>lemonade</code> group maps to. Find
+the container GID with <code>docker exec lemonade-server id -g</code> (e.g. <code>999</code>); the
+host GID is <code>&lt;start of your range in /etc/subgid&gt; + &lt;container GID&gt; - 1</code>
+(e.g. <code>100000 + 999 - 1 = 100998</code>). This assumes the default subordinate-ID
+mapping; with <code>--userns=keep-id</code> or a custom mapping, read the actual mapping
+from <code>cat /proc/&lt;container PID&gt;/gid_map</code> (or <code>podman unshare cat /proc/self/gid_map</code>).
+Then create a host udev rule such as
+<code>/etc/udev/rules.d/99-accel-lemonade.rules</code>:</p>
+<div class="highlight"><pre><span></span><code>SUBSYSTEM=="accel", KERNEL=="accel*", GROUP="render", MODE="0660", RUN+="/usr/bin/setfacl -m g:100998:rw $env{DEVNAME}"
+</code></pre></div>
+<p>and reload it:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>udevadm<span class="w"> </span>control<span class="w"> </span>--reload-rules<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>sudo<span class="w"> </span>udevadm<span class="w"> </span>trigger<span class="w"> </span>--subsystem-match<span class="o">=</span>accel
+</code></pre></div>
+<blockquote>
+<p>Do not use <code>MODE="0666"</code> to work around this: it gives every user on the
+host access to the NPU.</p>
+</blockquote>
+<p><strong>Verify</strong> from inside the container:</p>
+<div class="highlight"><pre><span></span><code>docker<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>lemonade-server<span class="w"> </span>lemonade<span class="w"> </span>backends<span class="w"> </span>--all<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>flm<span class="w">   </span><span class="c1"># should not be "unsupported"</span>
+<span class="c1"># after installing flm:npu:</span>
+docker<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>lemonade-server<span class="w"> </span>sh<span class="w"> </span>-c<span class="w"> </span><span class="s1">'$(find /opt/lemonade/.cache/lemonade/bin/flm -name flm -type f | head -n1) validate'</span>
+</code></pre></div>
+<p><code>flm validate</code> should list <code>NPU: /dev/accel/accel0</code> instead of
+<code>No NPU device found</code>.</p>
 <h3 id="docker-run-with-amd-gpu-passthrough-using-rocm-on-wsl">Docker Run with AMD GPU Passthrough using ROCm on WSL</h3>
 <p>Make sure you follow install steps described in <a href="https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installrad/wsl/howto_wsl.html">ROCm for WSL</a></p>
 <p>Create or modify the <code>config.json</code> file in the <code>lemonade-config</code> volume:</p>
@@ -3390,6 +3505,73 @@ the host's numeric group ID instead. Find it on the host with:</p>
 </code></pre></div>
 <blockquote>
 <p>This will run the server using the ROCm backend as the default for llama.cpp.</p>
+</blockquote>
+<h3 id="container-backends-through-host-podman-linux">Container backends through host Podman (Linux)</h3>
+<p>Use the host's rootless Podman service to run container backends from the Lemonade
+Docker image. The image includes <code>podman-remote</code>; no nested container engine or
+privileged Docker container is needed. This setup requires Docker and Podman
+on the same Linux host, without Docker UID remapping.</p>
+<p>On the host, follow the <a href="../../configuration/container-backends/#setup">rootless Podman setup</a>
+(including crun). The host account running Podman must have access to every GPU
+device required by the backend, not just devices owned by <code>render</code>. For AMD,
+check the owning groups with <code>stat -c '%n %G' /dev/kfd /dev/dri/card* /dev/dri/renderD*</code>.
+After adding any missing groups, log out and back in and ensure the Podman user
+service runs with the updated groups (restart the user manager if necessary).
+Adjust the Docker <code>--group-add</code> values below if the device groups differ; these
+options do not change the host Podman service's groups.</p>
+<p>Enable the host user socket:</p>
+<div class="highlight"><pre><span></span><code>systemctl<span class="w"> </span>--user<span class="w"> </span><span class="nb">enable</span><span class="w"> </span>--now<span class="w"> </span>podman.socket
+podman<span class="w"> </span>info<span class="w"> </span>--format<span class="w"> </span><span class="s1">'{{.Host.Security.Rootless}} {{.Host.OCIRuntime.Name}}'</span>
+</code></pre></div>
+<p>The expected result is <code>true crun</code>. Run the following as that same non-root
+host user. The example uses AMD GPU devices and a dedicated state directory:</p>
+<div class="highlight"><pre><span></span><code><span class="nv">state</span><span class="o">=</span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.local/share/lemonade-docker"</span>
+mkdir<span class="w"> </span>-p<span class="w"> </span><span class="s2">"</span><span class="nv">$state</span><span class="s2">/run"</span>
+chmod<span class="w"> </span><span class="m">700</span><span class="w"> </span><span class="s2">"</span><span class="nv">$state</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$state</span><span class="s2">/run"</span>
+<span class="nv">state</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>realpath<span class="w"> </span><span class="s2">"</span><span class="nv">$state</span><span class="s2">"</span><span class="k">)</span><span class="s2">"</span>
+<span class="nv">socket_dir</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">XDG_RUNTIME_DIR</span><span class="k">:-</span><span class="p">/run/user/</span><span class="k">$(</span>id<span class="w"> </span>-u<span class="k">)</span><span class="si">}</span><span class="s2">/podman"</span>
+<span class="nv">port</span><span class="o">=</span><span class="m">13305</span>
+
+<span class="nb">test</span><span class="w"> </span>-S<span class="w"> </span><span class="s2">"</span><span class="nv">$socket_dir</span><span class="s2">/podman.sock"</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="se">\</span>
+docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>lemonade-server<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--network<span class="w"> </span>host<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--health-cmd<span class="w"> </span><span class="s2">"curl -fsS http://127.0.0.1:</span><span class="nv">$port</span><span class="s2">/live || exit 1"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--user<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>id<span class="w"> </span>-u<span class="k">)</span><span class="s2">:</span><span class="k">$(</span>id<span class="w"> </span>-g<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--device<span class="o">=</span>/dev/kfd<span class="w"> </span>--device<span class="o">=</span>/dev/dri<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--group-add<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>getent<span class="w"> </span>group<span class="w"> </span>render<span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d:<span class="w"> </span>-f3<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--group-add<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>getent<span class="w"> </span>group<span class="w"> </span>video<span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d:<span class="w"> </span>-f3<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-e<span class="w"> </span><span class="nv">HOME</span><span class="o">=</span><span class="s2">"</span><span class="nv">$state</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-e<span class="w"> </span><span class="nv">XDG_RUNTIME_DIR</span><span class="o">=</span><span class="s2">"</span><span class="nv">$state</span><span class="s2">/run"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-e<span class="w"> </span><span class="nv">CONTAINER_HOST</span><span class="o">=</span>unix:///run/host-podman/podman.sock<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$state</span><span class="s2">:</span><span class="nv">$state</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mount<span class="w"> </span><span class="s2">"type=bind,source=</span><span class="nv">$socket_dir</span><span class="s2">,target=/run/host-podman,readonly"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>ghcr.io/lemonade-sdk/lemonade-server:latest<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>./lemond<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="s2">"</span><span class="nv">$port</span><span class="s2">"</span>
+</code></pre></div>
+<ul>
+<li>The matching UID allows access to the rootless socket and model files.</li>
+<li>Host networking makes the backend's loopback ports reachable; do not use
+  <code>-p</code>. Set <code>port</code> to a free port if another server is running; the health
+  check uses the same port.</li>
+<li>Model files, including resolved symlink targets, must have identical
+  absolute paths on the host and in the Lemonade container. Use the same
+  bind-mount rule for any additional model directories.</li>
+</ul>
+<p>If Docker enforces SELinux labels, add <code>--security-opt label=disable</code> to the
+outer <code>docker run</code>, as recommended by the
+<a href="https://docs.podman.io/en/latest/markdown/podman-system-service.1.html#access-the-unix-socket-from-inside-a-container">Podman socket documentation</a>.
+This permits access to the state and socket mounts without relabeling them, but
+removes SELinux label separation for the Lemonade container. It does not disable
+SELinux on the host or change the backend containers' security options. Use
+this only for trusted deployments.</p>
+<p>If the socket check fails, verify that <code>podman.socket</code> is active on the host.</p>
+<p>Verify the connection with <code>docker exec lemonade-server podman-remote info</code>,
+then use the Backend Manager to install a container backend.</p>
+<blockquote>
+<p><strong>Security note:</strong> Access to the Podman socket permits arbitrary container
+operations as the host user, even when mounted read-only. Only grant it to a
+trusted Lemonade container; never expose the socket over unauthenticated TCP.
+The server above binds to host loopback rather than every network interface.</p>
 </blockquote>
 <h3 id="other-docker-methods">Other Docker Methods</h3>
 <h4 id="docker-compose-setup">Docker Compose Setup</h4>
@@ -3419,6 +3601,12 @@ the host's numeric group ID instead. Find it on the host with:</p>
 <span class="w">    </span><span class="c1"># group_add:</span>
 <span class="w">    </span><span class="c1">#   - video</span>
 <span class="w">    </span><span class="c1">#   - render</span>
+<span class="w">    </span><span class="c1"># For AMD NPU (FastFlowLM) on Linux, append these items to the same lists</span>
+<span class="w">    </span><span class="c1"># (do not repeat the devices:/group_add: keys); see "Docker Run with AMD NPU" above.</span>
+<span class="w">    </span><span class="c1"># Under devices:</span>
+<span class="w">    </span><span class="c1">#   - /dev/accel/accel0:/dev/accel/accel0</span>
+<span class="w">    </span><span class="c1"># Under group_add (skip if it is the same GID as render):</span>
+<span class="w">    </span><span class="c1">#   - "&lt;GID from: stat -c %g /dev/accel/accel0&gt;"</span>
 
 <span class="nt">volumes</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">lemonade-cache</span><span class="p">:</span>

@@ -1202,6 +1202,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#parallel-requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Parallel Requests
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#per-model-settings" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3255,6 +3266,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#parallel-requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Parallel Requests
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#per-model-settings" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3433,6 +3455,34 @@ lemonade<span class="w"> </span>unpin<span class="w"> </span>Qwen3-0.6B-GGUF
 <li><strong>Pre-emptive Warnings:</strong> The CLI checks <code>/api/v1/health</code> before loading a new model. If all slots for that model type are occupied by pinned models, the CLI will output a pre-emptive warning alerting you that loading will fail.</li>
 <li><strong>Capacity Failures:</strong> If every model in the target <code>(residency class, model type)</code> pool is pinned and another model needs that pool, the load request fails with a <code>409 Conflict</code> HTTP status containing a <code>slots_pinned_error</code> code. You must unpin or unload a model from that pool to free its slot.</li>
 </ul>
+<h2 id="parallel-requests">Parallel Requests</h2>
+<p>A loaded chat model computes one request at a time by default; further requests wait. Agents that hand work to helpers on the same model, and other clients that send requests side by side, can raise that with the <code>parallel_requests</code> per-model setting: the total number of requests that run at the same time, 1 to 8 (<code>0</code> leaves it to the backend, usually one), for example <code>lemonade load MODEL --parallel-requests 4</code> or <code>"parallel_requests": 4</code> in <a href="../../../api/lemonade/#post-v1load"><code>/api/v1/load</code></a>. It takes effect when the model loads.</p>
+<p>Each request gets the whole <code>ctx_size</code>, so memory for the context grows with the number of requests. An automatic <code>ctx_size</code> is the memory budget shared equally among them.</p>
+<table>
+<thead>
+<tr>
+<th>Recipe</th>
+<th>What Lemonade starts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>llamacpp</code> (every backend, including the <code>nathanw</code> and <code>halobox</code> containers)</td>
+<td><code>llama-server --parallel N --no-kv-unified</code> with a context of N × <code>ctx_size</code>, so every slot has its own KV cache. Lemonade reads <code>/slots</code> after the start and refuses the load unless N slots of at least <code>ctx_size</code> each are there.</td>
+</tr>
+<tr>
+<td><code>gufo</code></td>
+<td><code>gufo serve llm --sessions N</code>. gufo's <code>--context</code> is already per request. Lemonade checks the session count in <code>/props</code>.</td>
+</tr>
+<tr>
+<td><code>loom</code></td>
+<td>A deployment of the bundle's card with N rows on an elastic KV pool (Loom SDK 0.2 or later). The bundle's context limit holds per session, but the pool may not hold every session at full length at once.</td>
+</tr>
+</tbody>
+</table>
+<p>Lemonade sets <code>--parallel</code> itself when <code>parallel_requests</code> is 1 or more. A <code>--parallel 1</code> that earlier versions saved into a model's <code>llamacpp_args</code> gives way to it; any other <code>--parallel</code> or <code>-np</code> there is refused.</p>
+<p>vLLM batches requests on its own and does not take the setting; its <code>--max-num-seqs</code> in <code>vllm_args</code> bounds the batch.</p>
+<p><a href="../../../api/lemonade/#get-v1health"><code>/api/v1/health</code></a> reports, per loaded chat model, <code>parallel</code>: how many requests compute at once (<code>requests</code>), the context each may use (<code>context_tokens</code>), whether each has its own context (<code>kv</code>: <code>per_request</code>, <code>shared</code> or <code>paged</code>), what a full shared pool does (<code>on_overflow</code>: <code>queue</code> or <code>error</code>), and whether <code>requests</code> and <code>context_tokens</code> were read back from the running backend (<code>verified</code>; <code>kv</code> and <code>on_overflow</code> always follow from the launch arguments). A client can send that many requests side by side when <code>kv</code> is <code>per_request</code> or <code>on_overflow</code> is <code>queue</code>.</p>
 <h2 id="per-model-settings">Per-Model Settings</h2>
 <p>Each model can be loaded with custom settings (context size, llamacpp backend, llamacpp args) via the <code>/api/v1/load</code> endpoint. These per-model settings override the default values set via CLI arguments or environment variables. See the <a href="../../../api/lemonade/#post-v1load"><code>/api/v1/load</code> endpoint documentation</a> for details.</p>
 <p><strong>Setting Priority Order:</strong>

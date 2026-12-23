@@ -5164,6 +5164,11 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 <td>Custom arguments to pass to llama-server</td>
 <td><code>""</code></td>
 </tr>
+<tr>
+<td><code>--parallel-requests SIZE</code></td>
+<td>Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required</td>
+<td><code>0</code></td>
+</tr>
 </tbody>
 </table>
 <h4 id="hrx-gpu-llamacpp-hrx-recipe">HRX GPU (<code>llamacpp-hrx</code> recipe)</h4>
@@ -5199,9 +5204,19 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 </thead>
 <tbody>
 <tr>
+<td><code>--loom BACKEND</code></td>
+<td>Loom backend to use</td>
+<td>Auto-detected</td>
+</tr>
+<tr>
 <td><code>--loom-args ARGS</code></td>
 <td>Custom arguments to pass to loom-serve</td>
 <td><code>""</code></td>
+</tr>
+<tr>
+<td><code>--parallel-requests SIZE</code></td>
+<td>Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required</td>
+<td><code>0</code></td>
 </tr>
 </tbody>
 </table>
@@ -5471,6 +5486,11 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 <td><code>--gufo-args ARGS</code></td>
 <td>Custom arguments to pass to gufo serve llm</td>
 <td><code>""</code></td>
+</tr>
+<tr>
+<td><code>--parallel-requests SIZE</code></td>
+<td>Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required</td>
+<td><code>0</code></td>
 </tr>
 </tbody>
 </table>
