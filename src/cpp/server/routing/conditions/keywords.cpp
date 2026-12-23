@@ -86,6 +86,7 @@ namespace routing_internal {
 ConditionFamily keywords_condition_family() {
     ConditionFamily family;
     family.keys = {"keywords_any", "keywords_all"};
+    family.reads = {RouteField::Input};
     family.validate = [](const json& leaf, const std::string& path) {
         for (const char* op : {"keywords_any", "keywords_all"}) {
             if (leaf.contains(op)) {

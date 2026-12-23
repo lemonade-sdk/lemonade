@@ -136,6 +136,7 @@ namespace routing_internal {
 ConditionFamily regex_condition_family() {
     ConditionFamily family;
     family.keys = {"regex"};
+    family.reads = {RouteField::Input};
     family.validate = [](const json& leaf, const std::string& path) {
         if (leaf.contains("regex")) {
             if (!leaf.at("regex").is_string() || leaf.at("regex").get<std::string>().empty()) {

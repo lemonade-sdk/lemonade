@@ -54,6 +54,7 @@ namespace routing_internal {
 ConditionFamily chars_condition_family() {
     ConditionFamily family;
     family.keys = {"min_chars", "max_chars", "min_total_chars", "max_total_chars"};
+    family.reads = {RouteField::Chars, RouteField::TotalChars};
     family.validate = [](const json& leaf, const std::string& path) {
         validate_non_negative_integers(
             leaf, {"min_chars", "max_chars", "min_total_chars", "max_total_chars"}, path);

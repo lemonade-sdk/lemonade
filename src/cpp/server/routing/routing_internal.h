@@ -60,10 +60,15 @@ void validate_string_array(const json& value,
                            const std::string& path,
                            bool require_non_empty);
 
+// A RouteContext field that a condition reads. A field here must be set by
+// both build_route_context() and route_context_for_prompt(); a test checks it.
+enum class RouteField { Input, Chars, TotalChars, TurnCount, HasTools, HasImages, Metadata };
+
 // One family of model-free conditions, for example min_turns and max_turns.
 // `validate` is the parser check of its keys; `factories` builds each key.
 struct ConditionFamily {
     std::vector<std::string> keys;
+    std::vector<RouteField> reads;
     std::function<void(const json& leaf, const std::string& path)> validate;
     NamedLeafFactories factories;
 };

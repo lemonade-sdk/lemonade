@@ -45,6 +45,7 @@ namespace routing_internal {
 ConditionFamily turns_condition_family() {
     ConditionFamily family;
     family.keys = {"min_turns", "max_turns"};
+    family.reads = {RouteField::TurnCount};
     family.validate = [](const json& leaf, const std::string& path) {
         validate_non_negative_integers(leaf, {"min_turns", "max_turns"}, path);
 

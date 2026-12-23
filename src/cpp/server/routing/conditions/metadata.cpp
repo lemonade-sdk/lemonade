@@ -280,6 +280,7 @@ namespace routing_internal {
 ConditionFamily metadata_condition_family() {
     ConditionFamily family;
     family.keys = {"metadata"};
+    family.reads = {RouteField::Metadata};
     family.validate = [](const json& leaf, const std::string& path) {
         if (leaf.contains("metadata")) {
             validate_metadata_match(leaf.at("metadata"), path + ".metadata");

@@ -46,6 +46,7 @@ namespace routing_internal {
 ConditionFamily request_features_condition_family() {
     ConditionFamily family;
     family.keys = {"has_tools", "has_images"};
+    family.reads = {RouteField::HasTools, RouteField::HasImages};
     family.validate = [](const json& leaf, const std::string& path) {
         for (const char* op : {"has_tools", "has_images"}) {
             if (leaf.contains(op)) {

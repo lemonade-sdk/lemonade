@@ -4,6 +4,7 @@
 #include "lemon/error_types.h"
 #include "lemon/route_context.h"
 #include "lemon/routing_classifier_services.h"
+#include "routing/routing_internal.h"
 
 #include <cmath>
 #include <cstdio>
@@ -775,6 +776,75 @@ static void test_chat_service_is_constrained_invocation() {
 // (the frozen v1 RouteContext contract). This pins that a multi-turn request
 // yields exactly the last user turn — earlier turns cannot affect the route
 // because they never reach the context, and therefore never reach the router.
+using lemon::routing_internal::RouteField;
+
+static const char* route_field_name(RouteField field) {
+    switch (field) {
+        case RouteField::Input: return "input";
+        case RouteField::Chars: return "chars";
+        case RouteField::TotalChars: return "total_chars";
+        case RouteField::TurnCount: return "turn_count";
+        case RouteField::HasTools: return "has_tools";
+        case RouteField::HasImages: return "has_images";
+        case RouteField::Metadata: return "metadata";
+    }
+    return "unknown";
+}
+
+static bool route_field_differs(const RouteContext& ctx, const RouteContext& empty,
+                                RouteField field) {
+    switch (field) {
+        case RouteField::Input: return ctx.input != empty.input;
+        case RouteField::Chars: return ctx.params.chars != empty.params.chars;
+        case RouteField::TotalChars: return ctx.params.total_chars != empty.params.total_chars;
+        case RouteField::TurnCount: return ctx.params.turn_count != empty.params.turn_count;
+        case RouteField::HasTools: return ctx.params.has_tools != empty.params.has_tools;
+        case RouteField::HasImages: return ctx.params.has_images != empty.params.has_images;
+        case RouteField::Metadata: return ctx.metadata != empty.metadata;
+    }
+    return false;
+}
+
+// Each field a condition reads must reach the engine from both a real request
+// and /v1/routing/validate. Otherwise a policy can route live traffic on a
+// field that validate never sets, and no validate call can test the rule.
+static void test_route_context_builders_set_every_field_a_condition_reads() {
+    const RouteContext validate_empty = lemon::route_context_for_prompt("", false, false, 1, {});
+    const RouteContext validate_full =
+        lemon::route_context_for_prompt("route me", true, true, 3, {{"team", "search"}});
+
+    const RouteContext request_empty =
+        lemon::build_route_context(json{{"model", "router"}}, "router");
+    json request = {
+        {"model", "router"},
+        {"tools", json::array({{{"type", "function"}, {"function", {{"name", "search"}}}}})},
+        {"metadata", {{"team", "search"}}},
+        {"messages", json::array({
+            {{"role", "user"}, {"content", "first"}},
+            {{"role", "assistant"}, {"content", "ok"}},
+            {{"role", "user"}, {"content", "second"}},
+            {{"role", "user"}, {"content", json::array({
+                {{"type", "text"}, {"text", "route me"}},
+                {{"type", "image_url"}, {"image_url", {{"url", "data:image/png;base64,AAAA"}}}},
+            })}},
+        })},
+    };
+    const RouteContext request_full = lemon::build_route_context(request, "router");
+
+    for (const auto& family : lemon::routing_internal::condition_families()) {
+        const std::string family_name = family.keys.empty() ? "?" : family.keys.front();
+        check(("condition family " + family_name + " names the fields it reads").c_str(),
+              !family.reads.empty());
+        for (RouteField field : family.reads) {
+            const std::string what = family_name + " reads " + route_field_name(field);
+            check((what + ": route_context_for_prompt sets it").c_str(),
+                  route_field_differs(validate_full, validate_empty, field));
+            check((what + ": build_route_context sets it").c_str(),
+                  route_field_differs(request_full, request_empty, field));
+        }
+    }
+}
+
 static void test_build_route_context_multi_turn_latest_user_turn_only() {
     json request = {
         {"model", "router"},
@@ -1411,6 +1481,7 @@ int main() {
     test_model_classifier_routes_with_router_services();
     test_chat_service_extracts_text();
     test_chat_service_is_constrained_invocation();
+    test_route_context_builders_set_every_field_a_condition_reads();
     test_build_route_context_multi_turn_latest_user_turn_only();
     test_build_route_context_chat_typed_parts_and_image();
     test_build_route_context_responses_typed_input_message();
