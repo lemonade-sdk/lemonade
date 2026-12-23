@@ -60,7 +60,7 @@ supplies a reproducible environment:
 ```bash
 sudo dnf install mock
 sudo usermod -aG mock "$(id -un)"
-mock -r fedora-44-x86_64 --rebuild dist/lemonade-*.src.rpm
+mock -r fedora-44-x86_64 --enable-network --rebuild dist/lemonade-*.src.rpm
 ```
 
 Building outside of `mock` requires the full `BuildRequires` set, network access
