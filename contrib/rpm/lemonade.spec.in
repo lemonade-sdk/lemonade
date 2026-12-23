@@ -140,7 +140,7 @@ Requires:       xdg-utils
 Requires:       jq
 
 %description web
-Provides the lemonade-web launcher script and desktop entry for opening
+Provides the lemonade-web-app launcher script and desktop entry for opening
 the Lemonade web interface in a browser.
 
 %prep
@@ -176,54 +176,13 @@ popd
 install -Dpm 0644 src/app/assets/logo.svg \
     %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/ai.lemonade_server.Lemonade.svg
 
-# --- Web app launcher ---
-# Shell script that opens the built-in web interface in the user's browser.
-install -Dpm 0755 data/lemonade-web-app \
-    %{buildroot}%{_bindir}/lemonade-web
-
 # --- Desktop entries ---
-# lemonade.desktop: Tauri desktop app (desktop subpackage)
-desktop-file-install \
-    --dir=%{buildroot}%{_datadir}/applications \
-    --set-icon=ai.lemonade_server.Lemonade \
-    --set-name="Lemonade Desktop" \
-    data/lemonade-app.desktop
-mv %{buildroot}%{_datadir}/applications/lemonade-app.desktop \
-   %{buildroot}%{_datadir}/applications/lemonade.desktop
-
-# lemonade-web.desktop: web interface launcher (base package)
-desktop-file-install \
-    --dir=%{buildroot}%{_datadir}/applications \
-    --set-key=Exec --set-value="lemonade-web %u" \
-    --set-icon=ai.lemonade_server.Lemonade \
-    data/lemonade-web-app.desktop
-mv %{buildroot}%{_datadir}/applications/lemonade-web-app.desktop \
-   %{buildroot}%{_datadir}/applications/lemonade-web.desktop
+install -Dpm 0644 data/lemonade-app.desktop \
+    %{buildroot}%{_datadir}/applications/lemonade-app.desktop
 
 # --- AppStream metadata ---
-install -Dpm 0644 /dev/stdin \
-    %{buildroot}%{_datadir}/metainfo/lemonade.appdata.xml << 'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<component type="desktop-application">
-  <id>lemonade</id>
-  <metadata_license>FSFAP</metadata_license>
-  <project_license>Apache-2.0</project_license>
-  <name>Lemonade</name>
-  <summary>Lightweight, high-performance local LLM server</summary>
-  <description>
-    <p>
-      Lemonade is a lightweight, high-performance local LLM server with support for
-      multiple backends including llama.cpp, FastFlowLM, and RyzenAI.
-    </p>
-  </description>
-  <launchable type="desktop-id">lemonade.desktop</launchable>
-  <url type="homepage">https://lemonade-server.ai/</url>
-  <provides>
-    <binary>lemond</binary>
-    <binary>lemonade-app</binary>
-  </provides>
-</component>
-EOF
+install -Dpm 0644 data/ai.lemonadeserver.app.metainfo.xml \
+    %{buildroot}%{_datadir}/metainfo/ai.lemonadeserver.app.metainfo.xml
 
 # --- Tauri app ---
 # The tauri build --no-bundle command produces a single binary in the target directory.
@@ -323,11 +282,11 @@ if [ $1 -eq 0 ]; then
 fi
 
 %check
-appstream-util validate-relax --nonet %{buildroot}%{_datadir}/metainfo/lemonade.appdata.xml
+appstream-util validate-relax --nonet %{buildroot}%{_datadir}/metainfo/ai.lemonadeserver.app.metainfo.xml
 appstream-util validate-relax --nonet %{buildroot}%{_datadir}/metainfo/ai.lemonadeserver.webapp.metainfo.xml
-desktop-file-validate %{buildroot}%{_datadir}/applications/lemonade.desktop
+desktop-file-validate %{buildroot}%{_datadir}/applications/lemonade-app.desktop
 desktop-file-validate %{buildroot}%{_datadir}/applications/lemonade-tray.desktop
-desktop-file-validate %{buildroot}%{_datadir}/applications/lemonade-web.desktop
+desktop-file-validate %{buildroot}%{_datadir}/applications/lemonade-web-app.desktop
 
 
 %files
@@ -366,14 +325,13 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/lemonade-web.desktop
 
 %files desktop
 %{_bindir}/lemonade-app
-%{_datadir}/applications/lemonade.desktop
-%{_datadir}/metainfo/lemonade.appdata.xml
+%{_datadir}/applications/lemonade-app.desktop
+%{_datadir}/metainfo/ai.lemonadeserver.app.metainfo.xml
 %{_datadir}/pixmaps/lemonade-app.svg
 
 %files web
-%{_bindir}/lemonade-web
 %{_bindir}/lemonade-web-app
-%{_datadir}/applications/lemonade-web.desktop
+%{_datadir}/applications/lemonade-web-app.desktop
 %{_datadir}/metainfo/ai.lemonadeserver.webapp.metainfo.xml
 
 %changelog

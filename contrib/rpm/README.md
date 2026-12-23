@@ -20,7 +20,7 @@ optional:
 | `lemonade-cli` | `lemonade` command-line client |
 | `lemonade-tray` | System tray application |
 | `lemonade-desktop` | Tauri desktop application |
-| `lemonade-web` | `lemonade-web` browser launcher and desktop entry |
+| `lemonade-web` | `lemonade-web-app` browser launcher and desktop entry |
 
 ## How releases are built
 
