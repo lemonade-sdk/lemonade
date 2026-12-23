@@ -20,7 +20,7 @@ sudo dnf install lemonade-desktop          # Desktop application
 sudo dnf install lemonade-server-embedded  # Standalone server
 ```
 
-Enable and start the service:
+Enable and start the service when using `lemonade-server` (installed by `lemonade` by default):
 
 ```bash
 sudo systemctl enable --now lemond
@@ -32,4 +32,6 @@ Check that it's running:
 sudo systemctl --no-pager status lemond
 ```
 
-Once the service is running, open [http://localhost:13305](http://localhost:13305) in your browser.
+`lemonade-server-embedded` is a standalone server started manually and does not install a systemd service.
+
+Once the server is running, open [http://localhost:13305](http://localhost:13305) in your browser.
