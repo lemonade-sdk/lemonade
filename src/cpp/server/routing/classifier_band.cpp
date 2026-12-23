@@ -1,11 +1,12 @@
-#include "lemon/routing_policy.h"
 #include "lemon/error_types.h"
+#include "lemon/routing_policy.h"
 #include "routing_internal.h"
 
 #include <algorithm>
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
 #include <lemon/utils/aixlog.hpp>
 
 namespace lemon {

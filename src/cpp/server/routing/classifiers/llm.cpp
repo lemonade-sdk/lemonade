@@ -1,5 +1,5 @@
-#include "lemon/routing_policy.h"
 #include "lemon/error_types.h"
+#include "lemon/routing_policy.h"
 #include "../routing_internal.h"
 
 #include <cstddef>
@@ -124,8 +124,8 @@ private:
     // of authoring.
     //
     // has_tools/has_images reach the judge only for the routing.router sugar's
-    // synthesized classifier, the sole decision mechanism there. An
-    // author-declared classifier never gets them: next to a has_tools rule it
+    // synthesized classifier, the sole decision mechanism there. The parser never
+    // gives them to an author-declared classifier: next to a has_tools rule it
     // would weigh the same field twice. Compose the leaf in a rule instead.
     std::string effective_prompt() const {
         std::string suffix;

@@ -4,8 +4,8 @@
 
 #include "lemon/error_types.h"
 #include "lemon/model_manager.h"
-#include "lemon/router.h"
 #include "lemon/route_context.h"
+#include "lemon/router.h"
 #include "lemon/routing_classifier_services.h"
 #include "lemon/server/model_loader.h"
 #include "lemon/server/server_context.h"
@@ -73,8 +73,6 @@ std::optional<RouterDispatchResult> router_dispatch(ServerContext& ctx, std::str
 
         std::shared_ptr<const RoutingPolicyEngine> engine = info.route_engine;
         if (!engine) {
-            // The store build could not compile this policy; compiling it here throws
-            // the reason, which the catch below logs.
             engine = std::make_shared<const RoutingPolicyEngine>(*info.route_policy,
                                                                  ClassifierServices{});
         }

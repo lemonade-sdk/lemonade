@@ -13,8 +13,8 @@
 #include <utility>
 #include <vector>
 
-// Shared by the routing engine sources in this folder only. The engine's
-// public contract is lemon/routing_policy.h.
+// Not part of the public API: shared by the routing engine, its parser and their
+// tests. The public contract is lemon/routing_policy.h.
 namespace lemon {
 namespace routing_internal {
 

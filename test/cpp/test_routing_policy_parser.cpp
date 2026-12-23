@@ -608,7 +608,9 @@ static void test_classifier_registry_matches_schema() {
     // The comparison itself must notice drift in each list it reads.
     json missing_type = schema;
     auto& types = missing_type["$defs"]["classifier"]["properties"]["type"]["enum"];
-    types.erase(std::find(types.begin(), types.end(), json("cost")));
+    const auto cost_type = std::find(types.begin(), types.end(), json("cost"));
+    check("schema lists the cost classifier type", cost_type != types.end());
+    if (cost_type != types.end()) types.erase(cost_type);
     json extra_type = schema;
     extra_type["$defs"]["classifier"]["properties"]["type"]["enum"].push_back("not_a_type");
     json window = schema;

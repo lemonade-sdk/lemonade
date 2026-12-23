@@ -486,7 +486,9 @@ ConditionPtr compile_match_expr(const MatchExpr& expr, const LeafFactory& leaf_f
 // live backend access behind ClassifierServices.
 //
 // expose_request_features gates an `llm` classifier's has_tools/has_images; see
-// LlmClassifier::effective_prompt in routing/classifiers/llm.cpp.
+// LlmClassifier::effective_prompt in routing/classifiers/llm.cpp. The parser
+// passes true only for routing.router's synthesized classifier; the default keeps
+// direct callers such as tests exposing them.
 ClassifierPtr make_classifier(const json& config, bool expose_request_features = true);
 std::map<std::string, ClassifierPtr> make_classifiers(const json& classifiers_json,
                                                        bool expose_request_features = true);
@@ -535,7 +537,8 @@ std::vector<std::string> collect_policy_helper_models(const RoutePolicy& policy)
 //
 // The engine is const after construction and therefore safe to share across
 // concurrent requests: all per-request mutable state lives in a local
-// EvalContext. A store rebuild swaps the whole engine behind a shared_ptr rather
+// EvalContext, aside from the mutex- or atomic-guarded caches and counters inside
+// classifiers. A store rebuild swaps the whole engine behind a shared_ptr rather
 // than mutating one in place.
 class RoutingPolicyEngine {
 public:
@@ -545,11 +548,10 @@ public:
     // Select a candidate for `ctx`. When `want_trace` is set, the returned
     // Decision carries a per-condition trace. Throws only
     // RouterResidencyConflictException; any other failure fails open to
-    // default_model with default_used=true. After
-    // resolving route_to, non-null CostInfo fields are merged into
-    // outputs["estimated_cost"] when cost_services.cost_of is set and the
-    // matched rule didn't already set that key itself; a throwing cost_of is
-    // logged and ignored rather than propagated.
+    // default_model with default_used=true. After resolving route_to, non-null
+    // CostInfo fields are merged into outputs["estimated_cost"] when
+    // cost_services.cost_of is set and the matched rule didn't already set that
+    // key itself; a throwing cost_of is logged and ignored rather than propagated.
     Decision route(const RouteContext& ctx, bool want_trace) const;
 
     // The same, with the services passed per call instead of the ones given to the

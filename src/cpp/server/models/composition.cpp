@@ -195,8 +195,7 @@ CompositionResult ModelComposition::run() {
                 info.route_engine = std::make_shared<const RoutingPolicyEngine>(
                     *info.route_policy, ClassifierServices{});
             } catch (const std::exception&) {
-                // Left null on purpose: dispatch compiles it again and logs the reason
-                // on each request.
+                // Left null; see ModelInfo::route_engine.
             }
         }
         if (!unavailable_components.empty()) {

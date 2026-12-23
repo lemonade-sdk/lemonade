@@ -525,7 +525,15 @@ static void test_compiled_engine_is_shared_across_threads() {
     clean.set_classifier_scores("pii-model", {{"PII", 0.1}, {"NO_PII", 0.9}});
     const ClassifierServices pii_services = pii.make();
     const ClassifierServices clean_services = clean.make();
-    const RoutingPolicyEngine compiled(make_pii_policy(), ClassifierServices{});
+    RoutePolicy policy = make_pii_policy();
+    policy.candidates.push_back("code-llm");
+    policy.rules.insert(
+        policy.rules.begin(),
+        {make_rule("keywords", deterministic_leaf(json{{"keywords_any", {"stack trace"}}}),
+                   "code-llm"),
+         make_rule("regex", deterministic_leaf(json{{"regex", "\\berr\\w*\\d+\\b"}}),
+                   "code-llm")});
+    const RoutingPolicyEngine compiled(std::move(policy), ClassifierServices{});
 
     std::atomic<int> wrong{0};
     std::vector<std::thread> threads;
@@ -533,10 +541,17 @@ static void test_compiled_engine_is_shared_across_threads() {
         threads.emplace_back([&, t] {
             const bool flagged = t % 2 == 0;
             const ClassifierServices& services = flagged ? pii_services : clean_services;
-            const std::string expected = flagged ? "local-llm" : "cloud-llm";
             for (int i = 0; i < 500; ++i) {
                 RouteContext ctx;
-                ctx.input = "request " + std::to_string(i);
+                std::string expected = "code-llm";
+                if (i % 3 == 0) {
+                    ctx.input = "here is a Stack Trace " + std::to_string(i);
+                } else if (i % 3 == 1) {
+                    ctx.input = "it failed with error" + std::to_string(i);
+                } else {
+                    ctx.input = "request " + std::to_string(i);
+                    expected = flagged ? "local-llm" : "cloud-llm";
+                }
                 if (compiled.route(ctx, true, services, CostServices{}).route_to != expected) {
                     ++wrong;
                 }
@@ -544,7 +559,8 @@ static void test_compiled_engine_is_shared_across_threads() {
         });
     }
     for (auto& thread : threads) thread.join();
-    check("one compiled engine routes concurrent requests, each with its own services",
+    check("one compiled engine routes concurrent requests through regex, keyword and "
+          "classifier rules, each request with its own services",
           wrong.load() == 0);
 }
 

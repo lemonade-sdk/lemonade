@@ -1,5 +1,5 @@
-#include "lemon/routing_policy.h"
 #include "lemon/classification_labels.h"
+#include "lemon/routing_policy.h"
 #include "routing_internal.h"
 
 #include <algorithm>

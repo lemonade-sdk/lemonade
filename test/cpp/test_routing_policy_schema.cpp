@@ -40,6 +40,8 @@ static std::string read_without_cr(const char* path) {
 static void test_committed_schema_is_the_generated_schema() {
     const std::string committed = read_without_cr(ROUTING_SCHEMA_FILE);
     const std::string generated = route_policy_schema_text();
+    check("committed schema file is readable", !committed.empty());
+    if (committed.empty()) return;
     check("committed schema has the content of the generated schema",
           json::parse(committed) == json::parse(generated));
     check("committed schema is the generated text", committed == generated);

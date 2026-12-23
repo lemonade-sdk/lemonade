@@ -85,7 +85,6 @@ class ModelIngest : public ArtifactFetchService {
     void unregister_user_model(const std::string& model_name);
     void forget_registered_model(const std::string& canonical_model_name);
 
-    // `collection_checked`: the caller already validated this collection definition.
     void register_model(const std::string& model_name, const nlohmann::json& model_data,
                         bool allow_missing_checkpoint, bool replace_existing, bool allow_backend_args,
                         bool collection_checked = false);

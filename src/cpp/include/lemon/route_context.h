@@ -14,9 +14,8 @@ RouteContext build_route_context(const json& request_json, const std::string& mo
 
 // The context of a request whose latest user turn is `prompt`, `turns` deep, with
 // the given request features. POST /v1/routing/validate routes this instead of a
-// real body.
-// A field that build_route_context() sets must be set here too, or no
-// /v1/routing/validate call can test a condition on it.
+// real body. A field a condition reads (routing_internal::RouteField) must be set
+// here too, or no /v1/routing/validate call can test that condition.
 RouteContext route_context_for_prompt(const std::string& prompt, bool has_tools,
                                       bool has_images, std::size_t turns,
                                       std::map<std::string, std::string> metadata);

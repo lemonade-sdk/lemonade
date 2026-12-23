@@ -1,5 +1,5 @@
-#include "lemon/routing_policy.h"
 #include "lemon/error_types.h"
+#include "lemon/routing_policy.h"
 #include "../routing_internal.h"
 
 #include <algorithm>
@@ -45,7 +45,7 @@ public:
     // A named concept and its reference phrases. The concept name is the label
     // under which this concept's score is reported, aligning the output with the
     // `classifier` type's label -> score contract.
-    using Concept = std::pair<std::string, std::vector<std::string>>;
+    using Concept = SemanticConcept;
 
     // A single embedding vector, the phrase embeddings for one concept, and the
     // per-concept reference embeddings for the whole classifier.
