@@ -1,4 +1,3 @@
-#include "lemon/router.h"
 #include "lemon/runtime_config.h"
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/network_utils.h"
@@ -19,12 +18,23 @@
 
 #include <lemon/utils/aixlog.hpp>
 
+#include <libwebsockets.h>
+
 namespace lemon {
 
 namespace {
 
+// libwebsockets invokes the callback with an enum lws_callback_reasons; the
+// class method takes it as int so websocket_server.h needs no libwebsockets
+// types. This thunk restores the exact lws_callback_function signature the
+// protocol registration requires.
+int ws_callback_thunk(struct lws* wsi, enum lws_callback_reasons reason,
+                      void* user, void* in, size_t len) {
+    return WebSocketServer::ws_callback(wsi, static_cast<int>(reason), user, in, len);
+}
+
 static struct lws_protocols protocols[] = {
-    {"lemonade-realtime", WebSocketServer::ws_callback, sizeof(PerSessionData), 65536, 0, nullptr, 0},
+    {"lemonade-realtime", ws_callback_thunk, sizeof(PerSessionData), 65536, 0, nullptr, 0},
     LWS_PROTOCOL_LIST_TERM
 };
 
@@ -53,7 +63,7 @@ WebSocketServer::~WebSocketServer() {
 }
 
 int WebSocketServer::ws_callback(struct lws* wsi,
-                                 enum lws_callback_reasons reason,
+                                 int reason,
                                  void* user,
                                  void* in,
                                  size_t len) {
@@ -711,9 +721,10 @@ void WebSocketServer::handle_writable(const std::string& connection_id, struct l
     }
 }
 
-std::optional<std::string> WebSocketServer::get_header(struct lws* wsi, enum lws_token_indexes token) {
+std::optional<std::string> WebSocketServer::get_header(struct lws* wsi, int token) {
     char buffer[512] = {0};
-    const int copied = lws_hdr_copy(wsi, buffer, sizeof(buffer), token);
+    const int copied = lws_hdr_copy(wsi, buffer, sizeof(buffer),
+                                    static_cast<enum lws_token_indexes>(token));
     if (copied <= 0) {
         return std::nullopt;
     }

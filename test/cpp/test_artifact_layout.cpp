@@ -227,6 +227,32 @@ static void test_activating_records_the_revision() {
 
     hf_hub_layout().activate(Placement{cache.string(), "", ""});
     check("an unknown revision overwrites nothing", read(cache / "refs" / "main") == "rev-1");
+
+    const auto outside = scratch_dir("other_refs");
+    write(outside / "main", "untouched");
+    fs::remove_all(cache / "refs");
+    std::error_code ec;
+    fs::create_directory_symlink(outside, cache / "refs", ec);
+    if (!ec) {
+        bool refused = false;
+        try {
+            hf_hub_layout().activate(Placement{cache.string(), "rev-2", ""});
+        } catch (const std::runtime_error&) {
+            refused = true;
+        }
+        check("a linked refs directory cannot redirect activation",
+              refused && read(outside / "main") == "untouched");
+        fs::remove(cache / "refs");
+    }
+    fs::create_directories(cache / "refs");
+    write(outside / "main", "untouched");
+    fs::create_hard_link(outside / "main", cache / "refs/main", ec);
+    if (!ec) {
+        hf_hub_layout().activate(Placement{cache.string(), "rev-2", ""});
+        check("activation replaces the ref without writing through a hard link",
+              read(cache / "refs/main") == "rev-2" && read(outside / "main") == "untouched");
+    }
+    fs::remove_all(outside);
     fs::remove_all(cache);
 }
 

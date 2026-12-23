@@ -1,5 +1,8 @@
+#include "lemon/backend_manager.h"
 #include "lemon/backends/strata/strata_server.h"
+#include "lemon/error_types.h"
 #include "lemon/models/store_builder.h"
+#include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
@@ -115,6 +118,47 @@ int main(int argc, char** argv) {
     check("ARM64 GB10 retains its CUDA 13 bundle",
           strata::engine_asset("linux-aarch64", "cuda", "sm_121", cuda_assets) ==
               "strata-engine-9.8.7-linux-aarch64-cuda-cuda13.tar.gz");
+#if (defined(_WIN32) && defined(_M_X64)) || \
+    (defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))) || \
+    (defined(__APPLE__) && defined(__aarch64__))
+    {
+#if defined(__APPLE__)
+        const std::string supported_backend = "metal";
+#else
+        const std::string supported_backend = "cuda";
+#endif
+        const auto params = lemon::backends::StrataServer::get_install_params(
+            supported_backend, "nonexistent-offline-tag");
+        check("Strata get_install_params resolves locally without fetching release manifests",
+              params.repo == "Niko1221/Strata" &&
+              params.filename.rfind("strata-engine-*-", 0) == 0 &&
+              params.filename.size() > 7 &&
+              params.filename.compare(params.filename.size() - 7, 7, ".tar.gz") == 0);
+
+        lemon::BackendManager manager;
+        const auto enrichment = manager.get_backend_enrichment("strata", supported_backend);
+        check("Strata backend enrichment omits wildcard download_filename while keeping release_url and version",
+              enrichment.download_filename.empty() &&
+              manager.get_download_filename("strata", supported_backend).empty() &&
+              !enrichment.version.empty() &&
+              enrichment.release_url.rfind("https://github.com/Niko1221/Strata/releases/tag/", 0) == 0);
+
+        auto* previous_config = lemon::RuntimeConfig::global();
+        lemon::RuntimeConfig offline_config(
+            {{"offline", true}, {"no_fetch_executables", false}});
+        lemon::RuntimeConfig::set_global(&offline_config);
+        bool offline_rejected = false;
+        try {
+            strata::spec()->resolve_asset_fn(
+                supported_backend, "nonexistent-offline-tag", params.filename);
+        } catch (const lemon::NetworkException&) {
+            offline_rejected = true;
+        }
+        lemon::RuntimeConfig::set_global(previous_config);
+        check("Strata resolve_asset_fn rejects metadata fetch in offline mode",
+              offline_rejected);
+    }
+#endif
     try {
         strata::engine_asset("windows-x86_64", "cuda", "", release_assets);
         check("Missing Strata release assets fail explicitly", false);

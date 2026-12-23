@@ -99,7 +99,7 @@ Supported registration flags:
 |------|-------------|
 | `--source SOURCE` | Remote registry for every checkpoint in this model: <!-- BEGIN GENERATED: remote-registry-tokens -->`huggingface` or `modelscope`<!-- END GENERATED: remote-registry-tokens -->. When omitted, the server's configured `default_model_source` applies. |
 | `--checkpoint TYPE CHECKPOINT` | Add a checkpoint entry. Repeat for multi-file models such as `main` + `mmproj` or `main` + `vae`. |
-| `--recipe RECIPE` | Recipe to associate with the new `user.*` model. Common values: <!-- BEGIN GENERATED: recipe-values -->`llamacpp`, `llamacpp-hrx`, `loom`, `strata`, `whispercpp`, `moonshine`, `kokoro`, `sd-cpp`, `flm`, `ryzenai-llm`, `vllm`, `thenoise`, `ds4`, `rocmfpx`, `halogen`, `gufo`, `thinksound`, `acestep`, `onnxruntime`, `trellis`, `openmoss`, `collection.omni`<!-- END GENERATED: recipe-values -->. |
+| `--recipe RECIPE` | Recipe to associate with the new `user.*` model. Common values: <!-- BEGIN GENERATED: recipe-values -->`llamacpp`, `llamacpp-hrx`, `loom`, `strata`, `whispercpp`, `moonshine`, `kokoro`, `sd-cpp`, `flm`, `ryzenai-llm`, `vllm`, `thenoise`, `ds4`, `rocmfpx`, `halogen`, `gufo`, `thinksound`, `acestep`, `onnxruntime`, `trellis`, `openmoss`, `sglang`, `collection.omni`<!-- END GENERATED: recipe-values -->. |
 | `--label LABEL` | Add a label to the new model. Repeatable. Valid labels include `chat`, `coding`, `dflash`, `embeddings`, `hot`, `mtp`, `reasoning`, `reranking`, `tool-calling`, `vision`. When no [deployment label](../../api/openai.md#model-labels) is given, the recipe's default is added — `chat` for `llamacpp`, `flm`, `ryzenai-llm` and `vllm`; `transcription` for `whispercpp`; `image` for `sd-cpp`; and so on. |
 | `--components MODEL [MODEL ...]` | Components for an omni collection (see below). Use with `--recipe collection.omni`. |
 
@@ -373,7 +373,7 @@ Every registered alias is exposed as an independent model entry in `/v1/models`,
 lemonade config set extra_models_dir="/home/you/.lmstudio/models"
 ```
 
-`lemonade pull` still downloads into `models_dir`. Point `extra_models_dir` at files you already have:
+New downloads go to `models_dir`. Point `extra_models_dir` at files you already have:
 
 | Source | Typical path |
 |---|---|
@@ -381,7 +381,9 @@ lemonade config set extra_models_dir="/home/you/.lmstudio/models"
 | A Hugging Face or ModelScope cache | `~/.cache/huggingface/hub` |
 | Your own folder of GGUFs | anywhere readable, absolute or relative |
 
-A Loom bundle differs from that scan in both directions. `models_dir` is read first, so a bundle under `extra_models_dir` serves only while the managed copy is not complete. A bundle is not found recursively either: move it out of `models_dir` as it was fetched — its cache folder (such as `models--loom-fun--Qwen-Qwen4-35B-A3B-loom`) directly under `extra_models_dir`, with the weights beside the card and lock. A bundle in a subfolder, or one missing those weights, is not read from there: with no complete managed copy it reads as not downloaded and `pull` fetches it into `models_dir`. The `.gguf` files a bundle carries are not listed as imported models of their own.
+To move a Loom bundle, put its entire cache folder (for example `models--loom-fun--Qwen-Qwen4-35B-A3B-loom`) directly under `extra_models_dir`. Keep the weights beside the card and lock. Lemonade skips nested and incomplete bundles when looking for a bundle to load. It checks `models_dir` first.
+
+An anonymous `lemonade pull` updates the first complete bundle it finds. A moved bundle needs write access to its cache folder for updates. You can still load it from a read-only mount. Pulls with Hugging Face credentials and automatic Quick Start refreshes always write to `models_dir`.
 
 > Note: With the Linux `.deb`/`.rpm` packages, `lemond` runs as the `lemonade` system user under a systemd unit with `ProtectHome=yes`, which hides `/home` from the service. A folder under `/home` is then rejected as "not accessible by the Lemonade server (Permission denied)" even when its permissions allow the `lemonade` user. Either keep the models outside `/home` (for example `/srv/models`), or expose just that folder to the service with a drop-in, and make sure the `lemonade` user can read the folder:
 >

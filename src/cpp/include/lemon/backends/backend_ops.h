@@ -92,6 +92,19 @@ public:
         return std::nullopt;
     }
 
+    // For checkpoints that are not GGUF. Free memory of 0 or less is unknown;
+    // nullopt leaves the context to auto-tune.
+    virtual std::optional<int64_t> auto_context_tokens(const ModelInfo& info,
+                                                       const RecipeOptions& options,
+                                                       double gpu_free_gib,
+                                                       double ram_free_gib) const {
+        (void)info;
+        (void)options;
+        (void)gpu_free_gib;
+        (void)ram_free_gib;
+        return std::nullopt;
+    }
+
     // Add the checkpoints a registry row implies but does not name, before its
     // paths resolve and before it downloads. Default: none.
     virtual void add_implied_checkpoints(ModelInfo& info) const {
@@ -262,6 +275,14 @@ public:
         (void)backend;
         (void)install_error;
         (void)default_install_command;
+        return std::nullopt;
+    }
+
+    // The exact version an up-to-date install of `backend` reports, for a backend
+    // whose pin in backend_versions.json names only part of its build. Default:
+    // nullopt, the pin decides and "<pin>-<suffix>" matches it.
+    virtual std::optional<std::string> expected_install_version(const std::string& backend) const {
+        (void)backend;
         return std::nullopt;
     }
 

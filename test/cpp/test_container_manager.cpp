@@ -775,6 +775,27 @@ void test_gufo_argv() {
               join(lemon::backends::gufo::build_server_argv("m", "t.gguf", "", "d.gguf",
                                                             "dspark", 0, "127.0.0.1", 1, ""))
                       .find("--speculative dspark --dspark-model d.gguf") != std::string::npos);
+    check("gufo serves a reranker from its model directory without llm-only flags",
+          join(lemon::backends::gufo::build_rerank_argv(
+              "Qwen3-Reranker-0.6B-Gufo", "/mnt/models/reranker", "127.0.0.1", 8002,
+              "--max-connections 8")) ==
+              "serve rerank --model /mnt/models/reranker --served-model-name "
+              "Qwen3-Reranker-0.6B-Gufo --host 127.0.0.1 --port 8002 --max-connections 8");
+    bool rerank_threw = false;
+    try {
+        lemon::backends::gufo::build_rerank_argv("m", "/m", "127.0.0.1", 1, "--port 9");
+    } catch (const std::invalid_argument&) {
+        rerank_threw = true;
+    }
+    check("gufo_args cannot move a reranker's port", rerank_threw);
+    lemon::ModelInfo rerank_info;
+    rerank_info.recipe = "gufo";
+    rerank_info.type = lemon::ModelType::RERANKING;
+    rerank_info.labels = {"reranking"};
+    rerank_info.resolved_paths["main"] = "/nonexistent/reranker";
+    lemon::backends::gufo::ops()->populate_metadata(rerank_info, {});
+    check("gufo caps a reranker's context at its pair limit",
+          rerank_info.max_context_window == 8192);
     const std::string own_head = join(lemon::backends::gufo::build_server_argv(
         "m", "t.gguf", "", "", "mtp", 0, "127.0.0.1", 1, ""));
     check("gufo drafts with the target's own MTP head when it has no MTP draft",

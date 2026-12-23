@@ -112,6 +112,10 @@
     "vulkan_bin": "builtin",
     "width": 512
   },
+  "sglang": {
+    "args": "",
+    "backend": "auto"
+  },
   "strata": {
     "args": "",
     "backend": "auto",
@@ -156,9 +160,12 @@
     }
   },
   "thenoise": {
+    "args": "",
     "backend": "auto",
+    "cuda_args": "",
     "cuda_bin": "builtin",
     "lora_dir": "",
+    "rocm_args": "",
     "rocm_bin": "builtin",
     "upscaler_dir": ""
   },
