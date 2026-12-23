@@ -327,7 +327,7 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
     <tr>
       <td rowspan="1"><code>ryzenai-sd</code></td>
       <td><code>npu</code></td>
-      <td>XDNA2 NPU</td>
+      <td>XDNA2 or XDNA3 NPU</td>
       <td>Windows</td>
     </tr>
     <tr>

@@ -491,6 +491,7 @@ static const std::map<std::string, std::string> DEVICE_FAMILY_NAMES = {
 
     // NPU architectures
     {"XDNA2", "AMD XDNA 2"},
+    {"XDNA3", "AMD XDNA 3 (Medusa)"},
 };
 
 // Maps device types to human-readable names (for error messages)
@@ -574,7 +575,6 @@ std::string get_current_os() {
 // Forward declarations for helper functions
 std::string identify_rocm_arch_from_name(const std::string& device_name);
 std::string identify_cuda_arch_from_name(const std::string& device_name);
-std::string identify_npu_arch();
 static std::string compute_cap_to_sm(const std::string& compute_cap);
 static std::string read_version_file(const fs::path& version_file);
 static std::string get_expected_backend_version(const std::string& recipe, const std::string& backend);
@@ -1418,8 +1418,12 @@ json SystemInfo::build_recipes_info(const json& devices) {
                         message = "Unsupported GPU";
                     }
                 } else if (!required_families.empty()) {
-                    // Show specific family requirement for other devices (e.g., "Requires XDNA2 NPU")
-                    message = "Requires " + get_family_name(*required_families.begin()) + " " + get_device_type_name(device_type);
+                    message = "Requires ";
+                    for (const auto& family : required_families) {
+                        if (family != *required_families.begin()) message += " or ";
+                        message += get_family_name(family);
+                    }
+                    message += " " + get_device_type_name(device_type);
                 } else {
                     // No specific family required (e.g., "Requires CPU")
                     message = "Requires " + get_device_type_name(device_type);
@@ -1927,6 +1931,11 @@ static std::string identify_npu_arch_linux() {
             continue;
         }
 
+        // A column count alone does not distinguish Medusa from older NPUs.
+        std::string device_id;
+        std::ifstream(entry.path() / "device" / "device") >> device_id;
+        if (device_id == "0x17f1") return "XDNA3";
+
         std::string accel_basename = entry.path().filename().string();
         std::string accel_dev = "/dev/accel/" + accel_basename;
         if (!fs::exists(accel_dev))
@@ -2046,34 +2055,35 @@ bool needs_gfx1151_cwsr_fix() {
 // Windows: PCI device ID via WMI; Linux: amdxdna driver in sysfs accel subsystem
 // Returns the NPU family (e.g., "XDNA2") or empty string if no NPU found
 // This is the single source of truth for NPU family detection
-std::string identify_npu_arch() {
+static std::string detect_npu_arch() {
 #ifdef _WIN32
     wmi::WMIConnection wmi_conn;
     if (!wmi_conn.is_valid()) {
         return "";
     }
 
-    // XDNA2 NPU: AMD vendor 1022, device 17F0
-    bool found_xdna2 = false;
-    wmi_conn.query(
-        L"SELECT PNPDeviceID FROM Win32_PnPEntity WHERE PNPDeviceID LIKE '%VEN_1022&DEV_17F0%'",
-        [&found_xdna2](IWbemClassObject* pObj) {
-            found_xdna2 = true;
-        });
-
-    if (found_xdna2) {
-        return "XDNA2";
-    }
+    return system_info_detail::amd_npu_family([&wmi_conn](const std::wstring& id) {
+        bool found = false;
+        wmi_conn.query(
+            L"SELECT PNPDeviceID FROM Win32_PnPEntity WHERE PNPDeviceID LIKE '%" + id + L"%'",
+            [&found](IWbemClassObject*) { found = true; });
+        return found;
+    });
 #else
-    std::string linux_arch = identify_npu_arch_linux();
-    if (!linux_arch.empty()) {
-        return linux_arch;
-    }
+    return identify_npu_arch_linux();
 #endif
+}
 
-    // Future: Add XDNA3, XDNA4, etc. with their PCI device IDs
-
-    return "";
+const std::string& identify_npu_arch() {
+    static const std::string family = [] {
+        try {
+            return detect_npu_arch();
+        } catch (const std::exception& e) {
+            LOG(WARNING, "SystemInfo") << "NPU detection failed: " << e.what() << std::endl;
+            return std::string{};
+        }
+    }();
+    return family;
 }
 
 namespace {
@@ -2691,6 +2701,9 @@ NPUInfo WindowsSystemInfo::get_npu_device() {
 
     // Check for NPU driver
     std::string driver_version = get_driver_version("NPU Compute Accelerator Device");
+    if (driver_version.empty() && npu_arch == "XDNA3") {
+        driver_version = get_driver_version("AMD XDNA");
+    }
     if (!driver_version.empty()) {
         npu.available = true;
     } else {

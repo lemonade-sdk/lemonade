@@ -6,11 +6,13 @@
 #include "backend_capabilities_generated.h"
 #include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/model_types.h"
+#include "lemon/npu_model_variants.h"
 #include "lemon/server_capabilities.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <string>
@@ -67,6 +69,47 @@ std::string join(const std::vector<std::string>& items) {
     return out.empty() ? "(none)" : out;
 }
 
+
+void check_sd_catalog(const nlohmann::json& models) {
+    using Catalog = std::map<std::string, std::string>;
+    auto resolve = [&](const std::string& family, int klein_steps) {
+        auto selected = models;
+        lemon::select_npu_variants(selected, family);
+        Catalog result;
+        for (const auto& [name, entry] : selected.items()) {
+            if (entry.value("recipe", "") != "ryzenai-sd") continue;
+            result[name] = entry.at("checkpoint").get<std::string>();
+            check(name + " has no unresolved variants", !entry.contains("npu_variants"));
+        }
+        check("GPU models unchanged", selected.at("SD-Turbo") == models.at("SD-Turbo"));
+        if (klein_steps) {
+            const auto& defaults = selected.at("FLUX.2-Klein-NPU").at("image_defaults");
+            check(family + " FLUX.2 defaults", defaults.at("steps") == klein_steps &&
+                  defaults.at("cfg_scale") == 0 && defaults.at("width") == 1024 &&
+                  defaults.at("height") == 1024);
+        }
+        return result;
+    };
+    check("STX/KRK SD packages", resolve("XDNA2", 20) == Catalog{
+        {"SD-Turbo-NPU", "amd/sd-turbo-amdnpu-onnx"},
+        {"SDXL-Turbo-NPU", "amd/sdxl-turbo-amdnpu-onnx"},
+        {"SDXL-Base-NPU", "amd/sdxl-base-amdnpu-onnx"},
+        {"FLUX.1-Schnell-NPU", "amd/FLUX.1-schnell-amdnpu-onnx"},
+        {"FLUX.2-Klein-NPU", "amd/FLUX.2-klein-amdnpu-onnx"},
+    });
+    check("Medusa SD packages", resolve("XDNA3", 4) == Catalog{
+        {"SDXL-Turbo-NPU", "amd/sdxl-turbo_m1.0_npu"},
+        {"SDXL-Base-NPU", "amd/sdxl-base_m1.0_npu"},
+        {"FLUX.1-Schnell-NPU", "amd/FLUX.1-schnell_m1.0_npu"},
+        {"FLUX.2-Klein-NPU", "amd/FLUX.2-klein-4B_m1.0_npu"},
+        {"SD-1.5-NPU", "amd/stable-diffusion-1.5_m1.0_npu"},
+        {"SSD-1B-NPU", "amd/SSD-1B_m1.0_npu"},
+        {"DreamShaper-XL-Lightning-NPU", "amd/dreamshaper-xl-lightning_m1.0_npu"},
+        {"Segmind-Vega-NPU", "amd/segmind-vega_m1.0_npu"},
+        {"Playground-v2.5-NPU", "amd/playground-v2.5-1024px-aesthetic_m1.0_npu"},
+    });
+    check("unrecognized NPU cannot fall back to STX", resolve("", 0).empty());
+}
 
 void check_server_model_registry() {
     std::ifstream input(SERVER_MODELS_JSON_PATH);
@@ -130,6 +173,7 @@ void check_server_model_registry() {
 
     if (failures == failures_before) {
         check("server_models.json matches the deployment-mode/backend contract", true);
+        check_sd_catalog(models);
     }
 }
 

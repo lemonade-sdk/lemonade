@@ -15,6 +15,13 @@
 
 namespace lemon::system_info_detail {
 
+template <typename HasDevice>
+std::string amd_npu_family(HasDevice has_device) {
+    if (has_device(L"VEN_1022&DEV_17F1")) return "XDNA3";
+    if (has_device(L"VEN_1022&DEV_17F0")) return "XDNA2";
+    return "";
+}
+
 inline const std::set<std::string>& cuda_supported_archs() {
     static const std::set<std::string> archs = {
         "sm_75",   // Turing       (RTX 20, GTX 16, T4, Quadro RTX)

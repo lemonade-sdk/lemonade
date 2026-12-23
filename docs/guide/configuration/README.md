@@ -271,6 +271,20 @@ Backend-specific settings are nested under their backend name:
 | `height` | 512 | Image height in pixels |
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
+**ryzenaisd** — Ryzen AI SD image generation on Windows:
+
+Lemonade selects the compiled package for each built-in `ryzenai-sd` model from
+`devices.amd_npu.family` in `GET /v1/system-info`. STX/KRK (`1022:17F0`, XDNA2)
+retain their original packages. Medusa (`1022:17F1`, XDNA3) uses the
+[AMD M1.0 SD collection](https://huggingface.co/collections/amd/ryzen-ai-npu-m10-sd-models).
+The collection is public, but downloading gated weights requires approval and
+an authorized `HF_TOKEN` in the server environment.
+
+Use `GET /v1/models?show_all=true` to inspect `checkpoint` and `image_defaults`
+before pulling. `SDXL-Turbo-NPU` is available on both families; `SD-Turbo-NPU`
+is XDNA2-only. Disabling model filtering does not make incompatible packages
+interchangeable. Inference requires a backend build that supports the device.
+
 **flm** — FastFlowLM NPU inference:
 | Key | Default | Description |
 |-----|---------|-------------|

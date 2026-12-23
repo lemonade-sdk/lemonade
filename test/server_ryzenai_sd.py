@@ -62,21 +62,23 @@ def create_minimal_png(width=8, height=8):
     )
 
 
-def _get_image_model():
-    """Get the image test model for the current configuration (e.g. SD-Turbo-NPU)."""
-    override = os.environ.get("LEMONADE_TEST_SD_NPU_MODEL")
-    if override:
-        return override
-    return get_test_model("image")
-
-
 class StableDiffusionNPUTests(ServerTestBase):
     """Tests for Stable Diffusion image generation on the AMD Ryzen AI NPU."""
+
+    def _get_image_model(self):
+        override = os.environ.get("LEMONADE_TEST_SD_NPU_MODEL")
+        if override:
+            return override
+        response = requests.get(f"{self.base_url}/system-info", timeout=TIMEOUT_DEFAULT)
+        response.raise_for_status()
+        if response.json()["devices"]["amd_npu"].get("family") == "XDNA3":
+            return "SDXL-Turbo-NPU"
+        return get_test_model("image")
 
     def _load_model_or_fail(self):
         """Load the configured NPU model. Cheap after the first call, since the
         server reuses the already-running subprocess."""
-        model = _get_image_model()
+        model = self._get_image_model()
         print(f"[INFO] Loading NPU model {model}")
         response = requests.post(
             f"{self.base_url}/load",
@@ -139,7 +141,7 @@ class StableDiffusionNPUTests(ServerTestBase):
     def test_002_missing_prompt_error(self):
         """Test error handling when prompt is missing."""
         payload = {
-            "model": _get_image_model(),
+            "model": self._get_image_model(),
             "size": "512x512",
             # No prompt
         }
@@ -252,7 +254,7 @@ class StableDiffusionNPUTests(ServerTestBase):
     @skip_if_unsupported("image_generation")
     def test_006_models_endpoint_returns_image_defaults(self):
         """Test that /models exposes image_defaults for the NPU model."""
-        model = _get_image_model()
+        model = self._get_image_model()
         print(f"[INFO] Testing /models endpoint for {model} image_defaults")
 
         response = requests.get(f"{self.base_url}/models?show_all=true", timeout=60)
@@ -324,7 +326,7 @@ class StableDiffusionNPUTests(ServerTestBase):
         """Test that non-multipart requests to /images/edits return 400."""
         response = requests.post(
             f"{self.base_url}/images/edits",
-            json={"model": _get_image_model(), "prompt": "test"},
+            json={"model": self._get_image_model(), "prompt": "test"},
             timeout=TIMEOUT_DEFAULT,
         )
         self.assertEqual(
@@ -341,7 +343,7 @@ class StableDiffusionNPUTests(ServerTestBase):
         """Test that /images/edits returns 400 when the image file is missing."""
         response = requests.post(
             f"{self.base_url}/images/edits",
-            data={"model": _get_image_model(), "prompt": "test"},
+            data={"model": self._get_image_model(), "prompt": "test"},
             timeout=TIMEOUT_DEFAULT,
         )
         self.assertEqual(
@@ -360,7 +362,7 @@ class StableDiffusionNPUTests(ServerTestBase):
         response = requests.post(
             f"{self.base_url}/images/edits",
             files={"image": ("test.png", io.BytesIO(png_bytes), "image/png")},
-            data={"model": _get_image_model()},
+            data={"model": self._get_image_model()},
             timeout=TIMEOUT_DEFAULT,
         )
         self.assertEqual(

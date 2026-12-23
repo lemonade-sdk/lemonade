@@ -58,7 +58,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `openmoss` | cuda | experimental | native | linux, windows | nvidia_gpu |
 | `openmoss` | vulkan | experimental | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `ryzenai-llm` | npu | core | native | windows | amd_npu (XDNA2) |
-| `ryzenai-sd` | npu | core | native | windows | amd_npu (XDNA2) |
+| `ryzenai-sd` | npu | core | native | windows | amd_npu (XDNA2, XDNA3) |
 | `sd-cpp` | metal | core | native | macos | metal |
 | `sd-cpp` | cuda | core | native | linux, windows | nvidia_gpu (sm_100, sm_120, sm_121, sm_75, sm_80, sm_86, sm_89, sm_90) |
 | `sd-cpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |

@@ -1960,6 +1960,8 @@ curl "http://localhost:13305/v1/system-info"
   - `amd_gpu` - Array of AMD GPUs, both integrated and discrete (if present)
   - `nvidia_gpu` - Array of NVIDIA GPUs (if present)
   - `amd_npu` - AMD NPU device (if present)
+    - `family` - `XDNA2` (STX/KRK, PCI `1022:17F0`) or `XDNA3` (Medusa, PCI `1022:17F1`) for recognized Ryzen AI SD devices. Check `available` separately for driver readiness.
+    - On Windows, `GET /v1/models?show_all=true` returns the matching `ryzenai-sd` packages and generation defaults. Use the returned model ID for `/v1/pull`; no platform suffix is needed.
 
 - `recipes` - Software recipes and their backend support status
   - Each recipe (e.g., `llamacpp`, `whispercpp`, `flm`) contains:

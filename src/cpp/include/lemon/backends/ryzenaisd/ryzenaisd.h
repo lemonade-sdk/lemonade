@@ -32,7 +32,7 @@ inline const BackendDescriptor descriptor = {
         {"height", "", 512, "SIZE", "Output image height",        "Ryzen AI SD Options"},
     },
     /*support*/ {
-        {"npu", BackendTier::Core, BackendFormat::Native, {"windows"}, {{"amd_npu", {"XDNA2"}}}, "XDNA2 NPU"},
+        {"npu", BackendTier::Core, BackendFormat::Native, {"windows"}, {{"amd_npu", {"XDNA2", "XDNA3"}}}, "XDNA2 or XDNA3 NPU"},
     },
     /*supported_modes*/ {"image"},
     /*required_checkpoints*/ {"main"},

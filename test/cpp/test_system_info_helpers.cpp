@@ -143,6 +143,15 @@ static bool expect_device_memory(const char* name,
 int main() {
     int failures = 0;
 
+    const auto npu_family = [](const std::wstring& pci_id) {
+        return lemon::system_info_detail::amd_npu_family(
+            [&](const std::wstring& id) { return pci_id == id; });
+    };
+    failures += !expect_string("STX/KRK", npu_family(L"VEN_1022&DEV_17F0"), "XDNA2");
+    failures += !expect_string("Medusa", npu_family(L"VEN_1022&DEV_17F1"), "XDNA3");
+    failures += !expect_string("unknown NPU", npu_family(L"VEN_1022&DEV_0000"), "");
+    failures += !expect_string("non-AMD device", npu_family(L"VEN_0000&DEV_17F1"), "");
+
     const std::vector<std::pair<std::string, std::string>> compute_cap_cases = {
         {"7.5", "sm_75"},
         {"8.0", "sm_80"},

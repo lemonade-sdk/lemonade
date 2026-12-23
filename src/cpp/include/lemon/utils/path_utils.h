@@ -55,6 +55,9 @@ void unset_environment_variable_utf8(const std::string& name);
  */
 std::filesystem::path path_from_utf8(const std::string& path);
 
+// Keep Windows extended path syntax local to disk I/O, not manifests or API values.
+std::filesystem::path download_io_path(const std::string& path);
+
 /**
  * Convert a std::filesystem::path to a UTF-8 string.
  */

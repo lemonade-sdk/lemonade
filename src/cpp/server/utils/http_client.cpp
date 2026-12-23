@@ -19,6 +19,11 @@
 #include <vector>
 #include <mbedtls/md.h>
 
+#ifdef _WIN32
+#include <cstdlib>
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace lemon {
@@ -257,7 +262,7 @@ static HashCheckResult verify_file_hash(const fs::path& path, const ExpectedHash
     if (!expected.present() || result.ok) {
         return result;
     }
-    LOG(ERROR, "Download") << "Content verification failed for " << path.string()
+    LOG(ERROR, "Download") << "Content verification failed for " << path_to_utf8(path)
                             << ": " << result.error << std::endl;
     return result;
 }
@@ -890,7 +895,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     }
 
     const char* mode = (resume_from > 0) ? "ab" : "wb";
-    fs::path output_path_fs = path_from_utf8(output_path);
+    fs::path output_path_fs = download_io_path(output_path);
 #ifdef _WIN32
     std::wstring wide_mode = (resume_from > 0) ? L"ab" : L"wb";
     FILE* fp = _wfopen(output_path_fs.c_str(), wide_mode.c_str());
@@ -898,7 +903,17 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     FILE* fp = fopen(output_path.c_str(), mode);
 #endif
     if (!fp) {
+#ifdef _WIN32
+        unsigned long error = 0;
+        _get_doserrno(&error);
+        const bool locked = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION;
+        result.permanent = !locked;
+        result.can_resume = locked;
+        result.error_message = "Failed to open file for writing (Windows error " +
+                               std::to_string(error) + "): " + output_path;
+#else
         result.error_message = "Failed to open file for writing: " + output_path;
+#endif
         curl_easy_cleanup(curl);
         return result;
     }
@@ -1166,8 +1181,8 @@ DownloadResult HttpClient::download_file(const std::string& url,
 
     // Use .partial extension for in-progress downloads
     std::string partial_path = output_path + ".partial";
-    fs::path output_path_fs = path_from_utf8(output_path);
-    fs::path partial_path_fs = path_from_utf8(partial_path);
+    fs::path output_path_fs = download_io_path(output_path);
+    fs::path partial_path_fs = download_io_path(partial_path);
 
     // If a verified final file exists next to a stale .partial file, trust the
     // verified final file and remove the stale partial.
@@ -1338,12 +1353,10 @@ DownloadResult HttpClient::download_file(const std::string& url,
             return final_result;
         }
 
-        // A permanent transport failure (unsupported protocol, malformed URL)
-        // can never succeed on retry. Stop immediately and leave any partial
-        // file in place rather than removing it on each doomed attempt.
+        // Retrying a permanent error would also risk discarding a valid partial.
         if (final_result.permanent) {
             LOG(ERROR, "HttpClient") << "[Download] " << final_result.error_message << std::endl;
-            break;
+            return final_result;
         }
 
         // Don't retry permanent HTTP failures (4xx client errors).
