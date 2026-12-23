@@ -112,7 +112,7 @@ requiring system service user setup.
 
 %package cli
 Summary:        Command-line interface for Lemonade
-Conflicts:      %{name}-server%{?_isa} < 10.9.0-3
+Conflicts:      %{name}-server%{?_isa} < %{version}-%{release}
 
 %description cli
 The Lemonade CLI subpackage contains the command-line client for interacting
@@ -225,6 +225,47 @@ install -Dpm 0644 ${EMBED_DIR}/resources/* %{buildroot}%{_libexecdir}/lemonade-e
 
 # Ensure state directory exists and has correct ownership
 mkdir -p %{_sharedstatedir}/lemonade
+if [ -d /opt/var/lib/lemonade ] && getent passwd lemonade >/dev/null 2>&1; then
+    legacy_home=/opt/var/lib/lemonade
+    new_home=%{_sharedstatedir}/lemonade
+    migration_ready=1
+    staging=
+    if [ -e "$new_home" ]; then
+        staging=$(mktemp -d %{_sharedstatedir}/.lemonade-upgrade-XXXXXX) || migration_ready=0
+        if [ "$migration_ready" = 1 ] && ! mv "$new_home" "$staging/state"; then
+            migration_ready=0
+        fi
+        if [ "$migration_ready" = 0 ]; then
+            echo "lemonade-server: could not stage $new_home for migration; leaving $legacy_home in place" >&2
+            [ -n "$staging" ] && rmdir "$staging" 2>/dev/null
+            staging=
+        fi
+    fi
+    if [ "$migration_ready" = 1 ]; then
+        if usermod -d "$new_home" -m lemonade; then
+            if [ -n "$staging" ]; then
+                if cp -a "$staging/state/." "$new_home/"; then
+                    rm -rf "$staging"
+                else
+                    echo "lemonade-server: could not merge previous state into $new_home; saved at $staging/state" >&2
+                fi
+            fi
+            rm -rf "$legacy_home"
+        else
+            echo "lemonade-server: could not migrate $legacy_home to $new_home; move its contents manually" >&2
+            if [ -n "$staging" ]; then
+                if [ ! -e "$new_home" ]; then
+                    mv "$staging/state" "$new_home"
+                    rm -rf "$staging"
+                elif cp -a "$staging/state/." "$new_home/"; then
+                    rm -rf "$staging"
+                else
+                    echo "lemonade-server: previous state saved at $staging/state" >&2
+                fi
+            fi
+        fi
+    fi
+fi
 chown lemonade:lemonade %{_sharedstatedir}/lemonade
 chmod 0750 %{_sharedstatedir}/lemonade
 
