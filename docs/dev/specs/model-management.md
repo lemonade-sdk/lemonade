@@ -65,6 +65,8 @@ Model management answers what *can* run: the set of models, why one cannot run n
 2. `ModelStore` carries `ModelInfo::route_policy` without interpreting it. The only part it reads is the helper-name list it projects into the snapshot.
 3. No component in this spec evaluates a policy expression or decides which model to load.
 
+The [Routing Spec](routing.md) defines the routing side of this boundary.
+
 ## Architecture
 
 This section shows the two axes, the components that sit on each, and the one direction every call goes.
