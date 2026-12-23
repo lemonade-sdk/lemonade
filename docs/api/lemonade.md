@@ -3011,7 +3011,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `auth_state` - Which API keys are set for the provider.
   - `env_var_set` - Whether `LEMONADE_<PROVIDER>_API_KEY` is set for `lemond`.
   - `runtime_key_set` - Whether a key is held in `lemond`'s memory.
-- `models_discovered` - Chat models registered with the key, listed and declared together. `0` when the provider answers its model listing with `401`; any other listing failure leaves only the declared models.
+- `models_discovered` - Chat models registered with the key, listed and declared together. `0` when the provider answers its model listing with `401`; any other listing failure leaves only the declared models. When a later request for the same provider finished first, it is the number that request registered.
 - `warnings` - Present when the provider's base URL is `http://`.
 - `warning` - The warnings joined into one string, for older clients.
 
