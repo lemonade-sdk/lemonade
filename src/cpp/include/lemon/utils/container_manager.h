@@ -111,7 +111,8 @@ public:
 
     static ContainerManager& global();
 
-    // Podman when it is on PATH, Docker otherwise, nullopt when neither is.
+    // Podman when it is on PATH, or podman-remote with an explicit CONTAINER_HOST.
+    // Docker otherwise, nullopt when neither is available.
     std::optional<ContainerTool> tool() const;
     // Only rootless Podman publishes a port from an --internal network; under
     // rootful Podman or Docker, lemond connects at the container's address.
@@ -141,6 +142,11 @@ public:
     void stop(const std::string& name) const;
     // The container's address on its network, or "" while it has none.
     std::string address(const std::string& name) const;
+    // For log lines, these say why inspect failed rather than answering as if
+    // the container had no address: its address, or "none" while it has none,
+    // and its state and networks as the tool prints them.
+    std::string describe_address(const std::string& name, int timeout_seconds) const;
+    std::string describe(const std::string& name, int timeout_seconds) const;
 
     // lemonade-<instance>-<recipe>-<backend>-<model>, reduced to the
     // characters a container name accepts. `instance` is the port the owning
@@ -162,6 +168,7 @@ public:
                                                     const std::string& destination);
 
 private:
+    const char* tool_name(ContainerTool tool) const;
     CommandResult invoke(const std::vector<std::string>& args, int timeout_seconds,
                          bool capture_stderr = true) const;
     void remove_network(const std::string& name) const;
@@ -173,6 +180,7 @@ private:
     // other than the account's own podman.socket.
     bool expect_rootless() const;
     bool own_podman_socket() const;
+    bool local_podman_account() const;
     static bool needs_crun(bool rootless, const std::string& runtime);
 
     ContainerHost host_;

@@ -21,7 +21,7 @@ export type IconName =
   | 'thermometer' | 'gem' | 'gauge' | 'timer' | 'hard-drive' | 'library' | 'scan-eye' | 'minus' | 'minimize-2'
   | 'panel-left-close' | 'panel-left-open' | 'square' | 'maximize-2' | 'brain-off' | 'brain-cog' | 'brain-circuit' | 'wrench-off' | 'terminal-square' | 'settings' | 'layers'
   | 'menu' | 'flask-conical' | 'external-link'
-  | 'model-details';
+  | 'model-details' | 'git-branch-plus';
 
 interface IconProps {
   name: IconName;
@@ -72,6 +72,7 @@ export function capabilityIconName(capability: CapabilityIconTarget): IconName {
     case 'transcription': return 'mic';
     case 'tts': return 'tts';
     case 'model3d': return 'box';
+    case 'video': return 'play';
     case 'embedding': return 'embedding';
     case 'reranking': return 'reranking';
     case 'classification': return 'search-check';

@@ -2,12 +2,14 @@
 
 #include "lemon/backends/loom/loom.h"
 #include "lemon/utils/custom_args.h"
+#include "lemon/utils/version_utils.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <functional>
 #include <map>
+#include <regex>
 #include <set>
 #include <stdexcept>
 
@@ -93,7 +95,7 @@ bool starts_with(const std::string& text, const std::string& prefix) {
 // model, device or flagfile flag from it would escape Lemonade's auth and routing.
 bool is_recordable_serve_arg(const std::string& arg) {
     static const char* const kPrefixes[] = {
-        "--memory_bytes=", "--parameter_mode=", "--pool_backing=",
+        "--memory_bytes=", "--memory_prewarm_bytes=", "--parameter_mode=", "--pool_backing=",
         "--state_slab_bytes=", "--weight_slab_bytes=",
     };
     for (const char* prefix : kPrefixes) {
@@ -109,6 +111,31 @@ bool is_recordable_serve_arg(const std::string& arg) {
 
 bool is_repo_id_char(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.';
+}
+
+bool published_sdk(const json& pin) {
+    const auto source = string_field(pin, "source");
+    return !string_field(pin, "hrx_loom").empty() &&
+           (source == "pypi" || (source == "release" && !string_field(pin, "wheel_sha256").empty()));
+}
+
+SdkRelease parse_release(const json& pin) {
+    const auto source = pin.value("source", std::string("pypi"));
+    if (source != "pypi" && source != "release") {
+        throw std::runtime_error("Loom SDK source '" + source + "' is not a published release");
+    }
+    const auto version = string_field(pin, "hrx_loom");
+    const auto branch = source == "release" ? string_field(pin, "branch") : "";
+    const auto tag = branch.empty() ? "v" + version : branch;
+    const auto safe = [](const std::string& value) {
+        return !value.empty() && std::isalnum(static_cast<unsigned char>(value.front())) &&
+               value.back() != '.' && value.find("..") == std::string::npos &&
+               std::all_of(value.begin(), value.end(), [](char c) { return is_repo_id_char(c) || c == '+'; });
+    };
+    if (!safe(version) || !std::isdigit(static_cast<unsigned char>(version.front())) || !safe(tag)) {
+        throw std::runtime_error("Invalid Loom SDK release version or tag");
+    }
+    return {version, tag};
 }
 
 PresetLimits execution_limits(const json& preset) {
@@ -128,6 +155,47 @@ PresetLimits execution_limits(const json& preset) {
 }
 
 }  // namespace
+
+SdkRelease sdk_release(const json& config, const json& info) {
+    if (config.contains("sdk") && !config["sdk"].empty()) return parse_release(config["sdk"]);
+    const json::json_pointer generator("/generator/hrx_loom"), package("/versions/package/hrx_loom");
+    if (config.contains(generator) && published_sdk(config.at(generator))) return parse_release(config.at(generator));
+    if (info.contains(package) && published_sdk(info.at(package))) return parse_release(info.at(package));
+    std::set<std::string> versions;
+    if (info.contains("sources")) {
+        for (const auto& run : info.at("sources")) {
+            if (run.contains("hrx_loom") && published_sdk(run.at("hrx_loom"))) {
+                versions.insert(string_field(run.at("hrx_loom"), "hrx_loom"));
+            }
+        }
+    }
+    if (versions.size() > 1) throw std::runtime_error("Loom package has conflicting SDK versions and no pin");
+    // Loom's sdk_pin.py assigns pre-pin packages to the 0.1.0 release.
+    return parse_release({{"hrx_loom", versions.empty() ? "0.1.0" : *versions.begin()}});
+}
+
+bool supports_card(const json& card) {
+    const auto it = card.find("schema_version");
+    return it != card.end() && it->is_number_integer() && it->get<int>() >= 1 &&
+           it->get<int>() <= kCardSchemaVersion;
+}
+
+std::vector<std::string> sdk_tags_newest_first(const json& refs) {
+    std::vector<std::string> tags;
+    if (!refs.is_object() || !refs.contains("tags") || !refs["tags"].is_array()) return tags;
+    for (const auto& tag : refs["tags"]) {
+        const auto name = tag.is_object() ? string_field(tag, "name") : "";
+        if (name.size() > 1 && name[0] == 'v' && std::isdigit(static_cast<unsigned char>(name[1]))) {
+            tags.push_back(name);
+        }
+    }
+    // A release sorts before its candidates: "v0.3.0" before "v0.3.0rc1".
+    std::stable_sort(tags.begin(), tags.end(), [](const std::string& a, const std::string& b) {
+        const auto va = utils::Version::parse(a), vb = utils::Version::parse(b);
+        return vb < va || (va == vb && a.size() < b.size());
+    });
+    return tags;
+}
 
 bool is_contained_relative_path(const std::string& path) {
     if (path.empty() || path.front() == '/' || path.find('\\') != std::string::npos ||
@@ -241,9 +309,138 @@ std::string device_target(const std::string& arch, const std::string& gpu_name, 
     // Windows reports only the gfx120X family; the RX 9060 (gfx1200) is not Navi 48.
     const bool navi48 = arch == "gfx1201" ||
                         (arch == "gfx120X" && lower.find("9060") == std::string::npos);
-    if (!navi48) return "";
-    if (vram_gb <= 0.0 || vram_gb >= 30.0) return kRadeonR9700Target;
-    return vram_gb >= 14.0 ? kGfx120116gbTarget : "";
+    if (navi48) {
+        if (vram_gb <= 0.0 || vram_gb >= 24.0) return kRadeonR9700Target;
+        if (vram_gb >= 14.0) return kGfx120116gbTarget;
+    }
+    if (arch == "gfx120X" && lower.find("9060") != std::string::npos) return "gfx1200";
+    return arch;
+}
+
+namespace {
+
+bool target_explicitly_rejected(const json& info, const std::string& target) {
+    const auto devices = info.is_object() ? info.find("devices") : info.end();
+    if (!info.is_object() || devices == info.end() || !devices->is_object()) return false;
+    const auto entry = devices->find(target);
+    if (entry == devices->end() || !entry->is_object()) return false;
+    const std::string state = string_field(*entry, "state");
+    return state == "unsupported" || state == "not_a_target";
+}
+
+std::string default_preset(const json& card, const json& info) {
+    const auto presets = card.is_object() ? card.find("presets") : card.end();
+    if (!card.is_object() || presets == card.end() || !presets->is_object() || presets->empty()) {
+        return "";
+    }
+    const auto allowed = [&](const std::string& name) {
+        return !name.empty() && presets->contains(name) &&
+               std::all_of(name.begin(), name.end(), is_repo_id_char);
+    };
+    if (presets->size() == 1) {
+        const std::string only = presets->begin().key();
+        return allowed(only) ? only : "";
+    }
+    if (info.is_object()) {
+        const auto devices = info.find("devices");
+        if (devices != info.end() && devices->is_object()) {
+            const auto strix = devices->find(kStrixHaloTarget);
+            if (strix != devices->end() && strix->is_object() &&
+                strix->contains("quick_start") && (*strix)["quick_start"].is_object()) {
+                const std::string preset = string_field((*strix)["quick_start"], "preset");
+                if (allowed(preset)) return preset;
+            }
+        }
+    }
+    if (allowed("chat")) return "chat";
+    std::vector<std::string> base;
+    for (const auto& [name, value] : presets->items()) {
+        (void)value;
+        if (!allowed(name)) continue;
+        bool is_variant = false;
+        for (const auto& [other, other_value] : presets->items()) {
+            (void)other_value;
+            if (other != name && starts_with(name, other + "-")) {
+                is_variant = true;
+                break;
+            }
+        }
+        if (!is_variant) base.push_back(name);
+    }
+    return base.size() == 1 ? base.front() : "";
+}
+
+}  // namespace
+
+TargetSelection select_bundle_target(const CandidateList& candidates, const json& info) {
+    if (candidates.empty()) return {};
+    const auto devices = info.is_object() ? info.find("devices") : info.end();
+    if (!info.is_object() || devices == info.end() || !devices->is_object()) {
+        return {};
+    }
+
+    TargetSelection result;
+    for (const auto& candidate : candidates) {
+        const std::string target =
+            device_target(candidate.arch, candidate.gpu_name, candidate.vram_gb);
+        if (target.empty()) continue;
+        if (result.target.empty() && bundle_supports_target(info, target)) {
+            result.target = target;
+            result.hal_assignment = candidate.hal_assignment;
+        } else if (result.rejected_candidate.empty() &&
+                   target_explicitly_rejected(info, target)) {
+            result.rejected_candidate = target;
+        }
+    }
+
+    if (result.target.empty()) {
+        result.rejected = result.rejected_candidate;
+    }
+    return result;
+}
+
+bool runtime_supports_gpu_assignment(const std::string& runtime_version) {
+    if (runtime_version == "development") return true;
+    const utils::Version parsed = utils::Version::parse(runtime_version);
+    static const utils::Version kMinVersion = utils::Version::parse("0.2.0");
+    return !parsed.empty() && parsed >= kMinVersion;
+}
+
+bool runtime_supports_preload(const std::string& runtime_version) {
+    const utils::Version parsed = utils::Version::parse(runtime_version);
+    static const utils::Version kRemovedIn = utils::Version::parse("0.3.0");
+    return !parsed.empty() && parsed < kRemovedIn;
+}
+
+GpuAssignmentPlan resolve_gpu_assignment(std::size_t candidate_count,
+                                         const TargetSelection& selection,
+                                         const std::string& custom_args,
+                                         bool runtime_supports_assignment,
+                                         bool external_device_env) {
+    if (candidate_count <= 1 || external_device_env || selection.target.empty()) {
+        return {};
+    }
+    if (!custom_args.empty()) {
+        const auto custom_args_map =
+            utils::build_custom_args_map(utils::parse_custom_args(custom_args));
+        if (custom_args_map.count("--device") > 0) {
+            return {};
+        }
+    }
+    if (runtime_supports_assignment && !selection.hal_assignment.empty()) {
+        return {selection.hal_assignment, ""};
+    }
+    if (!selection.rejected_candidate.empty()) {
+        const std::string reason =
+            !runtime_supports_assignment
+                ? "the selected Loom runtime does not support HAL_AMD_GPU_ASSIGNMENT"
+                : "Lemonade could not determine the native AMD HAL identity for " +
+                      selection.target;
+        return {"", "this host also has an unsupported AMD GPU (" + selection.rejected_candidate +
+                        ") and " + reason +
+                        "; pass --device=... in loom_args to select a GPU explicitly"};
+    }
+    return {};
 }
 
 bool bundle_supports_target(const json& info, const std::string& target) {
@@ -315,15 +512,34 @@ QuickStart quick_start(const json& info, const std::string& target) {
     return qs;
 }
 
+QuickStart default_quick_start(const json& card, const json& info) {
+    QuickStart qs;
+    qs.preset = default_preset(card, info);
+    qs.args = {kPreloadFlag};
+    return qs;
+}
+
+QuickStart resolve_quick_start(const json& card, const json& info, const std::string& target) {
+    if (!target.empty() && records_quick_start(info, target)) {
+        return quick_start(info, target);
+    }
+    return default_quick_start(card, info);
+}
+
 std::vector<std::string> serve_args(const QuickStart& quick_start,
                                     bool preload, const std::string& custom_args) {
     std::vector<std::string> args = quick_start.args;
     if (!preload) args.erase(std::remove(args.begin(), args.end(), kPreloadFlag), args.end());
-    if (utils::custom_args_has_flag(utils::parse_custom_args(custom_args), "--memory_bytes")) {
+    const auto custom_args_map = utils::build_custom_args_map(utils::parse_custom_args(custom_args));
+    const auto backing = custom_args_map.find("--pool_backing");
+    const bool fixed = backing != custom_args_map.end() && !backing->second.back().empty() &&
+                       backing->second.back().front() == "fixed";
+    if (fixed || custom_args_map.count("--memory_bytes")) {
         args.erase(std::remove_if(args.begin(), args.end(),
                                   [](const std::string& arg) {
                                       return starts_with(arg, "--pool_backing=") ||
-                                             starts_with(arg, "--memory_bytes=");
+                                             starts_with(arg, "--memory_bytes=") ||
+                                             starts_with(arg, "--memory_prewarm_bytes=");
                                   }),
                    args.end());
     }
@@ -335,23 +551,28 @@ std::vector<std::string> build_server_argv(const std::string& model_dir, int por
                                            const std::vector<std::string>& serve_args,
                                            const std::string& custom_args,
                                            const std::string& device_query) {
-    std::vector<std::string> argv = {
-        "--model=" + model_dir + "/" + kCardFile,
-        "--listen=127.0.0.1:" + std::to_string(port),
-        "--device=amdgpu://" + (device_query.empty() ? "" : "?" + device_query),
-    };
-    if (!preset.empty()) argv.push_back("--preset=" + preset);
-    argv.insert(argv.end(), serve_args.begin(), serve_args.end());
-
+    std::vector<std::string> parsed_custom_args;
+    bool has_custom_device = false;
     if (!custom_args.empty()) {
         const std::string error =
             utils::validate_custom_args(custom_args, reserved_custom_arg_flags());
         if (!error.empty()) {
             throw std::invalid_argument("Invalid custom loom-serve arguments:\n" + error);
         }
-        const auto parsed = utils::parse_custom_args(custom_args);
-        argv.insert(argv.end(), parsed.begin(), parsed.end());
+        parsed_custom_args = utils::parse_custom_args(custom_args);
+        has_custom_device = utils::build_custom_args_map(parsed_custom_args).count("--device") > 0;
     }
+
+    std::vector<std::string> argv = {
+        "--model=" + model_dir + "/" + kCardFile,
+        "--listen=127.0.0.1:" + std::to_string(port),
+    };
+    if (!has_custom_device) {
+        argv.push_back("--device=amdgpu://" + (device_query.empty() ? "" : "?" + device_query));
+    }
+    if (!preset.empty()) argv.push_back("--preset=" + preset);
+    argv.insert(argv.end(), serve_args.begin(), serve_args.end());
+    argv.insert(argv.end(), parsed_custom_args.begin(), parsed_custom_args.end());
     return argv;
 }
 
@@ -364,8 +585,8 @@ json prepare_chat_request(json request, const std::string& model_id) {
                               !(*kwargs)["enable_thinking"].get<bool>();
     if (!thinking_off) return request;
 
-    // Lemonade sends reasoning_effort=none beside the template switch, and no
-    // Loom card accepts a reasoning effort.
+    // Legacy Lemonade thinking-off sends both controls. Keep the template
+    // switch for older cards; standalone native reasoning_effort is untouched.
     if (request.value("reasoning_effort", json()) == "none") request.erase("reasoning_effort");
 
     static const std::string kPrefix = "/no_think\n";
@@ -427,6 +648,77 @@ std::string startup_failure_detail(const std::vector<std::string>& output_lines)
     }
     if (detail.size() > kMaxChars) detail = "..." + detail.substr(detail.size() - kMaxChars);
     return detail;
+}
+
+std::string parse_system_version(const std::string& output) {
+    const auto first = output.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "unknown";
+    const auto line_end = output.find_first_of("\r\n", first);
+    const std::string line =
+        output.substr(first, line_end == std::string::npos ? std::string::npos : line_end - first);
+    static const std::regex kSemver(
+        R"((?:^|[^0-9A-Za-z])v?(\d+\.\d+(?:\.\d+)?(?:[A-Za-z0-9.+-]*)?))");
+    std::smatch match;
+    if (std::regex_search(line, match, kSemver)) {
+        return "v" + match[1].str();
+    }
+    std::string lower = line;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower.find("development") != std::string::npos) {
+        return "development";
+    }
+    return "detected";
+}
+
+bool system_version_matches_release(const std::string& system_version, const SdkRelease& release) {
+    auto strip_v = [](const std::string& value) -> std::string {
+        if (!value.empty() && (value.front() == 'v' || value.front() == 'V')) {
+            return value.substr(1);
+        }
+        return value;
+    };
+    const std::string installed = strip_v(system_version);
+    if (installed.empty() || !std::isdigit(static_cast<unsigned char>(installed.front()))) {
+        return false;
+    }
+    const std::string expected_version = strip_v(release.version);
+    const std::string expected_tag = strip_v(release.tag);
+    return (!expected_version.empty() && installed == expected_version) ||
+           (!expected_tag.empty() && installed == expected_tag);
+}
+
+RuntimeChoice resolve_runtime_choice(const std::string& requested_backend,
+                                     bool explicit_backend,
+                                     bool has_external_hrx_override,
+                                     const std::string& system_version,
+                                     const SdkRelease& release) {
+    if (requested_backend != "system") {
+        return RuntimeChoice::ManagedHrx;
+    }
+    if (explicit_backend) {
+        return RuntimeChoice::System;
+    }
+    if (has_external_hrx_override) {
+        return RuntimeChoice::ManagedHrx;
+    }
+    return system_version_matches_release(system_version, release)
+        ? RuntimeChoice::System
+        : RuntimeChoice::ManagedHrx;
+}
+
+std::string effective_runtime_version(RuntimeChoice choice,
+                                      const std::string& system_version,
+                                      bool has_external_hrx_override,
+                                      const std::string& external_hrx_version,
+                                      const SdkRelease& release) {
+    if (choice == RuntimeChoice::System) {
+        return system_version;
+    }
+    if (has_external_hrx_override) {
+        return external_hrx_version;
+    }
+    return release.version;
 }
 
 std::vector<std::string> suggested_labels(const json& info, const std::string& name) {

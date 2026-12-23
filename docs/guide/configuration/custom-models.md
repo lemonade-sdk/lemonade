@@ -99,7 +99,7 @@ Supported registration flags:
 |------|-------------|
 | `--source SOURCE` | Remote registry for every checkpoint in this model: <!-- BEGIN GENERATED: remote-registry-tokens -->`huggingface` or `modelscope`<!-- END GENERATED: remote-registry-tokens -->. When omitted, the server's configured `default_model_source` applies. |
 | `--checkpoint TYPE CHECKPOINT` | Add a checkpoint entry. Repeat for multi-file models such as `main` + `mmproj` or `main` + `vae`. |
-| `--recipe RECIPE` | Recipe to associate with the new `user.*` model. Common values: <!-- BEGIN GENERATED: recipe-values -->`llamacpp`, `llamacpp-hrx`, `loom`, `whispercpp`, `moonshine`, `kokoro`, `sd-cpp`, `flm`, `ryzenai-llm`, `vllm`, `thenoise`, `ds4`, `rocmfpx`, `halogen`, `gufo`, `thinksound`, `acestep`, `onnxruntime`, `trellis`, `openmoss`, `collection.omni`<!-- END GENERATED: recipe-values -->. |
+| `--recipe RECIPE` | Recipe to associate with the new `user.*` model. Common values: <!-- BEGIN GENERATED: recipe-values -->`llamacpp`, `llamacpp-hrx`, `loom`, `strata`, `whispercpp`, `moonshine`, `kokoro`, `sd-cpp`, `flm`, `ryzenai-llm`, `vllm`, `thenoise`, `ds4`, `rocmfpx`, `halogen`, `gufo`, `thinksound`, `acestep`, `onnxruntime`, `trellis`, `openmoss`, `sglang`, `collection.omni`<!-- END GENERATED: recipe-values -->. |
 | `--label LABEL` | Add a label to the new model. Repeatable. Valid labels include `chat`, `coding`, `dflash`, `embeddings`, `hot`, `mtp`, `reasoning`, `reranking`, `tool-calling`, `vision`. When no [deployment label](../../api/openai.md#model-labels) is given, the recipe's default is added — `chat` for `llamacpp`, `flm`, `ryzenai-llm` and `vllm`; `transcription` for `whispercpp`; `image` for `sd-cpp`; and so on. |
 | `--components MODEL [MODEL ...]` | Components for an omni collection (see below). Use with `--recipe collection.omni`. |
 
@@ -373,13 +373,17 @@ Every registered alias is exposed as an independent model entry in `/v1/models`,
 lemonade config set extra_models_dir="/home/you/.lmstudio/models"
 ```
 
-`lemonade pull` still downloads into `models_dir`. Point `extra_models_dir` at files you already have:
+New downloads go to `models_dir`. Point `extra_models_dir` at files you already have:
 
 | Source | Typical path |
 |---|---|
 | LM Studio | `~/.lmstudio/models`, or `C:\Users\You\.lmstudio\models` |
 | A Hugging Face or ModelScope cache | `~/.cache/huggingface/hub` |
 | Your own folder of GGUFs | anywhere readable, absolute or relative |
+
+To move a Loom bundle, put its entire cache folder (for example `models--loom-fun--Qwen-Qwen4-35B-A3B-loom`) directly under `extra_models_dir`. Keep the weights beside the card and lock. Lemonade skips nested and incomplete bundles when looking for a bundle to load. It checks `models_dir` first.
+
+An anonymous `lemonade pull` updates the first complete bundle it finds. A moved bundle needs write access to its cache folder for updates. You can still load it from a read-only mount. Pulls with Hugging Face credentials and automatic Quick Start refreshes always write to `models_dir`.
 
 > Note: With the Linux `.deb`/`.rpm` packages, `lemond` runs as the `lemonade` system user under a systemd unit with `ProtectHome=yes`, which hides `/home` from the service. A folder under `/home` is then rejected as "not accessible by the Lemonade server (Permission denied)" even when its permissions allow the `lemonade` user. Either keep the models outside `/home` (for example `/srv/models`), or expose just that folder to the service with a drop-in, and make sure the `lemonade` user can read the folder:
 >
@@ -652,14 +656,19 @@ Four optional fields describe what a model costs to run:
 }
 ```
 
-They are reported, not acted on. `GET /v1/models` lists them on the model, and
-when a `collection.router` policy picks the model, the routing decision carries
-them as `outputs.estimated_cost` (see [Router API](../../api/router.md)). The
-figures are yours, not a bill: Lemonade does not meter tokens or measure
-latency, and routing does not choose a candidate by price.
+`GET /v1/models` lists them on the model, and when a `collection.router`
+policy picks the model, the routing decision carries them as
+`outputs.estimated_cost` (see [Router API](../../api/router.md)). A policy with
+`routing.router.type: "cost_select"` also routes by them: it sends each request
+to the cheapest candidate, and a `cost_tier` of `"free"` counts as the
+cheapest unless the provider prices the model (see
+[cost-based routing](../../dev/router-policy.md#cost-based-routing-routingroutertype-cost_select)).
+The figures are yours, not a bill: Lemonade does not meter tokens or measure
+latency, and `latency_ms_hint` is reported only.
 
 Cloud models get their prices from the provider and need none of this. When a
-cloud model's entry also sets a price, the provider's price wins.
+cloud model's entry also sets a price or a `cost_tier`, the provider's price
+wins.
 
 A value Lemonade cannot use, such as a `cost_tier` outside the four bands or a
 price that is negative or not a number, is saved as given, logged as a warning

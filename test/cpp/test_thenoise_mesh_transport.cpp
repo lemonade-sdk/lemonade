@@ -49,11 +49,13 @@ public:
         recipe_options_ = lemon::RecipeOptions("thenoise", json::object());
         set_state(lemon::ModelState::READY);
     }
-    json short_job(const std::string& kind) {
+    json short_job(const std::string& kind,
+                   std::chrono::milliseconds render_timeout = std::chrono::milliseconds(100),
+                   std::chrono::milliseconds poll_interval = std::chrono::milliseconds(10)) {
         json job_status;
         lemon::utils::HttpResponse content;
         return run_job(kind, {{"image", "aW1hZ2U="}}, {}, job_status, content, 120,
-                       std::chrono::milliseconds(100), std::chrono::milliseconds(10));
+                       render_timeout, poll_interval);
     }
     bool start_watchdog() {
         start_backend_watchdog("/health");
@@ -93,6 +95,7 @@ const std::string glb = std::string("glTF\x02\0\0\0\x30\0\0\0\x1c\0\0\0JSON", 20
 const std::string stl = std::string(80, '\0') + std::string("\x01\0\0\0", 4) + std::string(50, '\0');
 const std::string obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
 const std::string png = "\x89PNG\r\n\x1a\n" "test";
+const std::string webp = "RIFF!2#4" "WEBPVP8 ";
 } // namespace
 
 int main() {
@@ -194,6 +197,8 @@ int main() {
             } else {
                 res.set_content(R"({"status":"canceled"})", "application/json");
             }
+        } else if (mode == 24 && polls <= 8) {
+            res.set_content(R"({"status":"running"})", "application/json");
         } else if (mode == 14 || mode == 20) {
             res.status = 404;
             res.set_content(R"({"error":"unknown job"})", "application/json");
@@ -221,7 +226,11 @@ int main() {
             res.set_content_provider(128, "model/gltf-binary",
                 [](size_t, size_t, httplib::DataSink&) { return false; });
         } else if (path() != "/jobs/mesh") {
-            res.set_content(png, mode == 22 ? "image/x-png" : "image/png");
+            if (mode == 25) {
+                res.set_content(webp, "image/webp");
+            } else {
+                res.set_content(png, mode == 22 ? "image/x-png" : "image/png");
+            }
         } else if (mode == 4) {
             res.set_content(stl.substr(0, stl.size() - 1), "model/stl");
         } else if (payload.value("output_format", "") == "stl") {
@@ -317,7 +326,8 @@ int main() {
     check("image jobs preserve n and b64_json", data.size() == 2 &&
           lemon::utils::JsonUtils::base64_decode(data[0].value("b64_json", "")) == png &&
           lemon::utils::JsonUtils::base64_decode(data[1].value("b64_json", "")) == png &&
-          calls == before_images + 2 && path() == "/jobs/text2image" && !body().contains("out"));
+          calls == before_images + 2 && path() == "/jobs/text2image" &&
+          body().value("out", "") == "json" && !body().contains("upscale"));
     const json edit = {{"prompt", "edit"}, {"image_files", json::array({
         {{"data", "first"}}, {{"data", "second"}}})}};
     mode = 9;
@@ -332,7 +342,29 @@ int main() {
     check("edit job preserves reference images and accepts image/x-png", edit_data.size() == 1 &&
           lemon::utils::JsonUtils::base64_decode(edit_data[0].value("b64_json", "")) == png &&
           path() == "/jobs/edit" && body().at("image") == json::array({"first", "second"}) &&
-          !body().contains("image_files") && !body().contains("out"));
+          !body().contains("image_files") && !body().contains("upscale"));
+
+    model.image_edits({{"prompt", "edit"}, {"image", "aW1hZ2U="}});
+    check("a native image string reaches the backend", body().value("image", "") == "aW1hZ2U=");
+    model.image_edits({{"prompt", "edit"}, {"image", json::array({"one", "two"})}});
+    check("a native image array reaches the backend",
+          body()["image"] == json::array({"one", "two"}));
+
+    mode = 25;
+    const auto wide = model.image_generations({{"prompt", "test"}, {"output_format", "webp"}});
+    const auto wide_data = wide.value("data", json::array());
+    check("an explicit output_format is delivered verbatim", wide_data.size() == 1 &&
+          !wide.contains("error") && body().value("output_format", "") == "webp" &&
+          lemon::utils::JsonUtils::base64_decode(wide_data[0].value("b64_json", "")) == webp);
+
+    mode = 0;
+    model.image_generations({{"prompt", "test"}, {"upscale", true}});
+    check("explicit upscale is forwarded", body().value("upscale", false) == true);
+    model.image_generations({{"prompt", "test"}, {"refine_steps", 2}});
+    check("a refine knob leaves the upscale answer to the backend",
+          body().contains("refine_steps") && !body().contains("upscale"));
+    model.image_generations({{"prompt", "test"}, {"upscale", nullptr}});
+    check("an explicit null asks the model", !body().contains("upscale"));
 
     for (const bool editing : {false, true}) {
         mode = editing ? 7 : 6;
@@ -355,15 +387,24 @@ int main() {
     mode = 0;
     check("next image succeeds on same backend", model.image_generations({{"prompt", "test"}}).contains("data") &&
           stops == 0);
-    const auto old_timeout = lemon::utils::HttpClient::get_default_timeout();
-    lemon::utils::HttpClient::set_default_timeout(2);
     mode = 11;
     refusals = 0;
     const int before_retry = calls.load();
     check("image retries only explicit queue-full refusal",
           model.image_generations({{"prompt", "test"}}).contains("data") &&
           calls == before_retry + 3 && stops == 0);
-    lemon::utils::HttpClient::set_default_timeout(1);
+
+    // Successful polling is control-plane activity, not a render deadline.
+    // Eight running polls span about two seconds with the production interval.
+    const auto old_idle = lemon::utils::HttpClient::inference_io_idle_timeout_seconds();
+    lemon::utils::HttpClient::set_inference_io_idle_timeout_seconds(1);
+    mode = 24;
+    check("healthy image job outlives the inference inactivity setting",
+          model.image_generations({{"prompt", "test"}}).contains("data") &&
+          polls == 9 && cancels == 0 && model.is_backend_alive() && stops == 0);
+    lemon::utils::HttpClient::set_inference_io_idle_timeout_seconds(old_idle);
+
+    // Keep testing explicitly requested render deadlines through run_job.
     mode = 12;
     refusals = 0;
     const auto overload = model.short_job("edit");
@@ -400,7 +441,6 @@ int main() {
     check("image render timeout cancels and settles",
           image_timeout.contains("error") && image_timeout["error"].value("status_code", 0) == 504 &&
           cancels == 1 && after_cancel == 3 && model.is_backend_alive() && stops == 0);
-    lemon::utils::HttpClient::set_default_timeout(old_timeout);
     mode = 14;
     const auto pruned = model.image_generations({{"prompt", "test"}});
     check("pruned terminal job does not stop backend",
@@ -449,7 +489,6 @@ int main() {
     }
     cancel = false;
 
-    lemon::utils::HttpClient::set_default_timeout(1);
     mode = 15;
     int initial_stops = 0, retry_stops = 0;
     FakeMeshModel initial_model(port, initial_stops), retry_model(port, retry_stops);
@@ -457,8 +496,14 @@ int main() {
     retry_model.type(lemon::ModelType::IMAGE);
     json initial_result, retry_result;
     const int before_slow_polls = polls.load();
-    std::thread initial([&] { initial_result = initial_model.image_generations({{"prompt", "test"}}); });
-    std::thread retry([&] { retry_result = retry_model.image_edits(edit); });
+    std::thread initial([&] {
+        initial_result = initial_model.short_job("text2image", std::chrono::seconds(1),
+                                                 std::chrono::milliseconds(250));
+    });
+    std::thread retry([&] {
+        retry_result = retry_model.short_job("edit", std::chrono::seconds(1),
+                                             std::chrono::milliseconds(250));
+    });
     initial.join();
     retry.join();
     release_slow_submits = true;
@@ -473,7 +518,6 @@ int main() {
             retry_model.is_backend_alive() && retry_stops == 0) ||
            (slow_retry_calls == 2 && retry_result["error"].value("status_code", 0) != 429 &&
             !retry_model.is_backend_alive() && retry_stops == 1)));
-    lemon::utils::HttpClient::set_default_timeout(old_timeout);
 
     int concurrent_stops = 0;
     FakeMeshModel concurrent_model(port, concurrent_stops);

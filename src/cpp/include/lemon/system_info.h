@@ -33,7 +33,9 @@ struct GPUInfo : DeviceInfo {
     // AMD only: the ordinal HIP gives this GPU, which need not follow the order of
     // devices.amd_gpu (iGPU first). -1 when it could not be determined.
     int hip_index = -1;
-    std::string pci_bus_id;  // AMD only: "0000:c3:00.0", when known
+    std::string pci_bus_id;  // PCI domain:bus:device.function, when known
+    // AMD HAL_AMD_GPU_ASSIGNMENT token ("linux_device:maj:min" or "windows_adapter:luid:idx").
+    std::string amd_hal_identity;
     std::string driver_version;
     // Human-readable name for display. Empty when no better name than `name` is
     // available; `name` itself stays machine-readable because the ROCm arch lookup
@@ -117,7 +119,7 @@ public:
     static bool refresh_container_setup(nlohmann::json& recipes);
 
     // Why the models of `recipe` stay hidden, or "" when they show. A recipe
-    // whose only backends on this host are guest backends keeps its models hidden
+    // with only experimental or guest backends on this host keeps its models hidden
     // until one of those backends is installed.
     static std::string check_guest_backend_installed(const std::string& recipe,
                                                      const json& system_info);
@@ -139,7 +141,8 @@ public:
 
     // Device support detection
     static std::string get_rocm_arch();
-    static std::string get_cuda_arch();
+    static std::string get_cuda_arch(bool allow_mixed = false);
+    static std::string get_llamacpp_cuda_arch(const std::string& version);
 
     // Picks the ROCm compute target from an "amd_gpu" device array: a discrete GPU wins
     // over an integrated one on a hybrid host (e.g. Strix Halo APU + MI300X dGPU).
@@ -165,12 +168,12 @@ public:
                                       const std::string& backend,
                                       const std::string& arch);
 
-    // CUDA release assets are architecture-specific (sm_89, sm_120, etc.).
-    // Return the physical CUDA device indices whose compute capability matches
-    // the selected release architecture, so callers can hide incompatible GPUs
-    // with CUDA_VISIBLE_DEVICES while still using all GPUs of the same arch.
+    // CUDA assets target one architecture (sm_89, sm_120, etc.) or sm_all.
+    // Return compatible physical indices / a UUID mask only when needed, so
+    // unsupported GPUs can be hidden without excluding other supported SMs.
     static std::vector<int> get_cuda_device_indices_for_arch(const std::string& arch);
-    static std::string get_cuda_visible_devices_for_arch(const std::string& arch);
+    static std::string get_cuda_visible_devices_for_arch(const std::string& arch,
+                                                         bool require_safe_mask = false);
 
     // Detect if the device is an iGPU
     static bool get_has_igpu();
@@ -301,6 +304,7 @@ std::string identify_cuda_arch_from_name(const std::string& device_name);
 
 // Check if kernel has CWSR fix for Strix Halo
 bool needs_gfx1151_cwsr_fix();
+inline constexpr const char* kGfx1151CwsrGuideUrl = "https://lemonade-server.ai/gfx1151_linux.html";
 
 // HIP_VISIBLE_DEVICES for the first GPU `recipe:backend` supports, or "" when none
 // is present. A host-wide pick such as get_rocm_arch() prefers a discrete GPU the

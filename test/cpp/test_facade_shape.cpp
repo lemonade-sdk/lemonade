@@ -216,7 +216,7 @@ std::vector<std::string> repo_files(const std::string& subdir) {
         if (!entry.is_regular_file()) continue;
         const std::string ext = entry.path().extension().string();
         if (ext != ".h" && ext != ".cpp") continue;
-        files.push_back(fs::relative(entry.path(), kRoot).string());
+        files.push_back(fs::relative(entry.path(), kRoot).generic_string());
     }
     std::sort(files.begin(), files.end());
     return files;
@@ -303,6 +303,7 @@ int main() {
         "src/cpp/include/lemon/backends/backend_ops.h",              // ArtifactFetchService
         "src/cpp/server/backends/backend_ops.cpp",                   // ArtifactRef, artifacts
         "src/cpp/server/backends/loom/loom_server.cpp",              // the bundle's own layout
+        "src/cpp/server/backends/strata/strata_server.cpp",           // compatible-device memory pool
         "src/cpp/server/backends/whispercpp/whispercpp_server.cpp",  // the lazy side cache
         "src/cpp/server/hf_variants.cpp",                            // variant reads via source
         "src/cpp/server/model_registry.cpp",                         // RegistryId
@@ -338,6 +339,7 @@ int main() {
         "src/cpp/include/lemon/gguf_reader.h",        // GGUF facts read through a source
         "src/cpp/include/lemon/model_manager.h",      // the aggregator S8 is shrinking
         "src/cpp/include/lemon/backend_manager.h",    // DownloadProgressCallback
+        "src/cpp/include/lemon/backends/python_env.h",  // DownloadProgressCallback
         "src/cpp/include/lemon/backends/fastflowlm/fastflowlm_models.h",  // flm discovery rows
         "src/cpp/include/lemon/backends/fastflowlm/fastflowlm_server.h",  // RegistryId it passes
         "src/cpp/server/model_registry.h",            // the adapter's own side
@@ -534,7 +536,9 @@ int main() {
         }
     }
     const std::vector<std::string> allowed_spawners = {
+        "test/cpp/test_http_download_partial_cleanup.cpp",  // spawns a child to verify Windows handle inheritance
         "test/cpp/test_process_manager.cpp",  // process management is the subject
+        "test/cpp/test_process_memory_linux.cpp",  // it measures a tree of its own processes
     };
     check("only the named test spawns a process", spawners == allowed_spawners);
     if (spawners != allowed_spawners) report_set_diff(spawners, allowed_spawners);

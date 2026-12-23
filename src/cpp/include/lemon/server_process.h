@@ -23,6 +23,7 @@ struct ServerCommand {
 struct ProcessOutput {
     bool inherit = false;
     bool filter_health_logs = false;
+    utils::ProcessLineClassifier classify_line;
 };
 
 // Destroying a ServerProcess stops its server, so a load that throws after
@@ -40,6 +41,7 @@ public:
     // already exited. Does nothing when it never started.
     virtual void stop();
     virtual bool running() const;
+    virtual bool in_container() const { return false; }
 
     utils::ProcessHandle handle() const { return handle_; }
     const std::vector<std::string>& command_line() const { return command_line_; }
@@ -83,6 +85,9 @@ public:
     // on its own and is reaped quietly; the exit log is for a client that had
     // already exited before stop().
     void stop() override;
+    bool in_container() const override { return true; }
+
+    const std::string& name() const { return name_; }
 
 private:
     std::string recipe_;

@@ -2,8 +2,11 @@
 #include "lemon/backend_version_policy.h"
 #include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/backend_ops.h"
+#include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_source.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/backends/loom/loom_bundle.h"
+#include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
 #include "lemon/server/download_manager.h"
 #include "lemon/system_info.h"
@@ -11,6 +14,7 @@
 #include "lemon/utils/github_api.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/json_utils.h"
+#include "lemon/utils/long_path.h"
 #include "lemon/utils/path_utils.h"
 #include <atomic>
 #include <chrono>
@@ -22,6 +26,7 @@
 #include <map>
 #include <optional>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 #include <lemon/utils/aixlog.hpp>
 
@@ -122,6 +127,36 @@ std::string read_version_file(const fs::path& version_file) {
     std::string version;
     std::getline(file, version);
     return trim(version);
+}
+
+// What to do instead when `resolved_backend` cannot be installed but another
+// ROCm channel of the recipe is; empty when there is no such install, or when
+// that channel is already the active one.
+std::string installed_rocm_channel_hint(const backends::BackendSpec& spec,
+                                        const std::string& resolved_backend) {
+    const auto* desc = backends::descriptor_for(spec.recipe);
+    if (desc == nullptr || resolved_backend.rfind("rocm-", 0) != 0) {
+        return "";
+    }
+    for (const auto& channel : desc->rocm_channels) {
+        const std::string other = "rocm-" + channel;
+        if (other == resolved_backend || other == normalize_backend_name(spec.recipe, "rocm")) {
+            continue;
+        }
+        try {
+            const std::string install_dir =
+                backends::BackendUtils::get_install_directory(spec.recipe, other);
+            if (!backends::BackendUtils::find_executable_in_install_dir(install_dir, spec.binary)
+                     .empty()) {
+                return ". " + spec.recipe + ":" + other +
+                       " is installed: to use it, run `lemonade config set rocm_channel=" +
+                       channel + "`";
+            }
+        } catch (const std::exception&) {
+            // The hint is advice only: an unreadable directory must not fail the install.
+        }
+    }
+    return "";
 }
 
 std::string installed_backend_binary_path(const backends::BackendSpec& spec,
@@ -471,6 +506,27 @@ std::string BackendManager::canonical_backend_name(const std::string& recipe,
     return normalize_backend_name(recipe, backend);
 }
 
+void BackendManager::adopt_unchanneled_rocm_installs() {
+    // Every AMD bundle installed before vllm had channels came from the nightly host.
+    const std::pair<const char*, const char*> recipes[] = {{"vllm", "vllm-portable-"}};
+    for (const auto& [recipe, nightly_version_prefix] : recipes) {
+        try {
+            // Built by hand: get_install_directory() creates bin/ and can throw.
+            const std::string recipe_dir = utils::path_to_utf8(
+                utils::path_from_utf8(utils::get_cache_dir()) / "bin" / recipe);
+            backends::BackendUtils::adopt_unchanneled_rocm_install(
+                recipe_dir,
+                backends::BackendUtils::unchanneled_rocm_install_backend(
+                    recipe_dir, normalize_backend_name(recipe, "rocm"), nightly_version_prefix),
+                backends::BackendUtils::get_bin_config_value(recipe, "rocm"));
+        } catch (const std::exception& e) {
+            LOG(WARNING, "BackendManager") << "Could not check " << recipe
+                                           << " for an older ROCm install: " << e.what()
+                                           << std::endl;
+        }
+    }
+}
+
 BackendManager::BackendManager() {
     try {
         std::string config_path = utils::get_resource_path("resources/backend_versions.json");
@@ -727,12 +783,67 @@ BackendManager::InstallParams BackendManager::get_install_params(const std::stri
             final_params.url};
 }
 
+std::mutex& BackendManager::install_mutex(const std::string& recipe, const std::string& backend) {
+    std::lock_guard<std::mutex> guard(install_locks_mutex_);
+    return install_locks_[recipe + ":" + backend];
+}
+
+std::string BackendManager::ensure_loom_release(const backends::loom::SdkRelease& release,
+                                                std::atomic<bool>* cancel) {
+    using backends::BackendUtils;
+    const std::string external = BackendUtils::find_external_backend_binary("loom", "hrx");
+    if (!external.empty()) return external;
+
+    const auto* spec = backends::try_get_spec_for_recipe("loom");
+    const std::string key = release.tag == "v" + release.version ? release.tag : release.tag + "@" + release.version;
+    const std::string dir = (fs::path(BackendUtils::get_install_directory("loom", "releases")) / key).string();
+    const auto cached = [release, spec, dir] {
+        return read_version_file(fs::path(dir) / "version.txt") == release.tag
+            ? BackendUtils::find_executable_in_install_dir(dir, spec->binary)
+            : std::string();
+    };
+    if (const auto exe = cached(); !exe.empty()) return exe;
+
+    auto install = [this, release, spec, dir, cached](DownloadProgressCallback progress, utils::CancelToken) {
+        std::lock_guard<std::mutex> guard(install_mutex("loom", "hrx"));
+        if (!cached().empty()) return;
+        if (const auto* cfg = RuntimeConfig::global(); cfg && (cfg->offline() || cfg->no_fetch_executables())) {
+            throw std::runtime_error("Loom SDK " + release.tag + " is missing and executable downloads are disabled");
+        }
+        const auto params = spec->install_params_fn("hrx", release.version);
+        BackendUtils::install_from_github(*spec, release.tag, params.repo, params.filename, "hrx",
+                                          progress, params.archive_subdir, "", dir);
+        SystemInfoCache::invalidate_recipes();
+    };
+    if (download_manager_) {
+        const std::string name = "loom:hrx@" + key;
+        download_manager_->run_tracked("backend:" + name, "backend", name,
+                                       backend_source::carry_to_worker(install), cancel);
+    } else {
+        install(nullptr, {});
+    }
+    if (const auto exe = cached(); !exe.empty()) return exe;
+    throw std::runtime_error("Missing loom-serve after installing " + release.tag);
+}
+
 void BackendManager::install_backend(const std::string& recipe, const std::string& backend,
                                      bool force,
                                      DownloadProgressCallback progress_cb,
                                      std::atomic<bool>* cancel) {
     std::string resolved_backend = normalize_backend_name(recipe, backend);
     LOG(DEBUG, "BackendManager") << "Installing " << recipe << ":" << resolved_backend << std::endl;
+
+    // Each Loom model installs the SDK release its card names on load, so
+    // Lemonade pins none; an explicit install takes the newest release.
+    if (recipe == "loom" && resolved_backend == "hrx") {
+        const auto* spec = backends::try_get_spec_for_recipe(recipe);
+        const auto source = backends::BackendUtils::effective_backend_source();
+        const auto tag = backends::BackendUtils::latest_loom_tag(*spec, source, [&](const std::string& url) {
+            return backend_source::is_modelscope(source) ? utils::HttpClient::get(url) : utils::github_api::get(url);
+        });
+        (void)ensure_loom_release({tag.rfind('v', 0) == 0 ? tag.substr(1) : tag, tag}, cancel);
+        return;
+    }
 
     if (!progress_cb && download_manager_ && resolved_backend != "system") {
         const std::string name = recipe + ":" + resolved_backend;
@@ -751,12 +862,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         return;
     }
 
-    std::mutex* install_lock;
-    {
-        std::lock_guard<std::mutex> guard(install_locks_mutex_);
-        install_lock = &install_locks_[recipe + ":" + resolved_backend];
-    }
-    std::lock_guard<std::mutex> serialized_install(*install_lock);
+    std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
 
     struct InvalidateBackendStatusOnExit {
         ~InvalidateBackendStatusOnExit() { SystemInfoCache::invalidate_recipes(); }
@@ -772,15 +878,34 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         throw std::runtime_error("[BackendManager] Unknown recipe: " + recipe);
     }
 
+    if (spec->custom_install_fn) {
+        spec->custom_install_fn(resolved_backend, force, progress_cb);
+        return;
+    }
+
     const std::string existing_backend_binary =
         installed_backend_binary_path(*spec, resolved_backend);
     const bool has_existing_backend = !existing_backend_binary.empty();
+    const auto can_use_existing_backend = [&] {
+        if (!has_existing_backend) return false;
+        if (!spec->build_matches ||
+            !backends::BackendUtils::find_external_backend_binary(recipe, resolved_backend).empty()) {
+            return true;
+        }
+        const auto pinned = get_version_from_config(recipe, resolved_backend);
+        const auto params = spec->install_params_fn(resolved_backend, pinned);
+        return spec->build_matches(
+            backends::BackendUtils::get_install_directory(recipe, resolved_backend), params.filename);
+    };
+
+    const std::string channel_hint =
+        has_existing_backend ? "" : installed_rocm_channel_hint(*spec, resolved_backend);
 
     if (auto* cfg = RuntimeConfig::global()) {
         const bool offline = cfg->offline();
         const bool no_fetch = cfg->no_fetch_executables();
         if (offline || no_fetch) {
-            if (!force && has_existing_backend) {
+            if (!force && can_use_existing_backend()) {
                 LOG(WARNING, "BackendManager")
                     << (offline ? "offline mode" : "Fetching executable artifacts is disabled")
                     << "; using installed " << recipe << ":" << resolved_backend
@@ -792,7 +917,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             throw std::runtime_error(
                 (offline ? "Cannot install " : "Fetching executable artifacts is disabled for ") +
                 recipe + ":" + resolved_backend +
-                (offline ? ": offline mode" : ""));
+                (offline ? ": offline mode" : "") + channel_hint);
         }
     }
 
@@ -805,7 +930,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             // get_install_params below reports the same failure.
         }
     }
-    if (!force && has_existing_backend && !backend_download_service_reachable(direct_url)) {
+    if (!force && can_use_existing_backend() && !backend_download_service_reachable(direct_url)) {
         // enter install_from_github() when GitHub is reachable, so available
         // backend updates are applied before the model starts. Only skip the
         // update path when the machine is effectively offline and a usable
@@ -818,7 +943,36 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         return;
     }
 
-    auto params = get_install_params(recipe, resolved_backend);
+    auto try_reuse_pinned_on_metadata_failure = [&](const NetworkException& e,
+                                                    bool committed) -> bool {
+        if (committed || force || !has_existing_backend) return false;
+        const auto pinned = get_version_from_config(recipe, resolved_backend);
+        if (!can_reuse_pinned_backend(
+                backends::BackendUtils::get_bin_config_value(recipe, resolved_backend), pinned,
+                read_version_file(backends::BackendUtils::get_installed_version_file(*spec, resolved_backend))) ||
+            !backends::ops_for(recipe)->check_install(resolved_backend, true).installed) {
+            return false;
+        }
+        LOG(WARNING, "BackendManager")
+            << "Release metadata for " << recipe << ":" << resolved_backend
+            << " is unavailable (" << e.what() << "); using complete installed version "
+            << pinned << std::endl;
+        report_backend_ready(recipe, resolved_backend, progress_cb);
+        return true;
+    };
+
+    InstallParams params;
+    try {
+        params = get_install_params(recipe, resolved_backend);
+        if (params.url.empty() && spec->resolve_asset_fn &&
+            params.filename.find('*') != std::string::npos) {
+            params.filename = spec->resolve_asset_fn(
+                resolved_backend, params.version, params.filename);
+        }
+    } catch (const NetworkException& e) {
+        if (try_reuse_pinned_on_metadata_failure(e, /*committed=*/false)) return;
+        throw;
+    }
 
     // Check if we need to download additional runtime components after the main backend.
     // `will_install_therock` intentionally answers whether TheRock is applicable
@@ -826,7 +980,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     // Do that here before inflating the install to a multi-file UX flow.
     const std::string os = get_current_os();
     const bool is_rocm_stable_backend =
-        backends::recipe_has_rocm_channels(recipe) &&
+        backends::recipe_uses_therock_runtime(recipe) &&
         resolved_backend == "rocm-stable";
     const bool therock_applicable =
         is_rocm_stable_backend && will_install_therock(os, backend_versions_);
@@ -937,7 +1091,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     bool backend_committed = false;
 
     auto handle_install_failure = [&](const std::string& message) -> bool {
-        if (backend_committed || !has_existing_backend || force) {
+        if (backend_committed || force || !can_use_existing_backend()) {
             if (!backend_install_dir_existed_before) {
                 std::error_code cleanup_ec;
                 fs::remove_all(backend_install_dir, cleanup_ec);
@@ -1024,8 +1178,26 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             complete_progress.complete = true;
             progress_cb(complete_progress);
         }
+    } catch (const NetworkException& e) {
+        if (try_reuse_pinned_on_metadata_failure(e, backend_committed)) return;
+        if (!backend_install_dir_existed_before) {
+            std::error_code cleanup_ec;
+            fs::remove_all(backend_install_dir, cleanup_ec);
+        }
+        throw;
     } catch (const std::exception& e) {
         if (handle_install_failure(e.what())) return;
+        // Only a plain failure gets the hint: a derived type may be matched by a
+        // caller, and a cancelled download needs no advice.
+        std::string message = e.what();
+        if (!channel_hint.empty() && !backend_committed &&
+            typeid(e) == typeid(std::runtime_error) &&
+            message.find("cancelled") == std::string::npos) {
+            while (!message.empty() && message.back() == '.') {
+                message.pop_back();
+            }
+            throw std::runtime_error(message + channel_hint);
+        }
         throw;
     } catch (...) {
         if (handle_install_failure("unknown")) return;
@@ -1037,6 +1209,11 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
     std::string resolved_backend = normalize_backend_name(recipe, backend);
     LOG(DEBUG, "BackendManager") << "Uninstalling " << recipe << ":" << resolved_backend << std::endl;
 
+    if (resolved_backend == "system") {
+        throw std::invalid_argument("Cannot uninstall system backend '" + recipe + ":" +
+                                    resolved_backend + "'; it is managed outside Lemonade");
+    }
+
     if (backends::BackendUtils::get_container_policy(recipe, resolved_backend)) {
         uninstall_container_backend(recipe, resolved_backend);
         return;
@@ -1047,18 +1224,26 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
         throw std::runtime_error("[BackendManager] Unknown recipe: " + recipe);
     }
 
-    std::string install_dir = backends::BackendUtils::get_install_directory(spec->recipe, resolved_backend);
+    std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
+    if (spec->custom_uninstall_fn) {
+        spec->custom_uninstall_fn(resolved_backend);
+        return;
+    }
+    const auto install_dir = backends::BackendUtils::get_install_directory(
+        spec->recipe, recipe == "loom" && resolved_backend == "hrx" ? "" : resolved_backend);
 
-    if (fs::exists(install_dir)) {
+    // Unprefixed, a tree past MAX_PATH reads as nothing to uninstall.
+    const fs::path install_tree = utils::long_path(install_dir);
+    if (fs::exists(install_tree)) {
         // On Windows, antivirus scanning or indexing can briefly lock files after extraction.
         // Retry a few times with a short delay to handle transient locks.
         std::error_code ec;
         for (int attempt = 0; attempt < 5; ++attempt) {
-            fs::remove_all(install_dir, ec);
-            if (!ec || !fs::exists(install_dir)) break;
+            utils::remove_all_long(install_tree, ec);
+            if (!ec || !fs::exists(install_tree)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
-        if (ec && fs::exists(install_dir)) {
+        if (ec && fs::exists(install_tree)) {
             throw std::runtime_error("Failed to remove " + install_dir + ": " + ec.message());
         }
         LOG(DEBUG, "BackendManager") << "Removed: " << install_dir << std::endl;
@@ -1118,6 +1303,7 @@ std::string BackendManager::get_release_url(const std::string& recipe, const std
         std::string resolved_backend = normalize_backend_name(recipe, backend);
         auto params = get_install_params(recipe, resolved_backend);
         if (!params.url.empty()) return params.url;
+        if (params.repo.empty()) return "";
         return "https://github.com/" + params.repo + "/releases/tag/" + params.version;
     } catch (...) {
         return "";
@@ -1128,6 +1314,9 @@ std::string BackendManager::get_download_filename(const std::string& recipe, con
     try {
         std::string resolved_backend = normalize_backend_name(recipe, backend);
         auto params = get_install_params(recipe, resolved_backend);
+        if (params.filename.find('*') != std::string::npos) {
+            return "";
+        }
         return params.filename;
     } catch (...) {
         return "";
@@ -1148,10 +1337,14 @@ BackendManager::BackendEnrichment BackendManager::get_backend_enrichment(const s
         }
         // All standard recipes (including ryzenai-llm): one get_install_params() call gives us everything
         auto params = get_install_params(recipe, resolved_backend);
-        result.release_url = params.url.empty()
-            ? "https://github.com/" + params.repo + "/releases/tag/" + params.version
-            : params.url;
-        result.download_filename = params.filename;
+        if (!params.url.empty()) {
+            result.release_url = params.url;
+        } else if (!params.repo.empty()) {
+            result.release_url = "https://github.com/" + params.repo + "/releases/tag/" + params.version;
+        }
+        if (params.filename.find('*') == std::string::npos) {
+            result.download_filename = params.filename;
+        }
         result.version = params.version;
     } catch (...) {}
     return result;

@@ -91,6 +91,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"chat"},           // every mode you serve, most-default first
     /*required_checkpoints*/ {"main"},      // unconditional files; conditional ones checked in load()
+    /*optional_checkpoints*/ {},            // additional accepted roles, including conditional files
     /*default_capabilities*/ {},            // non-mode labels stamped on a bare model
 };
 
@@ -104,6 +105,8 @@ Each `support` row names its backend's tier (`BackendTier::Core`, `BackendTier::
 `about` tells users what each backend is and where it comes from; `lemonade backends info` and the app's backend cards show it. The `author` wrote the engine or fork, and the `publisher` builds the artifact Lemonade installs. They differ when, for example, lemonade-sdk builds ggml-org's llama.cpp for ROCm, or Donato Capitella (kyuz0) packages a community fork as a container image. Leave `license` empty only when the upstream project declares none. For a backend that runs a binary Lemonade did not install, such as `llamacpp:system`, describe the upstream project and set `publisher` to who supplies the binary (for example, "Your system"). `BackendContractsTest` fails when a backend in `support` has no `about` entry, or an entry is missing its description, author, publisher or an `https://` project URL.
 
 `supported_modes` is the backend's contract with the model registry. A model whose labels name no mode is stamped with `supported_modes[0]`; a model whose labels name a mode absent from the list is refused by `POST /pull` with a 400 rather than failing later at inference time. `BackendModeContractTest` fails the build if this list disagrees with the capability interfaces your server class implements.
+
+Declare accepted companion checkpoint roles in `optional_checkpoints` and keep only unconditional requirements in `required_checkpoints`. Both lists are exposed in `/system-info` for custom-model authoring and engine variants. Conditional requirements and actual artifact compatibility still belong in the backend's validation/load logic. Do not list a role merely because another engine supports it.
 
 An `options` entry is a user knob unless it sets `user_configurable = false`, marking a value that is not supposed to be changed by the user. The option still resolves at load time and stays settable through the API and `config.json`.
 
@@ -175,6 +178,12 @@ void MyServer::load(const std::string& model_name, const ModelInfo& model_info,
 | `NativeProcess(output, working_dir)` | Working directory for the server process. Defaults to the Lemonade process's own. |
 
 The default `unload()` calls `stop_server()`. Override it when the backend owns resources beyond the process, such as files it created (vLLM's ROCm shim directory), and call `stop_server()` from the override. The router destroys the server object right after `unload()`, so an override cleans up external resources only. The `WrappedServer` destructor stops the server too, so a backend writes a destructor only for its own resources (whisper.cpp removes its temp directory).
+
+### Python environments
+
+A backend that ships as locked Python wheels (`BackendFormat::Python`, such as `sglang:rocm`) installs them with `lemon/backends/python_env.h` instead of its own installer. `python_env::install_env()` builds a new environment beside the active one under a file lock, runs the backend's `InstallSteps`, and switches `active.json` only after they pass, so a failed or cancelled install keeps the previous environment. In those steps, `create_venv()` and `install_wheels()` install exactly the wheels the backend pins by URL, SHA-256 and size, with uv and without resolving anything. The backend keeps its own profile format, wheel checks, probe and launch environment. Installed files are hard links into uv's shared cache, so nothing may rewrite them in place: a change would reach the cache and every environment built from it. Write generated files, such as JIT builds, to new paths. Its `BackendSpec::custom_uninstall_fn` should call `python_env::remove_store()`, which takes the same locks, so an uninstall cannot remove an environment that another `lemond` runs from.
+
+Backends that install with `python_env` share `bin/uv` in the cache directory: the uv pinned in `resources/uv.json`, its wheel cache and the CPython builds it provisions. Environments hard-link wheel files from that cache, so a second backend on the same Torch build adds little disk space.
 
 ### Register it: one line
 

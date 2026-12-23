@@ -596,9 +596,12 @@ jobs:
       - name: Aggregate leaderboard (full history)
         run: |
           python3 - << 'PY'
-          import json, os, re
+          import json, os, re, runpy
           from pathlib import Path
           from datetime import datetime, timezone
+          bench_report = runpy.run_path(".github/scripts/validate_backend_bench.py")
+          annotate_pp = bench_report["annotate_pp"]
+          prefill_tps_mean = bench_report["prefill_tps_mean"]
           # Full history, so the leaderboard keeps entries for forks that were
           # filtered out of (or failed in) today's run. Sorted iteration +
           # per-fork replacement means the newest run per fork wins.
@@ -643,6 +646,7 @@ jobs:
               data = json.loads(run_file.read_text())
             except Exception:
               continue
+            annotate_pp(data)
             fork_id = data.get("fork_id", "unknown")
             version = data.get("fork_version", "unknown")
             hw = data.get("hardware", {}) or {}
@@ -689,10 +693,6 @@ jobs:
                   if tps_block.get("mean") is None:
                     continue
                   ttft_block = sc.get("ttft_ms", {})
-                  in_tok = sc.get("input_tokens")
-                  pp_tps = sc.get("pp_tps")
-                  if pp_tps is None and in_tok and ttft_block.get("min", 0) > 0:
-                    pp_tps = round(in_tok * 1000.0 / ttft_block["min"], 2)
                   key = f"{model}|{sc['name']}"
                   entry = {
                     "model": model, "scenario": sc["name"],
@@ -707,7 +707,7 @@ jobs:
                     "tg_tps": round(tps_block["mean"], 2),
                     "ttft_ms_mean": round(ttft_block.get("mean", 0), 2),
                     "ttft_ms_best": round(ttft_block["min"], 2) if ttft_block.get("min") else None,
-                    "pp_tps": pp_tps,
+                    "pp_tps": prefill_tps_mean(sc),
                     "input_tokens": sc.get("input_tokens"),
                     "vram_peak_gb": sc.get("vram_peak_gb"),
                     "timestamp": me.get("timestamp", data.get("timestamp")),
@@ -732,6 +732,7 @@ jobs:
               data = json.loads(run_file.read_text())
             except Exception:
               continue
+            annotate_pp(data)
             fid = data.get("fork_id", "unknown")
             ver = data.get("fork_version", "unknown")
             hw = data.get("hardware", {}) or {}
@@ -751,10 +752,6 @@ jobs:
                   if tps_block.get("mean") is None:
                     continue
                   ttft_block = sc.get("ttft_ms", {})
-                  in_tok = sc.get("input_tokens")
-                  pp_tps = sc.get("pp_tps")
-                  if pp_tps is None and in_tok and ttft_block.get("min", 0) > 0:
-                    pp_tps = round(in_tok * 1000.0 / ttft_block["min"], 2)
                   h = history.setdefault(mdl, {}).setdefault(sc["name"], {}).setdefault(fid, [])
                   h.append({
                     "version": ver, "rocm_version": data.get("rocm_version"),
@@ -764,7 +761,7 @@ jobs:
                     "tg_tps": round(tps_block["mean"], 2),
                     "ttft_ms_mean": round(ttft_block.get("mean", 0), 2),
                     "ttft_ms_best": round(ttft_block["min"], 2) if ttft_block.get("min") else None,
-                    "pp_tps": pp_tps,
+                    "pp_tps": prefill_tps_mean(sc),
                     "vram_peak_gb": sc.get("vram_peak_gb"),
                     "input_tokens": sc.get("input_tokens"),
                     "quant": quant,

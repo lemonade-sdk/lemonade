@@ -4,9 +4,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <lemon/utils/custom_args.h>
 
@@ -148,18 +151,145 @@ inline std::optional<AutoContextSplitGpuMemory> auto_context_available_split_gpu
         (std::max)(0.0, carveout + shared_free - gpu_headroom), carveout};
 }
 
+// cgroup v2 only. A limit above the cgroup namespace root, such as one on the
+// node container of a nested cluster, is not visible from inside the namespace.
+// Inactive page cache counts as free, as in MemAvailable: an mmapped GGUF is
+// page cache, so counting it as used would charge the weights twice.
+inline std::optional<double> auto_context_cgroup_free_gib(
+    const std::filesystem::path& cgroup_root = "/sys/fs/cgroup",
+    const std::filesystem::path& self_cgroup = "/proc/self/cgroup") {
+    auto to_bytes = [](const std::string& word) -> std::optional<uint64_t> {
+        if (word.empty() || word.find_first_not_of("0123456789") != std::string::npos)
+            return std::nullopt;
+        try {
+            return std::stoull(word);
+        } catch (...) {
+            return std::nullopt;
+        }
+    };
+
+    std::ifstream self(self_cgroup);
+    std::optional<std::filesystem::path> leaf;
+    std::string line;
+    while (std::getline(self, line)) {
+        if (line.rfind("0::", 0) == 0) leaf = line.substr(3);
+    }
+    if (!leaf) return std::nullopt;
+
+    std::optional<double> free_gib;
+    std::filesystem::path dir = cgroup_root;
+    auto apply_level = [&]() {
+        std::ifstream max_file(dir / "memory.max");
+        std::ifstream current_file(dir / "memory.current");
+        std::string max_word, current_word;
+        max_file >> max_word;
+        current_file >> current_word;
+        const auto limit = to_bytes(max_word);
+        const auto current = to_bytes(current_word);
+        if (!limit || !current) return;
+        uint64_t inactive_file = 0;
+        std::ifstream stat(dir / "memory.stat");
+        std::string key, value;
+        while (stat >> key >> value) {
+            if (key == "inactive_file") inactive_file = to_bytes(value).value_or(0);
+        }
+        const uint64_t used = *current > inactive_file ? *current - inactive_file : 0;
+        const double level_free = static_cast<double>(*limit > used ? *limit - used : 0) /
+                                  (1024.0 * 1024.0 * 1024.0);
+        free_gib = free_gib ? (std::min)(*free_gib, level_free) : level_free;
+    };
+    apply_level();
+    for (const auto& part : leaf->relative_path()) {
+        dir /= part;
+        apply_level();
+    }
+    return free_gib;
+}
+
+// Discrete GPUs a llama.cpp layer split spans (see llamacpp_multi_gpu.h).
+struct AutoContextGpuSplit {
+    std::vector<double> device_free_gib;
+    int64_t layer_count = 0;  // 0: no layer granularity (tensor parallel)
+    // --fit on: llama.cpp fits every device on its own. Off: the default split
+    // is proportional to free memory, so the tightest device bounds the total.
+    bool fit = true;
+};
+
+inline int64_t auto_context_tokens_from_budget_gib(double kv_gib, double kv_bytes_per_token) {
+    constexpr double bytes_per_gib = 1024.0 * 1024.0 * 1024.0;
+    const double tokens = std::floor(kv_gib * bytes_per_gib / kv_bytes_per_token);
+    if (!(tokens > 0.0)) return 0;
+    const int64_t limit = std::numeric_limits<int64_t>::max();
+    return tokens >= static_cast<double>(limit) ? limit : static_cast<int64_t>(tokens);
+}
+
+// Every device of a split needs its own allocation headroom and compute
+// buffers; the weights and KV cells are placed once, in whole layers. A layer
+// that does not fit in a device's remainder moves to the next device, so each
+// of the N-1 boundaries can strand up to one layer (weights and KV alike).
+inline AutoContextBudget estimate_split_auto_context_budget(const AutoContextGpuSplit& split,
+                                                             double weights_gib,
+                                                             double kv_bytes_per_token,
+                                                             bool speculative) {
+    AutoContextBudget result;
+    const auto& policy = AUTO_CTX_DISCRETE_GPU_RESERVE;
+    const double workspace_gib = policy.compute_workspace.estimate(weights_gib);
+    double total_free = 0.0;
+    for (double free_gib : split.device_free_gib) {
+        if (!std::isfinite(free_gib) || free_gib <= 0.0) return result;
+        total_free += free_gib;
+    }
+    const double layers = static_cast<double>(split.layer_count);
+    // The draft workspace lives on one unknown GPU. Charge it once in the pool
+    // and consider each device as the possible owner for proportional limits.
+    const double draft = speculative ? AUTO_CTX_SPECULATIVE_WORKSPACE_GIB : 0.0;
+    double usable_sum = 0.0;
+    double tightest_ratio = 1.0;
+    double layer_limit = std::numeric_limits<double>::infinity();
+    for (double free_gib : split.device_free_gib) {
+        const double usable =
+            (std::max)(0.0, free_gib - policy.memory_headroom.estimate(free_gib) - workspace_gib);
+        usable_sum += usable;
+        const double local = (std::max)(0.0, usable - draft);
+        tightest_ratio = (std::min)(tightest_ratio, local / free_gib);
+        if (!split.fit && layers > 0) {
+            // llama.cpp includes the output slot in the proportional split.
+            // In any order, an interval can contain at most ceil(share * slots)
+            // repeating blocks. Bound their combined weights and KV on this GPU.
+            const double blocks = (std::min)(layers, std::ceil((layers + 1.0) * free_gib / total_free));
+            layer_limit = (std::min)(layer_limit, local * layers / blocks);
+        }
+    }
+    const double usable = split.fit ? usable_sum - draft : tightest_ratio * total_free;
+    const double devices = static_cast<double>(split.device_free_gib.size());
+    const double stranded = split.layer_count > 0
+        ? (devices - 1.0) / static_cast<double>(split.layer_count) : 0.0;
+    const double placeable = (std::min)(layer_limit, (std::max)(0.0, usable) / (1.0 + stranded));
+
+    result.model_gib = weights_gib;
+    result.kv_gib = (std::max)(0.0, placeable - weights_gib);
+    result.reserve_gib = (std::max)(0.0, total_free - weights_gib - result.kv_gib);
+    result.max_tokens = auto_context_tokens_from_budget_gib(result.kv_gib, kv_bytes_per_token);
+    return result;
+}
+
 inline AutoContextBudget estimate_auto_context_budget(double free_gib,
                                                        double weights_gib,
                                                        double kv_bytes_per_token,
                                                        bool gpu,
                                                        bool speculative,
                                                        bool unified_gpu = false,
-                                                       double physical_free_gib = -1.0) {
+                                                       double physical_free_gib = -1.0,
+                                                       const AutoContextGpuSplit* split = nullptr) {
     AutoContextBudget result;
     if (!std::isfinite(free_gib) || !std::isfinite(weights_gib) ||
         !std::isfinite(kv_bytes_per_token) ||
         free_gib <= 0.0 || weights_gib <= 0.0 || kv_bytes_per_token <= 0.0) {
         return result;
+    }
+    if (split && gpu && !unified_gpu && split->device_free_gib.size() >= 2) {
+        return estimate_split_auto_context_budget(*split, weights_gib, kv_bytes_per_token,
+                                                  speculative);
     }
 
     result.model_gib = weights_gib;
@@ -185,13 +315,7 @@ inline AutoContextBudget estimate_auto_context_budget(double free_gib,
         result.kv_gib = (std::max)(0.0, free_gib - result.model_gib - result.reserve_gib);
     }
 
-    constexpr double bytes_per_gib = 1024.0 * 1024.0 * 1024.0;
-    const double tokens = std::floor(result.kv_gib * bytes_per_gib / kv_bytes_per_token);
-    if (tokens > 0.0) {
-        const int64_t limit = std::numeric_limits<int64_t>::max();
-        result.max_tokens = tokens >= static_cast<double>(limit)
-            ? limit : static_cast<int64_t>(tokens);
-    }
+    result.max_tokens = auto_context_tokens_from_budget_gib(result.kv_gib, kv_bytes_per_token);
     return result;
 }
 
