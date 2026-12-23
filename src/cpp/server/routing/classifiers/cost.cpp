@@ -150,6 +150,26 @@ ClassifierTypeDescriptor cost_classifier_type() {
         return std::make_shared<CostClassifier>(
             id, type, on_error, std::move(labels), std::move(default_label));
     }};
+    descriptor.schema = R"json({
+      "then": {
+        "required": ["labels"],
+        "properties": {
+          "labels": {
+            "description": "Cost candidates; each must be a unique member of routing.candidates. All cost classifiers of a policy list at most 64 labels together.",
+            "minItems": 1,
+            "maxItems": 64,
+            "uniqueItems": true
+          }
+        },
+        "not": {
+          "anyOf": [
+            { "required": ["model"] },
+            { "required": ["prompt"] },
+            { "required": ["reference_phrases"] }
+          ]
+        }
+      }
+    })json";
     return descriptor;
 }
 

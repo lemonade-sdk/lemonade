@@ -47,6 +47,7 @@ ConditionFamily request_features_condition_family() {
     ConditionFamily family;
     family.keys = {"has_tools", "has_images"};
     family.reads = {RouteField::HasTools, RouteField::HasImages};
+    family.schema = R"json({ "properties": { "has_tools": { "type": "boolean" }, "has_images": { "type": "boolean" } } })json";
     family.validate = [](const json& leaf, const std::string& path) {
         for (const char* op : {"has_tools", "has_images"}) {
             if (leaf.contains(op)) {

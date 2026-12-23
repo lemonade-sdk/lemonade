@@ -46,6 +46,20 @@ ConditionFamily turns_condition_family() {
     ConditionFamily family;
     family.keys = {"min_turns", "max_turns"};
     family.reads = {RouteField::TurnCount};
+    family.schema = R"json({
+      "properties": {
+        "min_turns": {
+          "description": "Inclusive lower bound on conversation depth: the count of role:\"user\" turns in the request's messages/input array (at least 1 for any request that reaches the engine). Harness-agnostic \u2014 pure message count, no tool-call or error semantics.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_turns": {
+          "description": "Inclusive upper bound on conversation depth, same unit as min_turns.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    })json";
     family.validate = [](const json& leaf, const std::string& path) {
         validate_non_negative_integers(leaf, {"min_turns", "max_turns"}, path);
 

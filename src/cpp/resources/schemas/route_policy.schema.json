@@ -39,19 +39,17 @@
           "type": "string"
         },
         "router": { "$ref": "#/$defs/router_sugar" },
-        "classifiers": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/classifier" }
-        },
-        "rules": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/rule" }
-        }
+        "classifiers": { "type": "array", "items": { "$ref": "#/$defs/classifier" } },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } }
       },
       "allOf": [
         { "anyOf": [{ "required": ["router"] }, { "required": ["rules"] }] },
-        { "if":   { "required": ["router"] },
-          "then": { "not": { "anyOf": [{ "required": ["rules"] }, { "required": ["classifiers"] }] } } }
+        {
+          "if": { "required": ["router"] },
+          "then": {
+            "not": { "anyOf": [{ "required": ["rules"] }, { "required": ["classifiers"] }] }
+          }
+        }
       ],
       "additionalProperties": false
     },
@@ -66,10 +64,14 @@
       },
       "additionalProperties": false,
       "allOf": [
-        { "if":   { "required": ["type"], "properties": { "type": { "const": "llm" } } },
-          "then": { "required": ["model", "prompt"] } },
-        { "if":   { "required": ["type"], "properties": { "type": { "const": "cost_select" } } },
-          "then": { "not": { "anyOf": [{ "required": ["model"] }, { "required": ["prompt"] }] } } }
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "llm" } } },
+          "then": { "required": ["model", "prompt"] }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "cost_select" } } },
+          "then": { "not": { "anyOf": [{ "required": ["model"] }, { "required": ["prompt"] }] } }
+        }
       ]
     },
     "classifier": {
@@ -100,21 +102,18 @@
           "description": "classifier output labels; dangling condition `label` refs are rejected. Entries are unique, not blank, and free of control characters, matching what POST /v1/classify enforces on a request's `labels`. How many a zero_shot model accepts is its token window's call, not a schema limit.",
           "type": "array",
           "uniqueItems": true,
-          "items": { "type": "string", "minLength": 1, "pattern": "^[^\\u0000-\\u001F\\u007F]*[^\\u0000-\\u0020\\u007F][^\\u0000-\\u001F\\u007F]*$" }
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001F\\u007F]*[^\\u0000-\\u0020\\u007F][^\\u0000-\\u001F\\u007F]*$"
+          }
         },
-        "default_label": {
-          "description": "Used when a condition omits `label`.",
-          "type": "string"
-        },
+        "default_label": { "description": "Used when a condition omits `label`.", "type": "string" },
         "reference_phrases": {
           "description": "semantic_similarity only: a map of concept label -> exemplar phrases. Each concept's phrases are embedded once and compared to the input by cosine; the classifier reports the max cosine per concept as that concept's label score. The concept labels are this classifier's output labels (so a condition references a concept via `label`).",
           "type": "object",
           "minProperties": 1,
-          "additionalProperties": {
-            "type": "array",
-            "minItems": 1,
-            "items": { "type": "string" }
-          }
+          "additionalProperties": { "type": "array", "minItems": 1, "items": { "type": "string" } }
         },
         "question": {
           "description": "systemone only: one TypeSafe System One question for a llama.cpp decision model. Its options are the classifier's labels: the criteria keys of a choice, \"true\"/\"false\" for noul, the level strings of a score.",
@@ -135,8 +134,10 @@
           },
           "additionalProperties": false,
           "allOf": [
-            { "if":   { "required": ["type"], "properties": { "type": { "const": "choice" } } },
-              "then": { "properties": { "criteria": { "type": "array" } } } }
+            {
+              "if": { "required": ["type"], "properties": { "type": { "const": "choice" } } },
+              "then": { "properties": { "criteria": { "type": "array" } } }
+            }
           ]
         },
         "on_error": {
@@ -152,40 +153,74 @@
       },
       "additionalProperties": false,
       "allOf": [
-        { "if":   { "required": ["type"], "properties": { "type": { "const": "semantic_similarity" } } },
-          "then": { "required": ["model", "reference_phrases"], "not": { "required": ["labels"] } } },
-        { "if":   { "required": ["type"], "properties": { "type": { "const": "classifier" } } },
-          "then": { "required": ["model"] } },
-        { "if":   { "required": ["type"], "properties": { "type": { "const": "zero_shot" } } },
-          "then": { "required": ["model", "labels"],
-                    "properties": { "labels": { "minItems": 1 } },
-                    "not": { "anyOf": [{ "required": ["prompt"] },
-                                       { "required": ["reference_phrases"] }] } } },
-        { "if":   { "required": ["type"], "properties": { "type": { "const": "systemone" } } },
-          "then": { "required": ["model", "question"],
-                    "not": { "anyOf": [{ "required": ["prompt"] },
-                                       { "required": ["labels"] },
-                                       { "required": ["reference_phrases"] }] } } },
-        { "if":   { "required": ["type"], "properties": { "type": { "const": "llm" } } },
-          "then": { "required": ["model", "prompt", "labels"],
-                    "properties": { "labels": { "minItems": 1 } } } },
-        { "if":   { "required": ["type"], "properties": { "type": { "const": "cost" } } },
-          "then": { "required": ["labels"],
-                    "properties": {
-                      "labels": {
-                        "description": "Cost candidates; each must be a unique member of routing.candidates. All cost classifiers of a policy list at most 64 labels together.",
-                        "minItems": 1,
-                        "maxItems": 64,
-                        "uniqueItems": true
-                      }
-                    },
-                    "not": { "anyOf": [{ "required": ["model"] },
-                                       { "required": ["prompt"] },
-                                       { "required": ["reference_phrases"] }] } } },
-        { "if":   { "required": ["question"] },
-          "then": { "properties": { "type": { "const": "systemone" } } } },
-        { "if":   { "required": ["on_truncation"] },
-          "then": { "properties": { "type": { "enum": ["classifier", "zero_shot", "systemone"] } } } }
+        {
+          "if": {
+            "required": ["type"],
+            "properties": { "type": { "const": "semantic_similarity" } }
+          },
+          "then": { "required": ["model", "reference_phrases"], "not": { "required": ["labels"] } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "classifier" } } },
+          "then": { "required": ["model"] }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "zero_shot" } } },
+          "then": {
+            "required": ["model", "labels"],
+            "properties": { "labels": { "minItems": 1 } },
+            "not": { "anyOf": [{ "required": ["prompt"] }, { "required": ["reference_phrases"] }] }
+          }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "systemone" } } },
+          "then": {
+            "required": ["model", "question"],
+            "not": {
+              "anyOf": [
+                { "required": ["prompt"] },
+                { "required": ["labels"] },
+                { "required": ["reference_phrases"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "llm" } } },
+          "then": {
+            "required": ["model", "prompt", "labels"],
+            "properties": { "labels": { "minItems": 1 } }
+          }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "cost" } } },
+          "then": {
+            "required": ["labels"],
+            "properties": {
+              "labels": {
+                "description": "Cost candidates; each must be a unique member of routing.candidates. All cost classifiers of a policy list at most 64 labels together.",
+                "minItems": 1,
+                "maxItems": 64,
+                "uniqueItems": true
+              }
+            },
+            "not": {
+              "anyOf": [
+                { "required": ["model"] },
+                { "required": ["prompt"] },
+                { "required": ["reference_phrases"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": { "required": ["question"] },
+          "then": { "properties": { "type": { "const": "systemone" } } }
+        },
+        {
+          "if": { "required": ["on_truncation"] },
+          "then": { "properties": { "type": { "enum": ["classifier", "zero_shot", "systemone"] } } }
+        }
       ]
     },
     "rule": {

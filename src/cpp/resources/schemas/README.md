@@ -12,6 +12,13 @@ decision `trace` — never in the engine.
 | `request.schema.json` | The request-side extension fields on the OpenAI chat body: `metadata` (string-valued routing inputs) and the optional `route_trace`. Validates only those fields (`additionalProperties: true`); no `version` (rides on the stock OpenAI request). |
 | `decision.schema.json` | The `x_lemonade_route` decision object attached additively to the chat response. |
 
+`route_policy.schema.json` is generated. Do not edit it by hand. Each classifier
+type and each condition family holds its own part of the schema, next to its
+code in `src/cpp/server/routing/`; `routing/policy_schema.cpp` holds the rest.
+After a change there, build and run `test_routing_policy_schema --write`, then
+`python test/test_schema_lock.py --update`. `RoutingPolicySchemaTest` fails when
+the committed file and the generated text differ.
+
 ## Versioning
 
 Both schemas carry a **required** root `version` field — these files define

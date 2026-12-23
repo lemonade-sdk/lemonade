@@ -137,6 +137,15 @@ ConditionFamily regex_condition_family() {
     ConditionFamily family;
     family.keys = {"regex"};
     family.reads = {RouteField::Input};
+    family.schema = R"json({
+      "properties": {
+        "regex": {
+          "description": "True if the pattern matches the input. Frozen v1 dialect: ECMAScript (std::regex), case-sensitive. A different regex engine ships as a separately named op, never a redefinition of this one. Must be non-empty (an empty pattern matches everything; express an always-match rule by omitting the condition). Patterns with a nested unbounded quantifier (such as (X+)+) \u2014 the most common catastrophic-backtracking shape \u2014 are rejected at policy load as a safeguard on untrusted input; this mitigates but does not eliminate all backtracking risk, and a 1 MiB input cap bounds the worst case at evaluation time.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    })json";
     family.validate = [](const json& leaf, const std::string& path) {
         if (leaf.contains("regex")) {
             if (!leaf.at("regex").is_string() || leaf.at("regex").get<std::string>().empty()) {

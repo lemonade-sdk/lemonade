@@ -224,6 +224,12 @@ ClassifierTypeDescriptor llm_classifier_type() {
             on_error, std::move(labels), std::move(default_label),
             expose_request_features);
     }};
+    descriptor.schema = R"json({
+      "then": {
+        "required": ["model", "prompt", "labels"],
+        "properties": { "labels": { "minItems": 1 } }
+      }
+    })json";
     return descriptor;
 }
 

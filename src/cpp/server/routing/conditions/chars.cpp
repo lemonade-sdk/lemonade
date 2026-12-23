@@ -55,6 +55,30 @@ ConditionFamily chars_condition_family() {
     ConditionFamily family;
     family.keys = {"min_chars", "max_chars", "min_total_chars", "max_total_chars"};
     family.reads = {RouteField::Chars, RouteField::TotalChars};
+    family.schema = R"json({
+      "properties": {
+        "min_chars": {
+          "description": "Inclusive lower bound on input length. Frozen v1 unit: UTF-8 bytes (not Unicode code points). Token-based length is a future min_tokens, never a redefinition of this one.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_chars": {
+          "description": "Inclusive upper bound on input length. Frozen v1 unit: UTF-8 bytes (not Unicode code points).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "min_total_chars": {
+          "description": "Inclusive lower bound on the total length of all text content in the request, not just the routing input: for chat `messages` the sum over every message of every role (system/user/assistant/tool), for a legacy `prompt` the prompt itself, and for a Responses `input` array the sum over all items (role-tagged or bare). Non-text content (images, audio) contributes nothing. Frozen v1 unit: UTF-8 bytes (not Unicode code points), the same unit as min_chars; token-based length is a future min_tokens, never a redefinition of this one. Authors sizing a bound against a context window can estimate ~4 bytes per token.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_total_chars": {
+          "description": "Inclusive upper bound on the total length of all text content in the request. Same scope and frozen v1 unit (UTF-8 bytes) as min_total_chars.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    })json";
     family.validate = [](const json& leaf, const std::string& path) {
         validate_non_negative_integers(
             leaf, {"min_chars", "max_chars", "min_total_chars", "max_total_chars"}, path);

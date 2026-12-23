@@ -119,6 +119,13 @@ ClassifierTypeDescriptor zero_shot_classifier_type() {
                 "'classifier'");
         }
     };
+    descriptor.schema = R"json({
+      "then": {
+        "required": ["model", "labels"],
+        "properties": { "labels": { "minItems": 1 } },
+        "not": { "anyOf": [{ "required": ["prompt"] }, { "required": ["reference_phrases"] }] }
+      }
+    })json";
     return descriptor;
 }
 

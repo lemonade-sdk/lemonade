@@ -226,6 +226,17 @@ ClassifierTypeDescriptor semantic_similarity_classifier_type() {
                 "', which cannot serve semantic_similarity (needs an embedding model)");
         }
     };
+    descriptor.schema = R"json({
+      "properties": {
+        "reference_phrases": {
+          "description": "semantic_similarity only: a map of concept label -> exemplar phrases. Each concept's phrases are embedded once and compared to the input by cosine; the classifier reports the max cosine per concept as that concept's label score. The concept labels are this classifier's output labels (so a condition references a concept via `label`).",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+        }
+      },
+      "then": { "required": ["model", "reference_phrases"], "not": { "required": ["labels"] } }
+    })json";
     return descriptor;
 }
 

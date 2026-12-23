@@ -71,6 +71,8 @@ struct ConditionFamily {
     std::vector<RouteField> reads;
     std::function<void(const json& leaf, const std::string& path)> validate;
     NamedLeafFactories factories;
+    // JSON with "properties", and optional "$defs"; see route_policy_schema().
+    std::string schema;
 };
 
 const std::vector<ConditionFamily>& condition_families();
@@ -80,6 +82,11 @@ ConditionFamily chars_condition_family();
 ConditionFamily turns_condition_family();
 ConditionFamily request_features_condition_family();
 ConditionFamily metadata_condition_family();
+
+// route_policy.schema.json, built from the skeleton and the two registries.
+nlohmann::ordered_json route_policy_schema();
+// The text that route_policy.schema.json must contain.
+std::string route_policy_schema_text();
 
 // The fields make_classifier() reads for every type, before it knows the type.
 struct ClassifierCommon {
@@ -110,6 +117,8 @@ struct ClassifierTypeDescriptor {
     bool reads_token_window = false;
     // Throws when the model cannot serve this type. Empty: no model rules.
     std::function<void(const ModelCheck& check)> check_model;
+    // JSON with "then", and optional "properties" and "rules"; see route_policy_schema().
+    std::string schema;
 };
 
 // The registry is an explicit list (classifier_registry.cpp) rather than

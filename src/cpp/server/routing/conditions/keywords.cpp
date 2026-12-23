@@ -87,6 +87,22 @@ ConditionFamily keywords_condition_family() {
     ConditionFamily family;
     family.keys = {"keywords_any", "keywords_all"};
     family.reads = {RouteField::Input};
+    family.schema = R"json({
+      "properties": {
+        "keywords_any": {
+          "description": "True if ANY keyword is present. Frozen v1 match: case-insensitive substring (ASCII case fold) over the input text. Token/BM25 matching is a future, separately named op, never a redefinition of this one.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "keywords_all": {
+          "description": "True if ALL keywords are present. Frozen v1 match: case-insensitive substring (ASCII case fold) over the input text.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    })json";
     family.validate = [](const json& leaf, const std::string& path) {
         for (const char* op : {"keywords_any", "keywords_all"}) {
             if (leaf.contains(op)) {

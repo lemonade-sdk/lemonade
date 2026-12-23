@@ -281,6 +281,53 @@ ConditionFamily metadata_condition_family() {
     ConditionFamily family;
     family.keys = {"metadata"};
     family.reads = {RouteField::Metadata};
+    family.schema = R"json({
+      "properties": { "metadata": { "$ref": "#/$defs/metadata_match" } },
+      "$defs": {
+        "metadata_match": {
+          "description": "Deterministic leaf matching a caller-supplied OpenAI `metadata` key (e.g. task_class, consent, or a harness-precomputed signal like tool_error_streak), read verbatim from the request metadata map. Frozen v1 semantics: string comparators (equals/any) are case-sensitive; a value is decoded into a token set by splitting on comma and trimming, so scalar and list-valued metadata match uniformly. A missing, empty, or whitespace-only value counts as absent (matches only `exists: false`, and never satisfies gte/lte). gte/lte parse the value as a number (leading/trailing ASCII whitespace tolerated, otherwise the entire value must be numeric); a non-numeric value never matches. Exactly one comparator (equals / any / exists / gte / lte) must be present. A future comparator ships as a new key, never a redefinition of these.",
+          "type": "object",
+          "required": ["key"],
+          "properties": {
+            "key": {
+              "description": "The metadata key to read. A missing, empty, or whitespace-only value matches only `exists: false`.",
+              "type": "string",
+              "minLength": 1
+            },
+            "equals": {
+              "description": "True if the raw metadata value equals this string exactly (case-sensitive).",
+              "type": "string"
+            },
+            "any": {
+              "description": "True if the value's comma-decoded token set intersects this list (handles both scalar and comma-encoded list-valued metadata).",
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "exists": {
+              "description": "exists:true matches when the key is present and non-empty; exists:false matches when it is absent or empty.",
+              "type": "boolean"
+            },
+            "gte": {
+              "description": "True if the metadata value parses as a number >= this threshold. A missing or non-numeric value never matches.",
+              "type": "number"
+            },
+            "lte": {
+              "description": "True if the metadata value parses as a number <= this threshold. A missing or non-numeric value never matches.",
+              "type": "number"
+            }
+          },
+          "oneOf": [
+            { "required": ["equals"] },
+            { "required": ["any"] },
+            { "required": ["exists"] },
+            { "required": ["gte"] },
+            { "required": ["lte"] }
+          ],
+          "additionalProperties": false
+        }
+      }
+    })json";
     family.validate = [](const json& leaf, const std::string& path) {
         if (leaf.contains("metadata")) {
             validate_metadata_match(leaf.at("metadata"), path + ".metadata");

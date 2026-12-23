@@ -295,6 +295,51 @@ ClassifierTypeDescriptor systemone_classifier_type() {
                 "such as llamacpp)");
         }
     };
+    descriptor.schema = R"json({
+      "properties": {
+        "question": {
+          "description": "systemone only: one TypeSafe System One question for a llama.cpp decision model. Its options are the classifier's labels: the criteria keys of a choice, \"true\"/\"false\" for noul, the level strings of a score.",
+          "type": "object",
+          "required": ["type", "instructions"],
+          "properties": {
+            "type": { "enum": ["choice", "noul", "score"] },
+            "instructions": {
+              "anyOf": [
+                { "type": "string", "pattern": "\\S" },
+                { "type": "object", "minProperties": 1 },
+                { "type": "array", "minItems": 1 }
+              ]
+            },
+            "criteria": {
+              "description": "choice: an array of option names and one-key {option: description} objects, read by the model in array order; at least 2 options. A description is text, an object, an array or null. noul: optional {\"true\": ..., \"false\": ...}. score: an array of 2 to 10 level strings, lowest first."
+            }
+          },
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": { "required": ["type"], "properties": { "type": { "const": "choice" } } },
+              "then": { "properties": { "criteria": { "type": "array" } } }
+            }
+          ]
+        }
+      },
+      "then": {
+        "required": ["model", "question"],
+        "not": {
+          "anyOf": [
+            { "required": ["prompt"] },
+            { "required": ["labels"] },
+            { "required": ["reference_phrases"] }
+          ]
+        }
+      },
+      "rules": [
+        {
+          "if": { "required": ["question"] },
+          "then": { "properties": { "type": { "const": "systemone" } } }
+        }
+      ]
+    })json";
     return descriptor;
 }
 

@@ -1065,6 +1065,7 @@ set(LEMON_ROUTING_ENGINE_SOURCES
     src/cpp/server/routing/engine.cpp
     src/cpp/server/routing/json_checks.cpp
     src/cpp/server/routing/match_compile.cpp
+    src/cpp/server/routing/policy_schema.cpp
 )
 
 set(SOURCES_CORE
@@ -3227,6 +3228,31 @@ if(BUILD_TESTING AND EXISTS "${_ROUTING_ENGINE_TEST_SRC}")
 
     include(CTest)
     add_cpp_ci_test(RoutingPolicyEngineTest CI ON COMMAND test_routing_policy_engine)
+endif()
+
+# route_policy.schema.json is generated from the routing registries. This test
+# fails when the committed file differs; `test_routing_policy_schema --write`
+# regenerates it.
+set(_ROUTING_POLICY_SCHEMA_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_routing_policy_schema.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_ROUTING_POLICY_SCHEMA_TEST_SRC}")
+    add_executable(test_routing_policy_schema
+        test/cpp/test_routing_policy_schema.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
+    )
+    target_include_directories(test_routing_policy_schema PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server
+        ${CMAKE_CURRENT_BINARY_DIR}/include
+    )
+    target_link_libraries(test_routing_policy_schema PRIVATE nlohmann_json::nlohmann_json)
+    target_compile_definitions(test_routing_policy_schema PRIVATE
+        ROUTING_SCHEMA_FILE="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/schemas/route_policy.schema.json"
+    )
+
+    include(CTest)
+    add_cpp_ci_test(RoutingPolicySchemaTest CI ON COMMAND test_routing_policy_schema)
 endif()
 
 # Routing policy parser (issue #2383): collection.router JSON -> RoutePolicy,

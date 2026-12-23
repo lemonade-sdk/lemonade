@@ -102,6 +102,7 @@ ClassifierTypeDescriptor model_classifier_type() {
                 "use type 'zero_shot'");
         }
     };
+    descriptor.schema = R"json({ "then": { "required": ["model"] } })json";
     return descriptor;
 }
 
