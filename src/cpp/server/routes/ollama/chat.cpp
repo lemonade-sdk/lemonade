@@ -78,10 +78,10 @@ const RouteArg kMessages{"messages", ArgIn::JsonBody, {{"type", "array"}}, false
                          "`tool_call_id`."};
 const RouteArg kOptions{"options", ArgIn::JsonBody, {{"type", "object"}}, false, Support::Partial,
                         "Sampling options: `temperature`, `top_p`, `seed`, `stop`, `num_predict` (maximum "
-                        "generated tokens) and `repeat_penalty`, which is sent as OpenAI's "
-                        "`frequency_penalty`. These keys are also accepted at the top level, where they win. "
-                        "`num_ctx` sets the context size when this request loads the model, unless "
-                        "`ctx_size` is sent. Other keys are ignored."};
+                        "generated tokens) and `repeat_penalty`, which is not sent to cloud models. These "
+                        "keys are also accepted at the top level, where they win. `num_ctx` sets the "
+                        "context size when this request loads the model, unless `ctx_size` is sent. Other "
+                        "keys are ignored."};
 const RouteArg kThink{"think", ArgIn::JsonBody,
                       {{"type", json::array({"boolean", "string"})},
                        {"enum", json::array({true, false, "low", "medium", "high", "max"})}},
@@ -169,7 +169,7 @@ json convert_ollama_to_openai_chat(ServerContext& ctx, const RouteRequest& req) 
         openai_req[openai::chat::kMessages.name] = messages;
     }
 
-    map_ollama_options(req.arg(kOptions), req.body, openai_req);
+    map_ollama_options(req.arg(kOptions), req.body, is_cloud_model(*ctx.model_manager, model), openai_req);
 
     if (req.has(generation::kTools)) {
         openai_req[generation::kTools.name] = req.arg(generation::kTools);

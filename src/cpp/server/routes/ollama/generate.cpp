@@ -19,11 +19,10 @@ const RouteArg kPrompt{"prompt", ArgIn::JsonBody, {{"type", "string"}}, false, S
                        "Text to continue, or the image to generate for an image model."};
 const RouteArg kOptions{"options", ArgIn::JsonBody, {{"type", "object"}}, false, Support::Partial,
                         "Sampling options: `temperature`, `top_p`, `stop`, `num_predict` (maximum "
-                        "generated tokens), `repeat_penalty`, which is sent as OpenAI's "
-                        "`frequency_penalty`, and the `seed`, `width`, `height`, `steps` and `cfg_scale` "
-                        "documented below. A key given at the top level wins. `num_ctx` sets the context "
-                        "size when this request loads the model, unless `ctx_size` is sent. Other keys "
-                        "are ignored."};
+                        "generated tokens), `repeat_penalty`, which is not sent to cloud models, and the "
+                        "`seed`, `width`, `height`, `steps` and `cfg_scale` documented below. A key given "
+                        "at the top level wins. `num_ctx` sets the context size when this request loads "
+                        "the model, unless `ctx_size` is sent. Other keys are ignored."};
 const RouteArg kWidth{"width", ArgIn::JsonBody, {{"type", "integer"}}, false, Support::Available,
                       "Image models only: image width in pixels. Defaults to `512`."};
 const RouteArg kHeight{"height", ArgIn::JsonBody, {{"type", "integer"}}, false, Support::Available,
@@ -59,11 +58,12 @@ bool runs_as_chat(const RouteRequest& req) {
 
 json convert_ollama_to_openai_chat(ServerContext& ctx, const RouteRequest& req) {
     json openai_req;
-    openai_req[model_loading::kModel.name] = canonical_model_name(ctx, req.value(gateway::kModel, ""));
+    std::string model = canonical_model_name(ctx, req.value(gateway::kModel, ""));
+    openai_req[model_loading::kModel.name] = model;
     openai_req[openai::chat::kMessages.name] = ollama_generate_messages(
         req.value(kSystem, std::string()), req.value(kPrompt, std::string()), req.arg(kImages));
 
-    map_ollama_options(req.arg(kOptions), req.body, openai_req);
+    map_ollama_options(req.arg(kOptions), req.body, is_cloud_model(*ctx.model_manager, model), openai_req);
 
     json response_format = ollama_response_format(req.arg(ollama::kFormat));
     if (!response_format.is_null()) {
@@ -85,7 +85,7 @@ json convert_ollama_to_openai_completion(ServerContext& ctx, const RouteRequest&
         openai_req[openai::completions::kPrompt.name] = req.arg(kPrompt);
     }
 
-    map_ollama_options(req.arg(kOptions), req.body, openai_req);
+    map_ollama_options(req.arg(kOptions), req.body, is_cloud_model(*ctx.model_manager, model), openai_req);
 
     openai_req[common::kStream.name] = false;
 
