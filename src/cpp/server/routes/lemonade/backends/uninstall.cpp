@@ -118,8 +118,22 @@ public:
                         router.unload_model(m.value("model_name", ""));
                     }
                 }
-                bool removed = ctx_.cloud_registry->uninstall(provider);
-                size_t evicted = ctx_.model_manager->evict_cloud_models(provider);
+                // Registry removal and the row eviction are one atomic
+                // transition: a concurrent re-install's registration and
+                // key storage are ordered against them, so a reinstall
+                // sequenced after this uninstall starts its discovery after
+                // the eviction and publishes, instead of a stale generation
+                // bump discarding its valid listing.
+                bool removed = false;
+                size_t evicted = 0;
+                ctx_.model_manager->with_auth_transition([&] {
+                    removed = ctx_.cloud_registry->uninstall(provider);
+                    // Evict only what the removal actually uninstalled: a
+                    // provider still installed still authenticates its rows.
+                    if (removed) {
+                        evicted = ctx_.model_manager->evict_cloud_models(provider);
+                    }
+                });
                 if (!removed) {
                     write_provider_not_installed(res, provider);
                     return;

@@ -374,6 +374,38 @@ static void test_invalidation_publishes_nothing() {
     check("a settled store is not composed again", settled.up_to_date());
 }
 
+static void test_an_epoch_bump_under_a_build_refuses_it_without_staling() {
+    // A credential change bumps the invalidation epoch under the writer
+    // lock: a compose that started before it must refuse to commit, while
+    // a settled store stays current and no generation is published.
+    lemon::models::AliasManager aliases{""};
+    ModelStore store{aliases};
+    ModelStore::Build first(store);
+    first.commit({{"user.Alpha", model("user.Alpha")}}, nullptr, no_catalogs());
+    const std::uint64_t built = store.generation();
+
+    {
+        auto lock = store.writer_lock();
+        store.bump_invalidation_epoch_locked();
+    }
+    ModelStore::Build settled(store);
+    check("a bump on a settled store leaves it current", settled.up_to_date());
+    check("and publishes no new generation", store.generation() == built);
+
+    store.invalidate();
+    ModelStore::Build compose(store);
+    check("the compose starts", !compose.up_to_date());
+    {
+        auto lock = store.writer_lock();
+        store.bump_invalidation_epoch_locked();
+    }
+    check("a compose that predates the epoch bump refuses to commit",
+          !compose.commit({{"user.Alpha", model("user.Alpha", true)}}, nullptr, no_catalogs()));
+    check("the refused candidate never became the published set",
+          store.read()->find("user.Alpha") != nullptr &&
+              !store.read()->find("user.Alpha")->downloaded);
+}
+
 }  // namespace store_publish
 
 namespace store_rebuild {
@@ -988,6 +1020,7 @@ int run() {
     store_publish::test_a_write_under_a_build_wins();
     store_publish::test_an_invalidation_under_a_build_wins();
     store_publish::test_invalidation_publishes_nothing();
+    store_publish::test_an_epoch_bump_under_a_build_refuses_it_without_staling();
     store_publish::test_a_build_holds_only_the_builder();
         // compose under a writer
     store_rebuild::test_a_writer_answers_during_a_rebuild();

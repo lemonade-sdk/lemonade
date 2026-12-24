@@ -58,7 +58,7 @@ public:
                         "runtime_key_set": {"type": "boolean", "description": "Whether a key is held in `lemond`'s memory."}
                     }
                 },
-                "models_discovered": {"type": "integer", "description": "Chat models discovered with the key; `0` when discovery fails."},
+                "models_discovered": {"type": "integer", "description": "Number of chat models the provider holds in the catalog after this request's discovery."},
                 "warnings": {"type": "array", "items": {"type": "string"}, "description": "Present when the provider's base URL is `http://`."},
                 "warning": {"type": "string", "description": "The warnings joined into one string, for older clients."}
             }
@@ -92,24 +92,64 @@ public:
                 return;
             }
 
-            const std::string base_url = registry.base_url_for(provider);
-            if (CloudProviderRegistry::is_http_base_url(base_url)) {
-                const bool already_allowed = registry.allow_insecure_http_for(provider);
-                if (!allow_insecure_http && !already_allowed) {
-                    write_insecure_http_error(res, provider);
+            // The credential transition is one atomic boundary: the installation
+            // re-check, the base URL read and the http:// opt-in check, the key
+            // save and the credential invalidation all observe the same
+            // install, so a concurrent uninstall or reinstall cannot slip a
+            // key in for a provider that is no longer installed. The
+            // save's own discovery fetch runs after the lock — it can take
+            // 15 s and needs no ordering.
+            bool stored = false;
+            bool not_installed = false;
+            bool insecure_blocked = false;
+            bool persist_needed = false;
+            std::string env_name;
+            ctx_.model_manager->with_auth_transition([&] {
+                if (!registry.is_installed(provider)) {
+                    not_installed = true;
                     return;
                 }
-                if (allow_insecure_http && !already_allowed) {
-                    registry.set_allow_insecure_http(provider, true);
-                    persist_cloud_providers(ctx_);
+                const std::string base_url = registry.base_url_for(provider);
+                bool http = CloudProviderRegistry::is_http_base_url(base_url);
+                bool already_allowed = http && registry.allow_insecure_http_for(provider);
+                if (http && !allow_insecure_http && !already_allowed) {
+                    insecure_blocked = true;
+                    return;
                 }
+                stored = registry.set_runtime_key(provider, api_key);
+                if (stored) {
+                    // Apply the opt-in only once the key is stored: a request
+                    // refused because an environment key wins must change
+                    // neither the credential nor the provider's policy.
+                    if (http && allow_insecure_http && !already_allowed) {
+                        registry.set_allow_insecure_http(provider, true);
+                        persist_needed = true;
+                    }
+                    // A saved key replaces the credential any in-flight
+                    // refresh fetched under: invalidate those, while this
+                    // save's own refresh starts afterwards and publishes.
+                    ctx_.model_manager->note_credential_change(provider);
+                } else {
+                    env_name = CloudProviderRegistry::env_var_name(provider);
+                }
+            });
+
+            if (not_installed) {
+                write_provider_not_installed(res, provider);
+                return;
+            }
+            if (insecure_blocked) {
+                write_insecure_http_error(res, provider);
+                return;
+            }
+            if (persist_needed) {
+                persist_cloud_providers(ctx_);
             }
 
             // The environment variable wins over a runtime key, so refusing with 409
             // tells the caller its POST had no effect.
-            if (!registry.set_runtime_key(provider, api_key)) {
+            if (!stored) {
                 res.status = kAuthConflict.status;
-                const auto env_name = CloudProviderRegistry::env_var_name(provider);
                 json error = {{"error", {
                     {"message", env_name + " is set in the lemond process; the env var "
                                 "takes precedence and the supplied API key was not stored."},
@@ -122,10 +162,21 @@ public:
             // Best-effort: a failed refresh logs and counts 0, and the key stays stored.
             size_t models_after = ctx_.model_manager->refresh_cloud_models(provider);
 
-            const auto state = registry.auth_state(provider);
+            // Discovery reads the live registry, so capture the response
+            // state in one short transition after it ran: auth state,
+            // endpoint and policy all describe the same provider state,
+            // instead of a reinstall landing between separate reads.
+            CloudProviderRegistry::AuthState state;
+            std::string base_url;
+            bool reported_insecure = false;
+            ctx_.model_manager->with_auth_transition([&] {
+                state = registry.auth_state(provider);
+                base_url = registry.base_url_for(provider);
+                reported_insecure = registry.allow_insecure_http_for(provider);
+            });
             json response = {
                 {"provider", provider},
-                {"allow_insecure_http", registry.allow_insecure_http_for(provider)},
+                {"allow_insecure_http", reported_insecure},
                 {"auth_state", {
                     {"env_var_set", state.env_var_set},
                     {"runtime_key_set", state.runtime_key_set}

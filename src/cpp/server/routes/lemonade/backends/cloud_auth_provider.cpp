@@ -66,20 +66,31 @@ public:
         try {
             const std::string provider = req.value(kProvider, std::string());
 
-            const bool cleared = ctx_.cloud_registry->clear_runtime_key(provider);
-            // With the env var set, the models stay discovered because it still
-            // authenticates them.
-            const auto state = ctx_.cloud_registry->auth_state(provider);
-            if (!state.env_var_set) {
-                ctx_.model_manager->evict_cloud_models(provider);
-            }
+            // The whole transition — clear, credential check, eviction — is one
+            // atomic boundary against a concurrent key save: a replacement
+            // key stored after the check must not be evicted (its discovery
+            // would discard beside a valid key), and the rows go only when
+            // nothing authenticates them any more. The fetch a key save
+            // triggers never runs under this lock.
+            bool cleared = false;
+            std::optional<CloudProviderRegistry::AuthState> state;
+            ctx_.model_manager->with_auth_transition([&] {
+                cleared = ctx_.cloud_registry->clear_runtime_key(provider);
+                state = ctx_.cloud_registry->auth_state(provider);
+                // The rows go only when nothing authenticates them: with
+                // the env var set they stay, and a key a concurrent save
+                // stored authenticates them too.
+                if (!state->env_var_set && !state->runtime_key_set) {
+                    ctx_.model_manager->evict_cloud_models(provider);
+                }
+            });
 
             json response = {
                 {"provider", provider},
                 {"cleared_runtime_key", cleared},
                 {"auth_state", {
-                    {"env_var_set", state.env_var_set},
-                    {"runtime_key_set", state.runtime_key_set}
+                    {"env_var_set", state->env_var_set},
+                    {"runtime_key_set", state->runtime_key_set}
                 }}
             };
             res.set_content(response.dump(), "application/json");
