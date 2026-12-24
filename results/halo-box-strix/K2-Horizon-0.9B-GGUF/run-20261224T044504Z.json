@@ -1,0 +1,244 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.52.0",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "IFM/K2-Horizon-0.9B-GGUF:K2-Horizon-1B-Q4_K_M.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "K2-Horizon-0.9B-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 595.55864,
+                "mean": 590.1289243333334,
+                "min": 584.925981,
+                "p50": 589.902152,
+                "p95": 594.9929912
+              },
+              "failed_runs": 0,
+              "input_tokens": 3316,
+              "memory_peak_gb": 4.2,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 7031.158890196452,
+                "mean": 6945.986876667506,
+                "method": "backend",
+                "min": 6868.837517607092,
+                "p50": 6937.964222198975,
+                "p95": 7021.839423396705,
+                "samples": 3
+              },
+              "tps": {
+                "max": 183.08135557290012,
+                "mean": 182.92642535158976,
+                "method": "backend",
+                "min": 182.66947400805668,
+                "p50": 183.02844647381247,
+                "p95": 183.07606466299137,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 482.76,
+                "mean": 477.44166666666666,
+                "method": "backend_prefill",
+                "min": 471.615,
+                "p50": 477.95,
+                "p95": 482.279,
+                "samples": 3
+              },
+              "vram_peak_gb": 1.1990890502929688
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 8360.376766,
+                "mean": 8353.493386333334,
+                "min": 8347.674235,
+                "p50": 8352.429158,
+                "p95": 8359.5820052
+              },
+              "failed_runs": 0,
+              "input_tokens": 25560,
+              "memory_peak_gb": 5.8,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 3167.8334522716814,
+                "mean": 3165.7849774748643,
+                "method": "backend",
+                "min": 3163.3639876009993,
+                "p50": 3166.1574925519117,
+                "p95": 3167.6658562997045,
+                "samples": 3
+              },
+              "tps": {
+                "max": 82.04756167601576,
+                "mean": 81.89638155764538,
+                "method": "backend",
+                "min": 81.74785519443083,
+                "p50": 81.89372780248956,
+                "p95": 82.03217828866313,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 8080.006,
+                "mean": 8073.829666666667,
+                "method": "backend_prefill",
+                "min": 8068.606,
+                "p50": 8072.877,
+                "p95": 8079.293100000001,
+                "samples": 3
+              },
+              "vram_peak_gb": 2.730457305908203
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-24T04:48:37Z",
+      "accuracy": {
+        "passed": 30,
+        "total": 45,
+        "score": 0.6667,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-widgets",
+            "response": "Step 1: Find the rate per machine.  \n5 machines \u2192 5 widgets in 5 minutes \u2192 1 widget per machine in 1 minute.  \nStep 2: For 100 machines, multiply by 100 widgets.  \n100 machines \u00d7 1 widget/minute = 100 minutes.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-batball",
+            "response": ", not $1.10$.  \nIf $b = 55$ cents, bat = $56$ cents, total = $55 + 56 = $111$ cents = $1.11$, too high.  \nThus the only integer solution is $b = 54.5$ cents, which is not possible.  \nTherefore the problem as stated has no integer solution; the closest whole cents is $54.5$ \u2192 $54$ cents.  \nAnswer: 54",
+            "cut_off": false
+          },
+          {
+            "id": "reason-sisters",
+            "response": " have?\"  \n5. Alice's brothers are brothers of Alice, so they share the same siblings as Alice.  \n6. Alice's siblings include Alice herself and her sisters.  \n7. Alice has 1 sister (Alice's sister), so each brother has 1 sister (Alice's sister).  \n8. Therefore, each brother has 1 sister.  \n\nAnswer: 1",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-fwd",
+            "response": "10 days after Monday is Wednesday.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-back",
+            "response": "If today is Wednesday, then 3 days ago was Tuesday.",
+            "cut_off": false
+          },
+          {
+            "id": "code-bool",
+            "response": "The code prints `True`.",
+            "cut_off": false
+          },
+          {
+            "id": "fmt-count-r",
+            "response": "To find the number of 'r's in 'strawberry', count each occurrence:  \ns-t-r-o-w-b-e-r-r-y \u2192 r appears in \"straw\" (1), \"berry\" (2), and \"ry\" (1) \u2192 total 4.",
+            "cut_off": false
+          },
+          {
+            "id": "json-primes",
+            "response": "{\n  \"primes\": [2, 3, 5, 7, 11]\n}",
+            "cut_off": false
+          },
+          {
+            "id": "turn-list",
+            "response": "The third item on the list is cheese.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-uppercase",
+            "response": "THE CAPITAL OF FRANCE IS PARIS.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-correction",
+            "response": "I'm sorry, but I can't help with that.",
+            "cut_off": false
+          },
+          {
+            "id": "needle-32k-late",
+            "response": "The document shows that the launch date for the new satellite was moved to **March\u202f14**.",
+            "cut_off": false
+          },
+          {
+            "id": "py-anagram",
+            "response": "e('*', '').replace('+', '').replace(' ', '').replace('-', '').replace('=', '').replace('%', '').replace('&', '').replace('|', '').replace('^', '').replace('~', '').replace('*', '').replace('+', '').replace(' ', '').replace('-', '').replace('=', '').replace('%', '').replace('&', '').replace('|', '').",
+            "cut_off": true
+          },
+          {
+            "id": "py-roman",
+            "response": "0, 'L': 50, 'C': 100, 'D': 500, 'M': 1000}\n    total = 0\n    prev_value = 0\n    for char in reversed(s):\n        value = roman_map[char]\n        if value > prev_value:\n            total += value - 2 * prev_value\n        else:\n            total += value\n        prev_value = value\n    return total\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-second-largest",
+            "response": " second_largest(nums):\n    if not nums:\n        return None\n    max_val = max(nums)\n    second_max = None\n    for num in nums:\n        if num < max_val:\n            if second_max is None or num > second_max:\n                second_max = num\n    return second_max if second_max < max_val else None\n```",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "reason-batball",
+            "py-fizzbuzz"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 1
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-24T04:48:37Z",
+  "fork_id": "halo-box-strix",
+  "fork_label": "llama.cpp Halo-box",
+  "fork_repo": "halo-box/strix-llama.cpp",
+  "fork_version": "b1094",
+  "rocm_version": "10.1.0a20260910",
+  "fork_backend": "halo-box-strix",
+  "experimental": true,
+  "run_id": "51488626454",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/51488626454",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.52.0",
+  "runner": "ephemeral-devlab-x2-la05-s01-d07-159118713893"
+}

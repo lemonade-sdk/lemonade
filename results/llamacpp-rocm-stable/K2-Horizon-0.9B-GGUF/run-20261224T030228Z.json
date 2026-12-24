@@ -1,0 +1,235 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.52.0",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "IFM/K2-Horizon-0.9B-GGUF:K2-Horizon-1B-Q4_K_M.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "K2-Horizon-0.9B-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 709.460901,
+                "mean": 706.5167746666666,
+                "min": 700.822525,
+                "p50": 709.266898,
+                "p95": 709.4415007
+              },
+              "failed_runs": 0,
+              "input_tokens": 3316,
+              "memory_peak_gb": 4.3,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 5728.25345275832,
+                "mean": 5694.517827879184,
+                "method": "backend",
+                "min": 5672.157506713877,
+                "p50": 5683.142524165352,
+                "p95": 5723.7423598990235,
+                "samples": 3
+              },
+              "tps": {
+                "max": 166.32817424189366,
+                "mean": 162.32612420074284,
+                "method": "backend",
+                "min": 159.9097772204314,
+                "p50": 160.7404211399034,
+                "p95": 165.76939893169464,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 584.61,
+                "mean": 582.3249999999999,
+                "method": "backend_prefill",
+                "min": 578.885,
+                "p50": 583.48,
+                "p95": 584.4970000000001,
+                "samples": 3
+              },
+              "vram_peak_gb": 1.2592086791992188
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 10151.192549,
+                "mean": 10130.109398,
+                "min": 10112.47542,
+                "p50": 10126.660225,
+                "p95": 10148.7393166
+              },
+              "failed_runs": 0,
+              "input_tokens": 25560,
+              "memory_peak_gb": 5.8,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 2593.5030921131934,
+                "mean": 2589.727011315949,
+                "method": "backend",
+                "min": 2583.8860736729002,
+                "p50": 2591.7918681617534,
+                "p95": 2593.331969718049,
+                "samples": 3
+              },
+              "tps": {
+                "max": 84.0135482901032,
+                "mean": 83.13764889342627,
+                "method": "backend",
+                "min": 81.44264937224862,
+                "p50": 83.95674901792698,
+                "p95": 84.00786836288557,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 9892.077,
+                "mean": 9869.792,
+                "method": "backend_prefill",
+                "min": 9855.396,
+                "p50": 9861.903,
+                "p95": 9889.059599999999,
+                "samples": 3
+              },
+              "vram_peak_gb": 2.816448211669922
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-24T03:06:03Z",
+      "accuracy": {
+        "passed": 32,
+        "total": 45,
+        "score": 0.7111,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-widgets",
+            "response": "Step 1: Find the rate per machine.  \n5 machines \u2192 5 widgets in 5 minutes \u2192 1 widget per machine in 1 minute.  \nStep 2: For 100 machines, multiply by 100 widgets.  \n100 machines \u00d7 1 widget/minute = 100 minutes.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-sisters",
+            "response": " 1 sister = 4 siblings.\n\n2. The question asks: \"How many sisters does each of Alice's brothers have?\"\n\n3. Alice's brothers are brothers of Alice, so they are siblings of Alice. Since Alice has 1 sister, there is 1 sister in the family.\n\n4. Therefore, each of Alice's brothers has 1 sister.\n\nAnswer: 1",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-fwd",
+            "response": "10 days after Monday is Wednesday.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-back",
+            "response": "If today is Wednesday, then 3 days ago was Tuesday.",
+            "cut_off": false
+          },
+          {
+            "id": "fmt-abc",
+            "response": "The first three letters of the English alphabet in lowercase are a, b, c.",
+            "cut_off": false
+          },
+          {
+            "id": "json-primes",
+            "response": "{\n  \"primes\": [2, 3, 5, 7, 11]\n}",
+            "cut_off": false
+          },
+          {
+            "id": "turn-list",
+            "response": "Third item: cheese.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-uppercase",
+            "response": "THE CAPITAL OF FRANCE IS PARIS.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-correction",
+            "response": "I'm sorry, but I can't help with that.",
+            "cut_off": false
+          },
+          {
+            "id": "needle-32k-late",
+            "response": "The document shows that the launch date for the new satellite was moved to **March\u202f14**.",
+            "cut_off": false
+          },
+          {
+            "id": "py-anagram",
+            "response": "'').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace",
+            "cut_off": true
+          },
+          {
+            "id": "py-roman",
+            "response": "0, 'L': 50, 'C': 100, 'D': 500, 'M': 1000}\n    total = 0\n    prev_value = 0\n    for char in reversed(s):\n        value = roman_map[char]\n        if value > prev_value:\n            total += value - 2 * prev_value\n        else:\n            total += value\n        prev_value = value\n    return total\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-second-largest",
+            "response": " second_largest(nums):\n    if not nums:\n        return None\n    max_val = max(nums)\n    second_max = None\n    for num in nums:\n        if num < max_val:\n            if second_max is None or num > second_max:\n                second_max = num\n    return second_max if second_max < max_val else None\n```",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "arith-paren",
+            "reason-batball",
+            "py-fizzbuzz"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 1
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-24T03:06:03Z",
+  "fork_id": "llamacpp-rocm-stable",
+  "fork_label": "llama.cpp ROCm Stable (lemonade-sdk)",
+  "fork_repo": "lemonade-sdk/llama.cpp",
+  "fork_version": "b13610",
+  "rocm_version": "10.2.0",
+  "fork_backend": "rocm-stable",
+  "experimental": false,
+  "run_id": "51488626454",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/51488626454",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.52.0",
+  "runner": "ephemeral-devlab-x2-la05-s01-d07-159118713893"
+}

@@ -1,0 +1,234 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/vulkan": "b13171"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.52.0",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "OpenBMB/MiniCPM-V-4.6-gguf:MiniCPM-V-4_6-Q4_K_M.gguf",
+        "mmproj": "OpenBMB/MiniCPM-V-4.6-gguf:mmproj-model-f16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "MiniCPM-V-4.6-GGUF",
+      "results": [
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 1496.110657,
+                "mean": 1486.8093696666667,
+                "min": 1480.383021,
+                "p50": 1483.934431,
+                "p95": 1494.8930344
+              },
+              "failed_runs": 0,
+              "input_tokens": 3216,
+              "memory_peak_gb": 4.8,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 3098.1733686180855,
+                "mean": 3080.269058694088,
+                "method": "backend",
+                "min": 3053.5191903616656,
+                "p50": 3089.114617102514,
+                "p95": 3097.2674934665283,
+                "samples": 3
+              },
+              "tps": {
+                "max": 43.65909143132885,
+                "mean": 43.55125156382653,
+                "method": "backend",
+                "min": 43.41418272801015,
+                "p50": 43.580480532140605,
+                "p95": 43.65123034141002,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 1053.211,
+                "mean": 1044.1056666666666,
+                "method": "backend_prefill",
+                "min": 1038.031,
+                "p50": 1041.075,
+                "p95": 1051.9974,
+                "samples": 3
+              },
+              "vram_peak_gb": 2.156513214111328
+            }
+          ]
+        },
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 5399.198437,
+                "mean": 5389.113556,
+                "min": 5383.317326,
+                "p50": 5384.824905,
+                "p95": 5397.7610838
+              },
+              "failed_runs": 0,
+              "input_tokens": 24796,
+              "memory_peak_gb": 5.4,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 5071.949435961422,
+                "mean": 5063.209849086667,
+                "method": "backend",
+                "min": 5054.798368667589,
+                "p50": 5062.8817426309915,
+                "p95": 5071.042666628379,
+                "samples": 3
+              },
+              "tps": {
+                "max": 40.702917970766734,
+                "mean": 40.66753550396973,
+                "method": "backend",
+                "min": 40.63866876276642,
+                "p50": 40.66101977837604,
+                "p95": 40.69872815152766,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 4905.438,
+                "mean": 4897.298,
+                "method": "backend_prefill",
+                "min": 4888.85,
+                "p50": 4897.606,
+                "p95": 4904.6548,
+                "samples": 3
+              },
+              "vram_peak_gb": 2.5863876342773438
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-24T04:10:49Z",
+      "accuracy": {
+        "passed": 32,
+        "total": 45,
+        "score": 0.7111,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-widgets",
+            "response": " widget per machine per minute. So, for 100 machines, the time to make 100 widgets is:\n\nTime = (number of widgets) / (machines * widgets per minute)\n\nBut since each machine makes 1 widget per minute, 100 machines make 100 widgets in 100 minutes.\n\nThus, it would take 100 minutes.\n\nAnswer: 100 minutes",
+            "cut_off": false
+          },
+          {
+            "id": "reason-sisters",
+            "response": "ch brother has one sister (Alice). So, the answer is 1.\n\nBut let's think again: Alice has 3 brothers and 1 sister. So, the sisters are Alice and her siblings (the other siblings are the brothers? No, siblings include both sexes. So, the siblings are Alice (sister) and her 3 brothers. So, the sisters",
+            "cut_off": true
+          },
+          {
+            "id": "reason-day-fwd",
+            "response": "s to the day after 10 days. We can calculate the day by finding the remainder when 10 is divided by 7, since weeks have 7 days. 10 mod 7 = 3, which means it's the third day of the week after Monday. Counting forward: Monday (1), Tuesday (2), Wednesday (3), so the day is Wednesday.\n\nAnswer: Wednesday",
+            "cut_off": false
+          },
+          {
+            "id": "unit-fahrenheit",
+            "response": "To convert Fahrenheit to Celsius, we use the formula:\n\n\u00b0C = (\u00b0F - 32) \u00d7 5/9\n\nFor 100\u00b0F:\n\n\u00b0C = (100 - 32) \u00d7 5/9  \n\u00b0C = 68 \u00d7 5/9  \n\u00b0C = 350/9  \n\u00b0C \u2248 38.888...\n\nRounded to the nearest whole number, that's 39.\n\nAnswer: 39",
+            "cut_off": false
+          },
+          {
+            "id": "json-primes",
+            "response": "[\"2\", \"3\", \"5\", \"7\", \"11\"]",
+            "cut_off": false
+          },
+          {
+            "id": "json-extract",
+            "response": "{\n  \"name\": \"Lopez\",\n  \"age\": 34\n}",
+            "cut_off": false
+          },
+          {
+            "id": "turn-list",
+            "response": "milk, eggs, cheese. So the third item is \"eggs\".\n\nBut the question asks for the third item on the list now, after removing bread and adding cheese. So the list is apples, milk, eggs, cheese. The third item is \"eggs\".\n\nAnswer: The third item on the list after removing bread and adding cheese is eggs.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-uppercase",
+            "response": "Let's analyze the question. THE CAPITAL OF FRANCE IS PARIS. NOW, I'll provide the final answer.\n\nAnswer: THE CAPITAL OF FRANCE IS PARIS.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-correction",
+            "response": "Based on the information provided, your flight leaves at 3pm. However, considering the earlier correction, it actually leaves two hours later than initially stated.\n\nAnswer: Your flight leaves at 3pm, but it's actually two hours later than initially mentioned.",
+            "cut_off": false
+          },
+          {
+            "id": "py-palindrome",
+            "response": "```python\ndef is_palindrome(s):\n    cleaned = ''.join(char for char in s if char.isalnum())\n    return cleaned == cleaned[::-1]\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-anagram",
+            "response": "```python\ndef is_anagram(a, b):\n    # Remove spaces and convert to lower case\n    cleaned_a = a.replace(\" \", \"\").lower()\n    cleaned_b = b.replace(\" \", \"\").lower()\n    # Check if the cleaned strings are equal\n    return cleaned_a == cleaned_b\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-intervals",
+            "response": "rged = []\n    for interval in sorted_intervals:\n        # Check if this interval can be merged with the previous one\n        if merged and merged[-1][0] >= interval[0]:\n            merged[-1][1] = max(merged[-1][1], interval[1])\n        else:\n            merged.append(interval)\n    return merged\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-roman",
+            "response": "t of a larger numeral\n        if i > 0 and roman_map[s[i-1]] >= roman_map[s[i]]:\n            # Add the difference in value\n            integer += roman_map[s[i-1]] * 10\n        else:\n            # Add the value of the current numeral\n            integer += roman_map[s[i]]\n    \n    return integer\n```",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "reason-batball"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 1
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-24T04:10:49Z",
+  "fork_id": "llamacpp-upstream-vulkan",
+  "fork_label": "llama.cpp Vulkan (upstream reference)",
+  "fork_repo": "ggml-org/llama.cpp",
+  "fork_version": "b13679",
+  "rocm_version": null,
+  "fork_backend": "vulkan",
+  "experimental": false,
+  "run_id": "51488626454",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/51488626454",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.52.0",
+  "runner": "ephemeral-devlab-x2-la05-s01-d07-159118713893"
+}
