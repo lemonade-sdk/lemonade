@@ -3,6 +3,7 @@
 #include "lemon/backend_manager.h"
 #include "lemon/chat_context.h"
 #include "lemon/error_types.h"
+#include "lemon/load_recovery.h"
 #include "lemon/parallel_requests.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
@@ -860,6 +861,11 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         start_server(std::make_unique<NativeProcess>(ProcessOutput{inherit_output, false}), command);
     } catch (const std::runtime_error& e) {
         if (load_cancelled()) throw;
+        // A program that can never run fails the same way again: report it at
+        // once instead of running it a second time for diagnostics.
+        if (const auto* start = dynamic_cast<const BackendStartException*>(&e)) {
+            if (is_permanent_start_failure(start->exit_code())) throw;
+        }
         const std::string detail = diagnose_startup_failure(command);
         if (detail.empty()) throw;
         rethrow_start_failure(e, std::string(e.what()) + ": " + detail);
