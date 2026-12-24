@@ -1,0 +1,34 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace lemon {
+
+class ModelManager;
+class Router;
+struct ModelInfo;
+struct RecipeOptions;
+
+// The models routes, the Ollama gateway and the job engine all report a model's
+// effective context window, so the resolution lives here once.
+//
+// Effective context window, or 0 when nothing knows it: the loaded backend's own
+// ctx_size, else the resolved options, else max_context_window. It skips the VRAM
+// auto-tuner, which probes the system on every call and would do so once per model
+// across a listing.
+int64_t resolve_effective_context_length(Router* router, ModelManager* model_manager,
+                                         const std::string& model_id, const ModelInfo& info);
+
+// The context length the Ollama "details" object reports: only llama.cpp chat
+// models get one; every other recipe or model type passes 0, which omits the field.
+int64_t ollama_details_context_length(Router* router, ModelManager* model_manager,
+                                      const std::string& model_id, const ModelInfo& info);
+
+// Same, for the /api/ps listing, whose rows carry only a model name, recipe and
+// checkpoint. Returns 0 when the model is not in the registry.
+int64_t ollama_details_context_length_for_loaded(Router* router, ModelManager* model_manager,
+                                                 const std::string& model_id,
+                                                 const std::string& recipe);
+
+} // namespace lemon

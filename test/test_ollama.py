@@ -28,6 +28,7 @@ from utils.server_base import (
     REGISTRY_THROTTLE_RETRY_SECONDS,
     ServerTestBase,
     _auth_headers,
+    get_model_options,
     is_registry_throttle_message,
     model_recipe_options,
     pull_model_with_retry,
@@ -158,6 +159,43 @@ class OllamaTests(ServerTestBase):
             self.assertIn("details", model)
             self.assertIn("digest", model)
 
+    def test_003b_tags_details_context_length(self):
+        """Test /api/tags details carry the same context_length the options endpoint reports."""
+        self.ensure_model_pulled()
+
+        options = get_model_options(ENDPOINT_TEST_MODEL)
+        expected_ctx = options["resolved_ctx_size"]
+        if expected_ctx <= 0:
+            effective_ctx = options["effective"].get("ctx_size", 0)
+            expected_ctx = effective_ctx if effective_ctx > 0 else None
+        self.assertIsNotNone(
+            expected_ctx,
+            f"{ENDPOINT_TEST_MODEL} has no resolvable context size to check",
+        )
+
+        response = requests.get(
+            f"{OLLAMA_BASE_URL}/api/tags",
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(response.status_code, 200)
+        models = response.json().get("models", [])
+        entry = next(
+            (m for m in models if m["name"] == f"{ENDPOINT_TEST_MODEL}:latest"), None
+        )
+        self.assertIsNotNone(entry, f"{ENDPOINT_TEST_MODEL} missing from /api/tags")
+        self.assertIn("context_length", entry["details"])
+        self.assertGreater(entry["details"]["context_length"], 0)
+        # A configured ctx_size must surface verbatim; the auto-tuned estimate is
+        # only a lower bound, so it may come back larger.
+        if options["effective"].get("ctx_size", -1) > 0:
+            self.assertEqual(
+                entry["details"]["context_length"],
+                options["effective"]["ctx_size"],
+                "configured ctx_size must match /api/tags details.context_length",
+            )
+        else:
+            self.assertGreaterEqual(entry["details"]["context_length"], expected_ctx)
+
     def test_004_show(self):
         """Test /api/show returns model info."""
         self.ensure_model_pulled()
@@ -175,6 +213,40 @@ class OllamaTests(ServerTestBase):
         self.assertIn("completion", data["capabilities"])
         self.assertIn("num_ctx", data["parameters"])
         self.assertIn("llamacpp.context_length", data["model_info"])
+
+    def test_004b_show_context_never_negative(self):
+        """Test /api/show reports a concrete context for llama.cpp chat models.
+
+        Ollama clients read `parameters`/`model_info` and reject -1 as unknown
+        (Ziva.sh: "no known context window"), so the value must never be -1
+        even when Lemonade sizes the context automatically."""
+        self.ensure_model_pulled()
+
+        options = get_model_options(ENDPOINT_TEST_MODEL)
+        response = requests.post(
+            f"{OLLAMA_BASE_URL}/api/show",
+            json={"name": ENDPOINT_TEST_MODEL},
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+
+        num_ctx = int(data["parameters"].split()[1])
+        self.assertGreater(
+            num_ctx,
+            0,
+            f"/api/show parameters reported a non-positive num_ctx: {data['parameters']}",
+        )
+        self.assertGreater(data["model_info"]["llamacpp.context_length"], 0)
+
+        # The reported context must be consistent with the options endpoint.
+        effective_ctx = options["effective"].get("ctx_size", -1)
+        if effective_ctx > 0:
+            self.assertEqual(num_ctx, effective_ctx)
+        else:
+            self.assertGreaterEqual(num_ctx, options["resolved_ctx_size"])
+        if "context_length" in data["details"]:
+            self.assertEqual(num_ctx, data["details"]["context_length"])
 
     def test_005_show_not_found(self):
         """Test /api/show returns 404 for non-existent model."""
@@ -375,6 +447,35 @@ class OllamaTests(ServerTestBase):
             model["name"].endswith(":latest"),
             f"Model name should end with ':latest', got: {model['name']}",
         )
+
+    def test_007b_ps_details_context_length(self):
+        """Test /api/ps details carry context_length for a loaded model."""
+        self.ensure_model_pulled()
+
+        # Load a model first so /api/ps has something to return.
+        requests.post(
+            f"{OLLAMA_BASE_URL}/api/chat",
+            json={
+                "model": ENDPOINT_TEST_MODEL,
+                "messages": [{"role": "user", "content": "Hi"}],
+                "stream": False,
+                "options": {"num_predict": 1},
+            },
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+
+        response = requests.get(
+            f"{OLLAMA_BASE_URL}/api/ps",
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(response.status_code, 200)
+        models = response.json().get("models", [])
+        if not models:
+            self.skipTest("No model is loaded to check /api/ps details")
+
+        entry = models[0]
+        self.assertIn("context_length", entry["details"])
+        self.assertGreater(entry["details"]["context_length"], 0)
 
     def test_008_pull_streaming_progress(self):
         """Test /api/pull streams NDJSON progress with digest field."""
