@@ -28,13 +28,16 @@ int64_t ollama_details_context_length(Router* router, ModelManager* model_manage
                                       const std::string& model_id, const ModelInfo& info);
 
 // Same, for the /api/ps listing, whose rows carry a model name, recipe,
-// checkpoint and the captured instance's own recipe options. `loaded_options`
-// answers first so a row cannot pair one load's checkpoint with a successor's
-// context size; the resolver's fallbacks run only when it holds no positive
-// ctx_size. Returns 0 when nothing knows the context.
+// checkpoint, type and the captured instance's own recipe options. The field is
+// emitted only for "llm" rows (the captured type string, as produced by
+// model_type_to_string). `loaded_options` answers first so a row cannot pair one
+// load's checkpoint with a successor's context size; the resolver's fallbacks run
+// only when it holds no positive ctx_size. Returns 0 when nothing knows the
+// context.
 int64_t ollama_details_context_length_for_loaded(Router* router, ModelManager* model_manager,
                                                  const std::string& model_id,
                                                  const std::string& recipe,
+                                                 const std::string& loaded_type,
                                                  const nlohmann::json& loaded_options);
 
 } // namespace lemon
