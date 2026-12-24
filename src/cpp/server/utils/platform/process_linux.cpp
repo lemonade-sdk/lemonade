@@ -1,3 +1,4 @@
+#include <lemon/load_recovery.h>
 #include <lemon/utils/linux_processes.h>
 #include <lemon/utils/process_platform.h>
 #include <lemon/utils/aixlog.hpp>
@@ -24,6 +25,7 @@
 #include <thread>
 #include <chrono>
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 
 #include <sys/prctl.h>
@@ -318,9 +320,11 @@ pid_t LinuxProcessPlatform::spawn_process(
 
         execvp(executable.c_str(), argv_ptrs.data());
 
-        // If execvp returns, it failed
+        // If execvp returns, it failed. Exit like a shell does, so that the
+        // parent can tell a program that cannot run from one that ran and failed.
+        const int exit_code = lemon::spawn_failure_exit_code(errno);
         std::cerr << "Failed to execute: " << executable << std::endl;
-        _exit(1);
+        _exit(exit_code);
     }
 
     return pid;

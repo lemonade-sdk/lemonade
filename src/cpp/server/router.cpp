@@ -16,6 +16,7 @@
 #include "lemon/chat_context.h"
 #include "lemon/parallel_requests.h"
 #include "lemon/error_types.h"
+#include "lemon/load_recovery.h"
 #include "lemon/model_types.h"
 #include "lemon/recipe_options.h"
 #include "lemon/auto_tune.h"
@@ -30,6 +31,7 @@
 #include <queue>
 #include <stdexcept>
 #include <thread>
+#include <typeinfo>
 #include "lemon/utils/aixlog.hpp"
 #include "lemon/global_vram_monitor.h"
 #include "lemon/eviction_engine.h"
@@ -903,6 +905,28 @@ void Router::evict_all_servers() {
                          << loaded_servers_.size() << std::endl;
 }
 
+std::vector<std::string> Router::evict_for_load_retry() {
+    // load_mutex_ is held, so these pointers stay valid until evict_server()
+    // releases the one it is given.
+    std::vector<WrappedServer*> servers;
+    std::vector<ResidentModel> residents;
+    for (const auto& server : loaded_servers_) {
+        servers.push_back(server.get());
+        residents.push_back({server->is_pinned(), server->is_busy()});
+    }
+
+    std::vector<std::string> unloaded;
+    for (const std::size_t i : load_recovery_victims(residents)) {
+        const std::string name = servers[i]->get_model_name();
+        LOG(WARNING, "Router") << "Load failed; unloading idle model " << name << " to retry" << std::endl;
+        evict_server(servers[i], EVICTION_TIMEOUT);
+        const bool gone = std::none_of(loaded_servers_.begin(), loaded_servers_.end(),
+                                       [&](const auto& server) { return server.get() == servers[i]; });
+        if (gone) unloaded.push_back(name);
+    }
+    return unloaded;
+}
+
 void Router::simulate_vram_pressure(double pct) {
     if (vram_monitor_) {
         vram_monitor_->simulate_pressure(pct);
@@ -1310,6 +1334,7 @@ void Router::load_model(const std::string& model_name,
         LOG(DEBUG, "Router") << "Starting backend (this may take a moment)..." << std::endl;
         bool load_success = false;
         bool unrecoverable_config = false;
+        bool cannot_start = false;
         std::string error_message;
         auto load_start = std::chrono::steady_clock::now();
 
@@ -1330,6 +1355,11 @@ void Router::load_model(const std::string& model_name,
             error_message = e.what();
             load_success = false;
             unrecoverable_config = true;
+            LOG(ERROR, "Router") << "Backend load failed: " << error_message << std::endl;
+        } catch (const BackendStartException& e) {
+            error_message = e.what();
+            load_success = false;
+            cannot_start = is_permanent_start_failure(e.exit_code());
             LOG(ERROR, "Router") << "Backend load failed: " << error_message << std::endl;
         } catch (const std::exception& e) {
             error_message = e.what();
@@ -1423,11 +1453,20 @@ void Router::load_model(const std::string& model_name,
                 throw std::runtime_error(error_message);
             }
 
-            // Nuclear option: evict all models and retry
-            LOG(WARNING, "Router") << "Load failed with non-file-not-found error, "
-                      << "evicting all models and retrying..." << std::endl;
+            if (cannot_start) {
+                LOG(ERROR, "Router") << "Backend cannot run on this machine, NOT evicting more models or retrying"
+                                     << std::endl;
+                throw std::runtime_error(error_message);
+            }
 
-            evict_all_servers();
+            // Retry once with more memory. Pinned models and models that are
+            // answering a request stay.
+            const std::vector<std::string> unloaded = evict_for_load_retry();
+            if (unloaded.empty()) {
+                LOG(ERROR, "Router") << "Load failed and no idle, unpinned model could be unloaded; not retrying"
+                                     << std::endl;
+                throw std::runtime_error(error_message);
+            }
 
             // The eviction freed memory the first auto-tune could not count.
             if (ctx_size_auto) {
@@ -1495,6 +1534,14 @@ void Router::load_model(const std::string& model_name,
                 load_cv_.notify_all();
 
                 LOG(ERROR, "Router") << "Retry also failed: " << retry_error.what() << std::endl;
+                // Typed errors (a wrong setting, for example) pass unchanged.
+                if (dynamic_cast<const BackendStartException*>(&retry_error) ||
+                    typeid(retry_error) == typeid(std::runtime_error)) {
+                    std::string names;
+                    for (const auto& name : unloaded) names += (names.empty() ? "" : ", ") + name;
+                    rethrow_start_failure(retry_error, std::string(retry_error.what()) +
+                                                           ". Unloaded to make room: " + names);
+                }
                 throw;
             }
         }

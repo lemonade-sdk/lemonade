@@ -1,3 +1,5 @@
+#include <lemon/error_types.h>
+#include <lemon/load_recovery.h>
 #include <lemon/utils/process_platform.h>
 #include <lemon/utils/aixlog.hpp>
 
@@ -251,7 +253,10 @@ ProcessHandle MacOSProcessPlatform::spawn(
             close(stderr_pipe[0]);
             close(stderr_pipe[1]);
         }
-        throw std::runtime_error(std::string("posix_spawn failed: ") + strerror(spawn_rc));
+        const int exit_code = lemon::spawn_failure_exit_code(spawn_rc);
+        throw lemon::BackendStartException(lemon::BackendStartException::describe(executable, exit_code) +
+                                               ": posix_spawn failed: " + strerror(spawn_rc),
+                                           exit_code);
     }
 
     handle.pid = pid;
