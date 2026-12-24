@@ -377,6 +377,37 @@ std::map<std::string, HfFileMetadata> select_metadata(
     return selected;
 }
 
+static bool previous_hf_file_reusable(
+    const std::string& repo_id,
+    const std::string& filename,
+    const fs::path& previous_snapshot,
+    const std::map<std::string, HfFileMetadata>& current_metadata,
+    const std::map<std::string, HfFileMetadata>& previous_metadata) {
+    const std::string key = hf_file_metadata_key(repo_id, filename);
+    auto current_it = current_metadata.find(key);
+    auto previous_it = previous_metadata.find(key);
+    if (current_it == current_metadata.end() || previous_it == previous_metadata.end() ||
+        !current_it->second.has_content_id() || !previous_it->second.has_content_id() ||
+        current_it->second.content_id != previous_it->second.content_id) {
+        return false;
+    }
+
+    fs::path previous_file = previous_snapshot / path_from_utf8(filename);
+    fs::path previous_partial = path_from_utf8(path_to_utf8(previous_file) + ".partial");
+    std::error_code ec;
+    if (!fs::is_regular_file(previous_file, ec) || safe_exists(previous_partial)) {
+        return false;
+    }
+
+    if (current_it->second.size > 0) {
+        const auto previous_size = fs::file_size(previous_file, ec);
+        if (ec || previous_size != current_it->second.size) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool can_reuse_previous_hf_snapshot(
     const std::string& repo_id,
     const std::vector<std::string>& selected_files,
@@ -388,31 +419,60 @@ bool can_reuse_previous_hf_snapshot(
     }
 
     for (const auto& filename : selected_files) {
-        const std::string key = hf_file_metadata_key(repo_id, filename);
-        auto current_it = current_metadata.find(key);
-        auto previous_it = previous_metadata.find(key);
-        if (current_it == current_metadata.end() || previous_it == previous_metadata.end() ||
-            !current_it->second.has_content_id() || !previous_it->second.has_content_id() ||
-            current_it->second.content_id != previous_it->second.content_id) {
+        if (!previous_hf_file_reusable(repo_id, filename, previous_snapshot, current_metadata,
+                                       previous_metadata)) {
             return false;
-        }
-
-        fs::path previous_file = previous_snapshot / path_from_utf8(filename);
-        fs::path previous_partial = path_from_utf8(path_to_utf8(previous_file) + ".partial");
-        std::error_code ec;
-        if (!fs::is_regular_file(previous_file, ec) || safe_exists(previous_partial)) {
-            return false;
-        }
-
-        if (current_it->second.size > 0) {
-            const auto previous_size = fs::file_size(previous_file, ec);
-            if (ec || previous_size != current_it->second.size) {
-                return false;
-            }
         }
     }
 
     return true;
+}
+
+std::vector<std::string> unchanged_previous_hf_files(
+    const std::string& repo_id,
+    const std::vector<std::string>& selected_files,
+    const fs::path& previous_snapshot,
+    const std::map<std::string, HfFileMetadata>& current_metadata,
+    const std::map<std::string, HfFileMetadata>& previous_metadata) {
+    std::vector<std::string> unchanged;
+    if (repo_id.empty() || previous_snapshot.empty() || !safe_exists(previous_snapshot)) {
+        return unchanged;
+    }
+    for (const auto& filename : selected_files) {
+        if (previous_hf_file_reusable(repo_id, filename, previous_snapshot, current_metadata,
+                                      previous_metadata)) {
+            unchanged.push_back(filename);
+        }
+    }
+    return unchanged;
+}
+
+std::size_t link_previous_hf_files(const fs::path& previous_snapshot,
+                                   const fs::path& new_snapshot,
+                                   const std::vector<std::string>& files,
+                                   std::vector<fs::path>* created) {
+    std::size_t linked = 0;
+    for (const auto& filename : files) {
+        const fs::path source = previous_snapshot / path_from_utf8(filename);
+        const fs::path target = new_snapshot / path_from_utf8(filename);
+        std::error_code ec;
+        if (fs::exists(target, ec)) {
+            if (fs::equivalent(source, target, ec) && !ec) ++linked;
+            continue;
+        }
+        const fs::path content = fs::canonical(source, ec);
+        if (ec) {
+            continue;
+        }
+        fs::create_directories(target.parent_path(), ec);
+        ec.clear();
+        fs::create_hard_link(content, target, ec);
+        if (!ec) {
+            ++linked;
+            if (created != nullptr) created->push_back(target);
+        }
+    }
+    return linked;
 }
 
 static HfFileMetadata hf_file_metadata_from_tree_file(const nlohmann::json& file) {

@@ -455,6 +455,7 @@ The following options are available depending on the recipe being used:
 |--------|-------------|---------|
 | `--thenoise BACKEND` | TheNoise backend to use | Auto-detected |
 | `--thenoise-device DEVICES` | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically | `""` |
+| `--thenoise-args ARGS` | Custom arguments to pass to thenoise serve (must not conflict with managed args) | `""` |
 
 #### DwarfStar4 (`ds4` recipe)
 
@@ -481,7 +482,7 @@ The following options are available depending on the recipe being used:
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--ctx-size SIZE` | Context size for the model | auto |
-| `--gufo-args ARGS` | Custom arguments to pass to gufo serve llm | `""` |
+| `--gufo-args ARGS` | Custom arguments to pass to gufo serve | `""` |
 | `--parallel-requests SIZE` | Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required | `0` |
 
 #### ThinkSound (`thinksound` recipe)

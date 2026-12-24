@@ -943,24 +943,35 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         return;
     }
 
-    InstallParams params;
-    try {
-        params = get_install_params(recipe, resolved_backend);
-    } catch (const NetworkException& e) {
-        if (force || !has_existing_backend) throw;
+    auto try_reuse_pinned_on_metadata_failure = [&](const NetworkException& e,
+                                                    bool committed) -> bool {
+        if (committed || force || !has_existing_backend) return false;
         const auto pinned = get_version_from_config(recipe, resolved_backend);
         if (!can_reuse_pinned_backend(
                 backends::BackendUtils::get_bin_config_value(recipe, resolved_backend), pinned,
                 read_version_file(backends::BackendUtils::get_installed_version_file(*spec, resolved_backend))) ||
             !backends::ops_for(recipe)->check_install(resolved_backend, true).installed) {
-            throw;
+            return false;
         }
         LOG(WARNING, "BackendManager")
             << "Release metadata for " << recipe << ":" << resolved_backend
             << " is unavailable (" << e.what() << "); using complete installed version "
             << pinned << std::endl;
         report_backend_ready(recipe, resolved_backend, progress_cb);
-        return;
+        return true;
+    };
+
+    InstallParams params;
+    try {
+        params = get_install_params(recipe, resolved_backend);
+        if (params.url.empty() && spec->resolve_asset_fn &&
+            params.filename.find('*') != std::string::npos) {
+            params.filename = spec->resolve_asset_fn(
+                resolved_backend, params.version, params.filename);
+        }
+    } catch (const NetworkException& e) {
+        if (try_reuse_pinned_on_metadata_failure(e, /*committed=*/false)) return;
+        throw;
     }
 
     // Check if we need to download additional runtime components after the main backend.
@@ -1167,6 +1178,13 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             complete_progress.complete = true;
             progress_cb(complete_progress);
         }
+    } catch (const NetworkException& e) {
+        if (try_reuse_pinned_on_metadata_failure(e, backend_committed)) return;
+        if (!backend_install_dir_existed_before) {
+            std::error_code cleanup_ec;
+            fs::remove_all(backend_install_dir, cleanup_ec);
+        }
+        throw;
     } catch (const std::exception& e) {
         if (handle_install_failure(e.what())) return;
         // Only a plain failure gets the hint: a derived type may be matched by a
@@ -1296,6 +1314,9 @@ std::string BackendManager::get_download_filename(const std::string& recipe, con
     try {
         std::string resolved_backend = normalize_backend_name(recipe, backend);
         auto params = get_install_params(recipe, resolved_backend);
+        if (params.filename.find('*') != std::string::npos) {
+            return "";
+        }
         return params.filename;
     } catch (...) {
         return "";
@@ -1321,7 +1342,9 @@ BackendManager::BackendEnrichment BackendManager::get_backend_enrichment(const s
         } else if (!params.repo.empty()) {
             result.release_url = "https://github.com/" + params.repo + "/releases/tag/" + params.version;
         }
-        result.download_filename = params.filename;
+        if (params.filename.find('*') == std::string::npos) {
+            result.download_filename = params.filename;
+        }
         result.version = params.version;
     } catch (...) {}
     return result;

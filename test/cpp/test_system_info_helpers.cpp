@@ -33,8 +33,11 @@ using lemon::system_info_detail::hip_visible_device;
 using lemon::system_info_detail::kfd_gpu_nodes;
 using lemon::system_info_detail::kfd_gpu_properties;
 using lemon::system_info_detail::kfd_pci_bus_id;
+using lemon::system_info_detail::linux_drm_device_assignment;
 using lemon::system_info_detail::parse_hip_probe_output;
+using lemon::system_info_detail::parse_linux_device_assignment;
 using lemon::system_info_detail::rocm_uuid;
+using lemon::system_info_detail::windows_adapter_assignment;
 using lemon::system_info_detail::nvidia_driver_older_than;
 using lemon::system_info_detail::nvidia_driver_version_from_windows;
 using lemon::system_info_detail::rocm_device_memory_from_sysfs;
@@ -875,6 +878,37 @@ int main() {
                                cuda_min_driver_version("llamacpp", "vulkan", "windows"), "");
     failures += !expect_string("Other CUDA backends have no minimum yet",
                                cuda_min_driver_version("sd-cpp", "cuda", "windows"), "");
+
+    failures += !expect_string("Linux sysfs dev attribute formats HAL assignment",
+                               parse_linux_device_assignment("226:128\n"), "linux_device:226:128");
+    failures += !expect_string("Linux sysfs dev attribute handles CRLF and no newline",
+                               parse_linux_device_assignment("226:129\r\n"), "linux_device:226:129");
+    failures += !expect_string("Linux sysfs dev rejects negative major",
+                               parse_linux_device_assignment("-1:128\n"), "");
+    failures += !expect_string("Linux sysfs dev rejects trailing garbage",
+                               parse_linux_device_assignment("226:128x\n"), "");
+    failures += !expect_string("Linux sysfs dev rejects uint32 overflow",
+                               parse_linux_device_assignment("226:4294967296\n"), "");
+    failures += !expect_string("Linux sysfs dev rejects missing colon",
+                               parse_linux_device_assignment("226\n"), "");
+    {
+        FakeSysfs sysfs("drm_assignment");
+        fs::create_directories(sysfs.drm() / "renderD129");
+        std::ofstream(sysfs.drm() / "renderD129" / "dev") << "226:129\n";
+        failures += !expect_string("DRM render minor resolves HAL assignment from sysfs",
+                                   linux_drm_device_assignment(sysfs.drm(), "129"),
+                                   "linux_device:226:129");
+        failures += !expect_string("Missing DRM render minor returns empty assignment",
+                                   linux_drm_device_assignment(sysfs.drm(), "130"), "");
+        failures += !expect_string("Non-numeric DRM render minor is rejected",
+                                   linux_drm_device_assignment(sysfs.drm(), "../129"), "");
+    }
+    failures += !expect_string("Windows LUID formats HAL assignment without 0x prefix",
+                               windows_adapter_assignment(0x00000001, 0x000123ab, 0),
+                               "windows_adapter:00000001000123ab:0");
+    failures += !expect_string("Windows negative HighPart encodes unsigned upper 32 bits",
+                               windows_adapter_assignment(-1, 0x76543210, 2),
+                               "windows_adapter:ffffffff76543210:2");
 
     std::printf("\n%d failures\n", failures);
     return failures == 0 ? 0 : 1;

@@ -1814,6 +1814,20 @@ bool Router::is_model_loaded(const std::string& model_name) const {
     return server != nullptr && server->is_backend_alive();
 }
 
+std::optional<Router::RunningAutoContext> Router::running_auto_context(
+    const std::string& model_name, const RecipeOptions& requested_options) const {
+    std::lock_guard<std::mutex> lock(load_mutex_);
+    const auto* server = find_server_by_model_name(resolve_model_name(model_name));
+    if (server == nullptr || !server->is_backend_alive() || !server->ctx_size_is_auto()) {
+        return std::nullopt;
+    }
+    const json ctx_size = server->get_recipe_options().get_option("ctx_size");
+    if (!ctx_size.is_number_integer() || ctx_size.get<int64_t>() <= 0) return std::nullopt;
+    return RunningAutoContext{ctx_size.get<int64_t>(),
+                              !should_reload_for_option_change(*server, requested_options,
+                                                               requested_options.get_recipe())};
+}
+
 RecipeOptions Router::resolve_effective_options(const ModelInfo& model_info,
                                                 const RecipeOptions& request_options) const {
     const std::string backend_option = model_info.recipe + "_backend";
