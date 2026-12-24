@@ -41,7 +41,8 @@ const RouteArg kReferences{"references", ArgIn::JsonBody,
                            false, Support::Available,
                            "Media the clip is conditioned on. Each item has `media`, a file as raw base64, and "
                            "an optional `role`: `first_frame` or `last_frame` (an image the clip starts or ends "
-                           "on; both need the `image-to-video` label, and `last_frame` also needs a first frame), "
+                           "on; `first_frame` needs the `image-to-video` label, `last_frame` needs `flf-to-video` "
+                           "and a first frame), "
                            "`control` (a source video the clip follows; needs the `video-edit` label, or "
                            "`ref-to-video` on TheNoise, which takes it as the first reference) or `reference` (the "
                            "default: what the clip should look like; needs the `ref-to-video` label). On TheNoise, "

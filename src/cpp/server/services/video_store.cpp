@@ -401,8 +401,10 @@ std::string check_model_inputs(const nlohmann::json& request, const std::string&
     };
     const bool image = (request.contains("image") && !request["image"].is_null()) ||
                        request.contains("image_file") || has_role(request, "first_frame");
-    if ((image || has_role(request, "last_frame")) && !has("image-to-video"))
+    if (image && !has("image-to-video"))
         return "model '" + model + "' must be an available video model with the image-to-video label";
+    if (has_role(request, "last_frame") && !has("flf-to-video"))
+        return "model '" + model + "' takes no last_frame; it needs the flf-to-video label";
     const bool thenoise = recipe == "thenoise";
     // TheNoise takes a control video as its first reference.
     const char* control_label = thenoise ? "ref-to-video" : "video-edit";
