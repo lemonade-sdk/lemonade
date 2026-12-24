@@ -48,8 +48,14 @@ int64_t ollama_details_context_length(Router* router, ModelManager* model_manage
 int64_t ollama_details_context_length_for_loaded(Router* router, ModelManager* model_manager,
                                                  const std::string& model_id,
                                                  const std::string& recipe,
+                                                 const std::string& loaded_type,
                                                  const json& loaded_options) {
     if (recipe != "llamacpp") {
+        return 0;
+    }
+    // The captured type answers first, matching the tags/show gate: a loaded
+    // non-chat model never emits the field even with a positive ctx_size.
+    if (loaded_type != model_type_to_string(ModelType::LLM)) {
         return 0;
     }
     // The captured instance's own options answer first, so a row never pairs
@@ -58,11 +64,15 @@ int64_t ollama_details_context_length_for_loaded(Router* router, ModelManager* m
     if (ctx_json.is_number() && ctx_json.get<int64_t>() > 0) {
         return ctx_json.get<int64_t>();
     }
-    if (!model_manager->model_exists(model_id)) {
+    // One snapshot answers both the existence check and the metadata read, so a
+    // concurrent removal cannot fail the whole listing with "Model not found".
+    const std::string canonical =
+        model_manager->resolve_alias(model_id).value_or(model_id);
+    const auto info = model_manager->store().find(canonical);
+    if (!info) {
         return 0;
     }
-    return ollama_details_context_length(router, model_manager, model_id,
-                                         model_manager->get_model_info(model_id));
+    return ollama_details_context_length(router, model_manager, model_id, *info);
 }
 
 } // namespace lemon
