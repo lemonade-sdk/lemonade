@@ -1062,13 +1062,16 @@ BenchRunResult run_single_bench_textgen(lemonade::LemonadeClient& client,
 
         result.tps = timing_value(timings, "predicted_per_second");
         if (result.tps <= 0) result.tps = timing_value(usage, "decoding_speed_tps");
-        const int timed_tokens = predicted > 0 ? predicted : result.output_tokens;
-        if (result.tps <= 0 && predicted_ms > 0 && timed_tokens > 0)
+        int timed_tokens = predicted > 0 ? predicted : result.output_tokens;
+        if (result.output_tokens > 0) timed_tokens = std::min(timed_tokens, result.output_tokens);
+        // A one-token reply has no decode interval; llama.cpp clamps predicted_ms
+        // to 1 us, which would turn this into 1e6 tok/s.
+        if (result.tps <= 0 && predicted_ms > 0 && timed_tokens > 1)
             result.tps = timed_tokens * 1000.0 / predicted_ms;
         if (result.tps > 0) {
             result.tps_method = "backend";
         } else {
-            result.tps = stream_timing.decode_tps(result.output_tokens);
+            result.tps = stream_timing.decode_tps(timed_tokens);
             if (result.tps > 0) result.tps_method = "client_arrival_estimate";
         }
 

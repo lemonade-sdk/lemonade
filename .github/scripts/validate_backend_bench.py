@@ -47,6 +47,9 @@ THRESHOLDS = {
     "tps_critical": -0.15,
     "ttft_warn": +0.10,
 }
+# Pre-fix bench runs divided a one-token reply by the clamped 1 us decode
+# interval, producing exactly this TPS value.
+LEGACY_CLAMPED_TPS = 1_000_000.0
 
 
 # ---------------------------------------------------------------------------
@@ -543,16 +546,23 @@ def run_bench(
 # ---------------------------------------------------------------------------
 
 
-def find_previous_result(results_dir: Path, fork_id: str, model: str) -> Path | None:
+def find_previous_results(
+    results_dir: Path, fork_id: str, model: str, limit: int = 5
+) -> list[Path]:
     model_dir = results_dir / fork_id / model
     if not model_dir.exists():
-        return None
+        return []
     runs = sorted(
         [p for p in model_dir.glob("run-*.json") if "regression" not in p.name],
-        key=lambda p: p.stat().st_mtime,
+        key=lambda p: p.name,
         reverse=True,
     )
-    return runs[1] if len(runs) > 1 else None
+    return runs[:limit]
+
+
+def find_previous_result(results_dir: Path, fork_id: str, model: str) -> Path | None:
+    runs = find_previous_results(results_dir, fork_id, model, limit=1)
+    return runs[0] if runs else None
 
 
 def bench_models(data: dict, model: str | None = None) -> list[dict]:
@@ -586,10 +596,26 @@ def prefill_tps_mean(scenario: dict) -> float | None:
     return metric.get("mean") if isinstance(metric, dict) else metric
 
 
-def check_regression(
-    current: dict, previous: dict, fork_id: str, model: str
-) -> list[dict]:
+def _measurable_metric(scenario: dict, metric: str) -> bool:
+    block = scenario.get(metric)
+    if not isinstance(block, dict):
+        return False
+    method = block.get("method")
+    if not isinstance(method, str) or not method or method == "mixed":
+        return False
+    mean = block.get("mean")
+    return type(mean) in (int, float) and 0 < mean < float("inf")
+
+
+def check_regression_detail(
+    current: dict,
+    previous: dict,
+    fork_id: str,
+    model: str,
+    older: list[dict] | tuple[dict, ...] = (),
+) -> tuple[list[dict], list[dict]]:
     alerts = []
+    unavailable = []
 
     def by_backend_scenario(data):
         out = {}
@@ -623,27 +649,75 @@ def check_regression(
             return None
         return means
 
+    def baseline_usable(previous_scenario, metric):
+        if metric != "tps":
+            return True
+        # Pre-fix runs derived a one-token TPS estimate from a clamped decode
+        # duration and labeled it "backend"; never compare against it. A
+        # one-token aggregate with real multi-token samples stays usable, so
+        # judge by the statistics rather than the first sample's token count.
+        tps = previous_scenario.get("tps")
+        if isinstance(tps, dict):
+            for stat in ("min", "max", "mean", "p50", "p95"):
+                value = tps.get(stat)
+                if type(value) in (int, float) and value >= LEGACY_CLAMPED_TPS:
+                    return False
+        return True
+
+    prev_layers = [by_backend_scenario(p) for p in (previous, *older)]
     curr_scenarios = by_backend_scenario(current)
-    prev_scenarios = by_backend_scenario(previous)
     for key, (curr_version, curr_sc) in curr_scenarios.items():
-        if key not in prev_scenarios:
-            continue
-        prev_version, prev_sc = prev_scenarios[key]
-        if (
-            type(curr_version) is not int
-            or type(prev_version) is not int
-            or curr_version != prev_version
-        ):
-            continue
+        if type(curr_version) is int:
+            baseline_scs = [
+                layer[key][1]
+                for layer in prev_layers
+                if key in layer
+                and type(layer[key][0]) is int
+                and layer[key][0] == curr_version
+            ]
+        else:
+            baseline_scs = []
         sc_name = key[-1]
-        if tps := metric_means(curr_sc, prev_sc, "tps"):
-            curr_tps, prev_tps = tps
-            delta = (curr_tps - prev_tps) / prev_tps
-            sev = (
-                "CRITICAL"
-                if delta <= THRESHOLDS["tps_critical"]
-                else "WARN" if delta <= THRESHOLDS["tps_warn"] else None
-            )
+        for metric in ("tps", "ttft_ms"):
+            if not _measurable_metric(curr_sc, metric):
+                unavailable.append(
+                    {
+                        "fork_id": fork_id,
+                        "model": model,
+                        "scenario": sc_name,
+                        "metric": metric,
+                        "reason": "current measurement missing",
+                    }
+                )
+                continue
+            means = None
+            for baseline_sc in baseline_scs:
+                if not baseline_usable(baseline_sc, metric):
+                    continue
+                means = metric_means(curr_sc, baseline_sc, metric)
+                if means:
+                    break
+            if not means:
+                unavailable.append(
+                    {
+                        "fork_id": fork_id,
+                        "model": model,
+                        "scenario": sc_name,
+                        "metric": metric,
+                        "reason": "no comparable baseline measurement",
+                    }
+                )
+                continue
+            curr_val, prev_val = means
+            delta = (curr_val - prev_val) / prev_val
+            if metric == "tps":
+                sev = (
+                    "CRITICAL"
+                    if delta <= THRESHOLDS["tps_critical"]
+                    else "WARN" if delta <= THRESHOLDS["tps_warn"] else None
+                )
+            else:
+                sev = "WARN" if delta >= THRESHOLDS["ttft_warn"] else None
             if sev:
                 alerts.append(
                     {
@@ -651,28 +725,23 @@ def check_regression(
                         "fork_id": fork_id,
                         "model": model,
                         "scenario": sc_name,
-                        "metric": "tps",
+                        "metric": metric,
                         "delta_pct": round(delta * 100, 2),
-                        "prev": round(prev_tps, 2),
-                        "curr": round(curr_tps, 2),
+                        "prev": round(prev_val, 2),
+                        "curr": round(curr_val, 2),
                     }
                 )
-        if ttft := metric_means(curr_sc, prev_sc, "ttft_ms"):
-            curr_ttft, prev_ttft = ttft
-            delta = (curr_ttft - prev_ttft) / prev_ttft
-            if delta >= THRESHOLDS["ttft_warn"]:
-                alerts.append(
-                    {
-                        "severity": "WARN",
-                        "fork_id": fork_id,
-                        "model": model,
-                        "scenario": sc_name,
-                        "metric": "ttft_ms",
-                        "delta_pct": round(delta * 100, 2),
-                        "prev": round(prev_ttft, 2),
-                        "curr": round(curr_ttft, 2),
-                    }
-                )
+    return alerts, unavailable
+
+
+def check_regression(
+    current: dict,
+    previous: dict,
+    fork_id: str,
+    model: str,
+    older: list[dict] | tuple[dict, ...] = (),
+) -> list[dict]:
+    alerts, _ = check_regression_detail(current, previous, fork_id, model, older)
     return alerts
 
 
@@ -681,8 +750,11 @@ def update_leaderboard(
 ) -> None:
     for br in backend_results(result, model):
         for sc in br.get("scenarios", []):
-            tps_mean = sc.get("tps", {}).get("mean")
-            if tps_mean is None:
+            tps_block = sc.get("tps") or {}
+            ttft_block = sc.get("ttft_ms") or {}
+            tps_mean = tps_block.get("mean")
+            ttft_mean = ttft_block.get("mean")
+            if tps_mean is None and ttft_mean is None:
                 continue
             key = f"{model}|{sc['name']}"
             entry = {
@@ -694,9 +766,12 @@ def update_leaderboard(
                 "fork_version": version,
                 "rocm_version": result.get("rocm_version"),
                 "backend": br.get("backend"),
-                "tps_mean": round(tps_mean, 2),
-                "tps_p95": round(sc.get("tps", {}).get("p95", 0), 2),
-                "ttft_ms_mean": round(sc.get("ttft_ms", {}).get("mean", 0), 2),
+                "tps_mean": round(tps_mean, 2) if tps_mean is not None else None,
+                "tps_p95": (
+                    round(tps_block.get("p95", 0), 2) if tps_mean is not None else None
+                ),
+                "ttft_ms_mean": round(ttft_mean, 2) if ttft_mean is not None else 0,
+                "ranked": tps_mean is not None,
                 "pp_tps": prefill_tps_mean(sc),
                 "vram_peak_gb": sc.get("vram_peak_gb"),
                 "timestamp": result.get("timestamp"),
@@ -706,7 +781,10 @@ def update_leaderboard(
                 e for e in leaderboard[key] if e["fork_id"] != fork["fork_id"]
             ]
             leaderboard[key].append(entry)
-            leaderboard[key].sort(key=lambda e: e["tps_mean"], reverse=True)
+            leaderboard[key].sort(
+                key=lambda e: (e["tps_mean"] is not None, e["tps_mean"] or 0.0),
+                reverse=True,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -781,6 +859,7 @@ def main() -> int:
 
     leaderboard: dict = {}
     all_alerts: list = []
+    all_unavailable: list = []
     run_summary: list = []
 
     # --download-only: just fetch binaries, exit before bench (used before lemond starts)
@@ -904,7 +983,8 @@ def main() -> int:
                 f"\n  Model: {model} (--auto-pull enabled, first run may download weights)"
             )
             run_file = output_dir / fork_id / model / f"run-{timestamp}.json"
-            prev_result = find_previous_result(output_dir, fork_id, model)
+            prev_results = find_previous_results(output_dir, fork_id, model)
+            prev_result = prev_results[0] if prev_results else None
 
             result = run_bench(
                 fork,
@@ -925,16 +1005,31 @@ def main() -> int:
                 continue
 
             alerts = []
+            unavailable = []
             if prev_result and prev_result.exists():
                 with open(prev_result) as f:
                     previous = json.load(f)
-                alerts = check_regression(result, previous, fork_id, model)
+                older = []
+                for older_path in prev_results[1:]:
+                    try:
+                        older.append(json.loads(older_path.read_text()))
+                    except Exception:
+                        continue
+                alerts, unavailable = check_regression_detail(
+                    result, previous, fork_id, model, older
+                )
                 all_alerts.extend(alerts)
+                all_unavailable.extend(unavailable)
 
             for a in alerts:
                 print(
                     f"    [{a['severity']}] {a['scenario']} {a['metric']}: "
                     f"{a['prev']} → {a['curr']} ({a['delta_pct']:+.1f}%)"
+                )
+            for u in unavailable:
+                print(
+                    f"    [UNAVAILABLE] {u['scenario']} {u['metric']}: "
+                    f"{u['reason']}"
                 )
 
             update_leaderboard(leaderboard, fork, version, model, result)
@@ -946,9 +1041,10 @@ def main() -> int:
                     "status": (
                         "CRITICAL"
                         if any(a["severity"] == "CRITICAL" for a in alerts)
-                        else "WARN" if alerts else "OK"
+                        else "WARN" if alerts else "INCOMPLETE" if unavailable else "OK"
                     ),
                     "alerts": alerts,
+                    "unavailable": unavailable,
                     "result_file": str(run_file),
                 }
             )
@@ -977,6 +1073,7 @@ def main() -> int:
                     "run_timestamp": timestamp,
                     "summary": run_summary,
                     "alerts": all_alerts,
+                    "unavailable": all_unavailable,
                     "has_critical": any(
                         a["severity"] == "CRITICAL" for a in all_alerts
                     ),
@@ -990,7 +1087,10 @@ def main() -> int:
     print("SUMMARY")
     criticals = [a for a in all_alerts if a["severity"] == "CRITICAL"]
     warns = [a for a in all_alerts if a["severity"] == "WARN"]
-    print(f"  CRITICAL: {len(criticals)}  WARN: {len(warns)}")
+    print(
+        f"  CRITICAL: {len(criticals)}  WARN: {len(warns)}  "
+        f"UNAVAILABLE: {len(all_unavailable)}"
+    )
     for a in criticals:
         print(
             f"  !! {a['fork_id']} / {a['model']} / {a['scenario']} "
@@ -1000,6 +1100,9 @@ def main() -> int:
     if criticals:
         print("\nCRITICAL regressions detected — exit 1")
         return 1
+    if all_unavailable:
+        print("\nValidation incomplete — some comparisons were unavailable.")
+        return 0
     print("\nAll checks passed.")
     return 0
 
