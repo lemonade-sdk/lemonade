@@ -59,8 +59,8 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `llamacpp` | nathanw | guest | container | linux | amd_gpu (gfx1151) |
 | `llamacpp` | halobox | guest | container | linux | amd_gpu (gfx1151) |
 | `llamacpp-hrx` | hrx | experimental | native | linux | amd_gpu (gfx1100, gfx1150, gfx1151) |
-| `loom` | system | experimental | native | linux | amd_gpu |
-| `loom` | hrx | experimental | native | linux, windows | amd_gpu |
+| `loom` | system | experimental | native | linux, macos | amd_gpu |
+| `loom` | hrx | experimental | native | linux, macos, windows | amd_gpu |
 | `moonshine` | cpu | core | python | windows | cpu (x86_64) |
 | `moonshine` | cpu | core | python | linux | cpu (arm64, x86_64) |
 | `moonshine` | cpu | core | python | macos | cpu (arm64) |
