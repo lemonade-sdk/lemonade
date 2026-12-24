@@ -504,7 +504,7 @@ static const std::map<std::string, std::string> DEVICE_FAMILY_NAMES = {
     {"gfx942", "AMD Instinct MI300X / MI300A (CDNA3)"},
     {"gfx950", "AMD Instinct MI350X / MI355X (CDNA4)"},
     {"gfx103X", "Radeon RX 6000 series (RDNA2)"},
-    {"gfx110X", "Radeon RX 7000 series (RDNA3)"},
+    {"gfx110X", "Radeon RX 7000 series / 780M/760M/740M (RDNA3)"},
     {"gfx1150", "Radeon 880M/890M (Strix Point)"},
     {"gfx1151", "Radeon 8050S/8060S (Strix Halo)"},
     {"gfx1152", "Radeon 840M/860M (Krackan Point)"},
@@ -2232,6 +2232,10 @@ std::string identify_rocm_arch_from_name(const std::string& device_name) {
         return "gfx1152";
     }
 
+    if (system_info_detail::is_gfx1103_radeon_name(device_lower)) {
+        return "gfx1103";
+    }
+
     if (device_lower.find("r9700") != std::string::npos ||
         device_lower.find("9060") != std::string::npos ||
         device_lower.find("9070") != std::string::npos) {
@@ -3139,8 +3143,13 @@ std::vector<GPUInfo> WindowsSystemInfo::detect_amd_gpus(const std::string& gpu_t
                 GPUInfo gpu;
                 gpu.name = name;
                 gpu.available = true;
-                gpu.pci_bus_id = wmi::pci_bus_id_for_pnp_device(
-                    wmi::get_property_string(pObj, L"PNPDeviceID"));
+                const auto pnp_id = wmi::get_property_string(pObj, L"PNPDeviceID");
+                if (is_integrated && system_info_detail::is_gfx1103_pnp_device(pnp_id) &&
+                    identify_rocm_arch_from_name(name).empty()) {
+                    gpu.name = "gfx1103";
+                    gpu.display_name = name;
+                }
+                gpu.pci_bus_id = wmi::pci_bus_id_for_pnp_device(pnp_id);
                 if (!gpu.pci_bus_id.empty()) {
                     gpu.hip_index = system_info_detail::hip_index_for_pci_bus_id(
                         hip_probe_devices(), gpu.pci_bus_id);
