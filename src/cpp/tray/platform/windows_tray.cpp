@@ -156,9 +156,9 @@ bool WindowsTray::add_tray_icon() {
     nid_.uCallbackMessage = WM_TRAYICON;
 
     // Load icon
-    nid_.hIcon = (HICON)LoadImageA(
+    nid_.hIcon = (HICON)LoadImageW(
         nullptr,
-        icon_path_.c_str(),
+        utf8_to_wstring(icon_path_).c_str(),
         IMAGE_ICON,
         0, 0,
         LR_LOADFROMFILE | LR_DEFAULTSIZE | LR_SHARED
@@ -343,9 +343,9 @@ void WindowsTray::set_icon(const std::string& icon_path) {
     icon_path_ = icon_path;
 
     // Load new icon
-    HICON hicon = (HICON)LoadImageA(
+    HICON hicon = (HICON)LoadImageW(
         nullptr,
-        icon_path.c_str(),
+        utf8_to_wstring(icon_path).c_str(),
         IMAGE_ICON,
         0, 0,
         LR_LOADFROMFILE | LR_DEFAULTSIZE

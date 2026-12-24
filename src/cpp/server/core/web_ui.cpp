@@ -25,7 +25,7 @@ void set_no_cache_headers(httplib::Response& res) {
 }
 
 bool read_file(const std::string& path, std::string& content) {
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(utils::path_from_utf8(path), std::ios::binary);
     if (!file.is_open()) {
         return false;
     }
@@ -44,7 +44,7 @@ void serve_web_app_asset(const std::string& web_app_dir, const std::string& file
                          httplib::Response& res) {
     std::error_code ec;
 
-    auto base = fs::weakly_canonical(fs::path(web_app_dir), ec);
+    auto base = fs::weakly_canonical(utils::path_from_utf8(web_app_dir), ec);
     if (ec) {
         res.status = 500;
         res.set_content("Internal server error", "text/plain");
@@ -82,7 +82,7 @@ void serve_web_app_asset(const std::string& web_app_dir, const std::string& file
     }
 
     std::string content;
-    if (!read_file(candidate.string(), content)) {
+    if (!read_file(utils::path_to_utf8(candidate), content)) {
         res.status = 404;
         res.set_content("File not found", "text/plain");
         return;
@@ -157,8 +157,9 @@ void WebUi::register_routes(httplib::Server& server) {
     }
 
     std::string web_app_dir = utils::get_resource_path("resources/web-app");
+    const fs::path web_app_path = utils::path_from_utf8(web_app_dir);
 
-    if (fs::exists(web_app_dir) && fs::is_directory(web_app_dir)) {
+    if (fs::exists(web_app_path) && fs::is_directory(web_app_path)) {
         auto serve_web_app_html = [web_app_dir](const httplib::Request&, httplib::Response& res) {
             std::string html;
             if (!read_file(web_app_dir + "/index.html", html)) {
