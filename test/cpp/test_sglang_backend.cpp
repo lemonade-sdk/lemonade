@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -24,6 +25,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "lemon/auto_tune.h"
 #include "lemon/backend_manager.h"
 #include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/backend_ops.h"
@@ -602,6 +604,18 @@ void test_device_selection() {
 // ---------------------------------------------------------------------------
 // Arguments and child environment
 
+// Excerpt of Qwen4-35B-A3B's config.json.
+const std::string kQwen4Config = [] {
+    json layers = json::array();
+    for (int i = 0; i < 40; ++i) layers.push_back(i % 4 == 3 ? "full_attention" : "linear_attention");
+    return json{{"text_config",
+                 {{"layer_types", layers}, {"max_position_embeddings", 1048576},
+                  {"num_attention_heads", 16}, {"num_key_value_heads", 2}, {"head_dim", 256},
+                  {"mtp_num_hidden_layers", 1}, {"linear_num_value_heads", 32},
+                  {"linear_value_head_dim", 128}, {"linear_key_head_dim", 128}}}}
+        .dump();
+}();
+
 void test_launch_plan() {
     const std::vector<std::string> allowed = parse_user_args("--mem-fraction-static 0.8 --chunked-prefill-size 2048");
     expect(allowed.size() == 4, "ordinary SGLang flags pass through");
@@ -644,7 +658,7 @@ void test_launch_plan() {
         "--served-model-name", "user.Qwen3-0.6B-SGLang",
         "--host", "127.0.0.1", "--port", "8123", "--tp-size", "1", "--base-gpu-id", "0",
         "--context-length", "4096", "--attention-backend", "triton",
-        "--disable-multimodal", "--mem-fraction-static", "0.8"};
+        "--disable-multimodal", "--max-total-tokens", "16384", "--mem-fraction-static", "0.8"};
     expect(plan.args == argv, "the launch argv is exact");
     expect(has_env(plan.env, "SGLANG_USE_AITER", "0") &&
                has_env(plan.env, "SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION", "0") &&
@@ -798,6 +812,159 @@ void test_launch_plan() {
     expect(count(args, "--enable-linear-replayssm-spec") == 1 &&
                count(args, "--speculative-eagle-topk") == 1,
            "a last top-k of 1, abbreviated, keeps ReplaySSM and replaces the default");
+
+    TempDir qwen4;
+    write_text(qwen4.path / "tokenizer_config.json", R"({"tokenizer_class": "Qwen4Tokenizer"})");
+    const fs::path compat = qwen4.path / "tokenizer-compat/chat_template.jinja";
+    write_text(compat, "{{ messages }}");
+    auto templated = inputs;
+    templated.user_args = "";
+    templated.model_path = qwen4.path.string();
+    args = build_launch_plan(templated, {}).args;
+    expect(has_run(args, {"--chat-template", compat.string(), "--reasoning-parser", "auto",
+                          "--tool-call-parser", "auto"}),
+           "a checkpoint without a template of its own chats with its tokenizer-compat template "
+           "and the parsers SGLang reads from it");
+    templated.user_args = "--reasoning-parser qwen3";
+    args = build_launch_plan(templated, {}).args;
+    expect(count(args, "--reasoning-parser") == 1 && has_run(args, {"--tool-call-parser", "auto"}),
+           "a user parser replaces only its own default");
+    templated.user_args = "--chat-template chatml";
+    args = build_launch_plan(templated, {}).args;
+    expect(count(args, "--chat-template") == 1 && args.back() == "chatml" &&
+               count(args, "--reasoning-parser") == 0 && count(args, "--tool-call-parser") == 0 &&
+               !build_launch_plan(templated, {}).keep_special_tokens,
+           "a user chat template replaces the checkpoint's compat template and its parsers");
+    templated.user_args = "";
+    expect(build_launch_plan(templated, {}).keep_special_tokens,
+           "the compat template's answers keep their reasoning markers");
+    templated.user_args = "--chat-template=chatml";
+    args = build_launch_plan(templated, {}).args;
+    expect(count(args, "--chat-template") == 0 && args.back() == "--chat-template=chatml",
+           "a user chat template in = form replaces it too");
+
+    write_text(qwen4.path / "tokenizer_config.json", R"({"chat_template": "{{ messages }}"})");
+    expect(!fallback_chat_template(qwen4.path), "a template in tokenizer_config.json is used as is");
+    for (const char* unset : {R"({"chat_template": null})", R"({"chat_template": ""})"}) {
+        write_text(qwen4.path / "tokenizer_config.json", unset);
+        expect(fallback_chat_template(qwen4.path).has_value(),
+               "a null or empty template in tokenizer_config.json is none");
+    }
+    write_text(qwen4.path / "tokenizer_config.json", "{}");
+    write_text(qwen4.path / "chat_template.jinja", "{{ messages }}");
+    expect(!fallback_chat_template(qwen4.path), "a chat_template.jinja beside the weights is used as is");
+    expect(!fallback_chat_template(dense.path) && !fallback_chat_template(dense.path / "missing"),
+           "a checkpoint without a compat template gets none");
+
+    TempDir windowed;
+    const auto window_of = [&](const std::string& config) {
+        write_text(windowed.path / "config.json", config);
+        return context_window(windowed.path);
+    };
+    expect(window_of(R"({"max_position_embeddings": 4096,
+                         "text_config": {"max_position_embeddings": 1048576}})") == 1048576,
+           "the text model's window is the context window");
+    expect(window_of(R"({"seq_length": 8192, "max_position_embeddings": 32768})") == 8192,
+           "the first context key SGLang reads wins");
+    expect(window_of(R"({"max_position_embeddings": 32768,
+                         "rope_scaling": {"rope_type": "yarn", "factor": 4.0}})") == 131072,
+           "a RoPE factor stretches the window");
+    expect(window_of(R"({"max_position_embeddings": 131072,
+                         "rope_scaling": {"factor": 4.0, "original_max_position_embeddings": 32768}})") ==
+               131072,
+           "a window the config states already stretched is kept");
+    expect(window_of(R"({"max_position_embeddings": 131072,
+                         "rope_scaling": {"rope_type": "llama3", "factor": 8.0}})") == 131072,
+           "a llama3 RoPE factor does not stretch the window");
+    expect(context_window(dense.path) == 0 && context_window(broken.path) == 0 &&
+               context_window(dense.path / "missing") == 0,
+           "a config without a window, a broken config and no config give none");
+
+    TempDir million;
+    write_text(million.path / "config.json", kQwen4Config);
+    auto sized = inputs;
+    sized.user_args = "--max-running-requests 4";
+    sized.model_path = million.path.string();
+    const auto pool_of = [&](int64_t ctx_size, bool automatic) {
+        sized.ctx_size = ctx_size;
+        sized.ctx_size_auto = automatic;
+        return build_launch_plan(sized, {}).args;
+    };
+    args = pool_of(4096, false);
+    expect(has_run(args, {"--context-length", "4096"}) &&
+               has_run(args, {"--max-total-tokens", "16384", "--max-mamba-cache-size", "64"}),
+           "a short context gets a KV cache for its four requests, not the memory fraction");
+    expect(has_run(pool_of(524288, false), {"--max-total-tokens", "1048576"}) &&
+               has_run(pool_of(1048576, false), {"--max-total-tokens", "1048576"}),
+           "a long fixed context takes no more than an automatic one, one whole window");
+    args = pool_of(1048576, true);
+    expect(count(args, "--context-length") == 0 && has_run(args, {"--max-total-tokens", "1048576"}),
+           "an automatic context sizes the KV cache for one request over the whole window");
+    expect(has_run(pool_of(300000, true), {"--max-total-tokens", "300000"}),
+           "an automatic context that memory limits is what the KV cache holds");
+    expect(has_run(pool_of(-1, true), {"--max-total-tokens", "1048576"}),
+           "an unresolved context is limited to the window");
+    sized.user_args = "--max-total-tokens 147456 --max-mamba-cache-size=32";
+    args = pool_of(4096, false);
+    expect(count(args, "--max-total-tokens") == 1 && count(args, "--max-mamba-cache-size") == 0,
+           "the user's own cache sizes replace both limits");
+    sized.user_args = "--mamba-full-memory-ratio 0.2";
+    expect(count(pool_of(4096, false), "--max-mamba-cache-size") == 0,
+           "the user's own state share replaces the state limit");
+    sized.user_args = "--max-running-requests 32";
+    args = pool_of(4096, false);
+    expect(has_run(args, {"--max-total-tokens", "131072", "--max-mamba-cache-size", "160"}),
+           "more running requests get a larger KV cache and enough states");
+    sized.user_args = "";
+    sized.model_path = dense.path.string();
+    args = pool_of(4096, false);
+    expect(has_run(args, {"--max-total-tokens", "16384"}) &&
+               count(args, "--max-mamba-cache-size") == 0,
+           "a model without linear attention has no states to limit");
+
+    AutoContextInputs memory;
+    memory.model_dir = million.path;
+    memory.mtp = true;
+    memory.weights_gib = 40.2;
+    memory.gpu_free_gib = 93.0;
+    memory.ram_free_gib = 112.0;
+    expect(auto_context_size(memory) == 1048576, "with memory to spare, auto is the whole window");
+    memory.gpu_free_gib = 62.0;
+    const int64_t limited = auto_context_size(memory);
+    expect(limited > 400000 && limited < 480000,
+           "a smaller GPU share of the memory shortens the context to what fits");
+    const auto limited_with = [&](const std::string& args) {
+        AutoContextInputs typed = memory;
+        typed.user_args = args;
+        return static_cast<double>(auto_context_size(typed)) / static_cast<double>(limited);
+    };
+    expect(std::abs(limited_with("--kv-cache-dtype fp8_e4m3") - 2.0) < 0.01 &&
+               std::abs(limited_with("--dtype float32") - 0.5) < 0.01,
+           "the KV cache's dtype sets how many tokens fit");
+    expect(limited_with("--dtype float32 --kv-cache-dtype bf16") == 1.0,
+           "an explicit KV cache dtype wins over the model's");
+    memory.gpu_free_gib = 93.0;
+    memory.ram_free_gib = 82.0;
+    const int64_t busy = auto_context_size(memory);
+    expect(busy > 400000 && busy < 500000, "RAM that other programs use shortens it as well");
+    memory.user_args = "--mem-fraction-static 0.9";
+    expect(auto_context_size(memory) == 1048576, "a larger memory fraction gives it back");
+    memory.user_args = "--max-total-tokens 147456";
+    expect(auto_context_size(memory) == 147456, "a KV cache the user sized bounds the context");
+    for (const auto& [count, tokens] : std::vector<std::pair<std::string, int64_t>>{
+             {"+8192", 8192}, {"64k", 64000}, {"25.6k", 25600}, {"128Ki", 131072}}) {
+        memory.user_args = "--max-total-tokens " + count;
+        expect(auto_context_size(memory) == tokens, "a count is read as SGLang reads it: " + count);
+    }
+    memory.user_args = "--max-total-tokens 64q";
+    expect(auto_context_size(memory) == 1048576, "a count SGLang refuses bounds nothing");
+    memory.user_args = "";
+    memory.gpu_free_gib = memory.ram_free_gib = 30.0;
+    expect(auto_context_size(memory) == 4096, "without room, auto asks for the least");
+    memory.gpu_free_gib = 0.0;
+    expect(auto_context_size(memory) == 1048576, "with unknown memory, SGLang decides");
+    memory.model_dir = dense.path;
+    expect(auto_context_size(memory) == 0, "a checkpoint without a window has no answer");
 }
 
 // ---------------------------------------------------------------------------
@@ -890,6 +1057,18 @@ void test_registration() {
         expect(!builtin, "the pinned published build makes sglang:rocm installable");
     }
 
+    TempDir snapshot;
+    write_text(snapshot.path / "config.json", R"({"text_config": {"max_position_embeddings": 1048576}})");
+    lemon::ModelInfo info;
+    info.recipe = "sglang";
+    info.type = lemon::ModelType::LLM;
+    info.resolved_paths["main"] = snapshot.path.string();
+    ops_for("sglang")->populate_metadata(info, {});
+    expect(info.max_context_window == 1048576, "the model's window comes from its config.json");
+    expect(lemon::resolve_auto_ctx_size(lemon::RecipeOptions("sglang", {{"ctx_size", -1}}), info) ==
+               1048576,
+           "an automatic context is the whole window when nothing says it does not fit");
+
     expect_throws([] { SGLangServer::install("cuda", false, nullptr); }, "not supported",
                   "only the rocm backend installs");
     expect_throws([] { SGLangServer::get_install_params("cuda", "sglang-1.0.0"); }, "not supported",
@@ -941,6 +1120,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/v1/models":
             self.send_json(200, {"object": "list", "data": [
                 {"id": name, "object": "model", "max_model_len": 4096}]})
+        elif self.path == "/get_server_info":
+            self.send_json(503 if mode == "no_limits" else 200,
+                           {"context_length": 4096, "max_req_len": 3000})
         else:
             self.send_json(404, {})
     def do_POST(self):
@@ -1120,9 +1302,15 @@ void test_fake_child(const std::string& python) {
         NamedSGLangServer server;
         const int port = free_port();
         const auto parent_aiter = getenv_value("SGLANG_USE_AITER");
-        server.launch(env.plan(port, "ok"), port, 60);
+        server.set_ctx_size_auto(true);
+        LaunchPlan plan = env.plan(port, "ok");
+        plan.keep_special_tokens = true;
+        server.launch(plan, port, 60);
         expect(server.get_backend_port() == port, "the server listens on its chosen port");
-        expect(server.chat_context_capacity() == 4096, "the context limit comes from /v1/models");
+        expect(server.chat_context_capacity() == 3000,
+               "a request is limited to what the KV pool holds when that is below the context length");
+        expect(server.get_recipe_options().get_option("ctx_size") == 3000,
+               "an automatic context reports what SGLang serves");
 
         const json record = env.launch_record();
         expect(record["argv"][0] == "-I" && record["argv"][3] == "sglang.launch_server",
@@ -1140,6 +1328,30 @@ void test_fake_child(const std::string& python) {
                "a non-streaming request is proxied");
         expect(env.requests().back()["body"]["model"] == "user.Fake-SGLang",
                "the request names the served model");
+        expect(env.requests().back()["body"]["skip_special_tokens"] == false,
+               "a chat request keeps the special tokens the reasoning parser needs");
+        server.chat_completion({{"model", "Fake-SGLang"},
+                                {"messages", json::array({{{"role", "user"}, {"content", "hi"}}})},
+                                {"skip_special_tokens", true}});
+        expect(env.requests().back()["body"]["skip_special_tokens"] == true,
+               "a request's own skip_special_tokens is kept");
+        expect(!env.requests().back()["body"].contains("separate_reasoning"),
+               "a request that may reason leaves the split to SGLang");
+        for (const std::string off : {R"({"reasoning_effort": "none"})",
+                                      R"({"chat_template_kwargs": {"enable_thinking": false}})",
+                                      R"({"chat_template_kwargs": {"reasoning_effort": "off"}})"}) {
+            json request = {{"model", "Fake-SGLang"},
+                            {"messages", json::array({{{"role", "user"}, {"content", "hi"}}})}};
+            request.update(json::parse(off));
+            server.chat_completion(request);
+            const json sent = env.requests().back()["body"];
+            expect(!sent.contains("reasoning_effort") && sent["separate_reasoning"] == false &&
+                       sent["chat_template_kwargs"].dump() == R"({"enable_thinking":false})",
+                   "thinking off reaches the template and keeps the answer in the content: " + off);
+        }
+        server.completion({{"model", "Fake-SGLang"}, {"prompt", "hi"}});
+        expect(!env.requests().back()["body"].contains("skip_special_tokens"),
+               "a raw completion keeps SGLang's default");
 
         CollectingSink stream;
         server.forward_streaming_request(
@@ -1153,8 +1365,9 @@ void test_fake_child(const std::string& python) {
                "an SSE stream is proxied to the end");
         const json streamed = env.requests().back()["body"];
         expect(streamed["model"] == "user.Fake-SGLang" &&
-                   streamed["stream_options"]["include_usage"] == true,
-               "a stream asks SGLang for usage");
+                   streamed["stream_options"]["include_usage"] == true &&
+                   streamed["skip_special_tokens"] == false,
+               "a stream asks SGLang for usage and keeps special tokens");
 
         const int root = record["pid"].get<int>();
         const int grandchild = env.grandchild();
@@ -1214,6 +1427,19 @@ void test_fake_child(const std::string& python) {
         const int root = env.launch_record()["pid"].get<int>();
         server.unload();
         expect(!process_alive(root), "the server stops after a cancelled stream");
+    }
+
+    {
+        FakeEnv env(python);
+        NamedSGLangServer server;
+        server.set_model_metadata("user.Fake-SGLang", "", lemon::ModelType::LLM, lemon::DEVICE_GPU,
+                                  lemon::RecipeOptions("sglang", {{"ctx_size", 2048}}));
+        server.set_ctx_size_auto(true);
+        const int port = free_port();
+        server.launch(env.plan(port, "no_limits"), port, 60);
+        expect(server.get_recipe_options().get_option("ctx_size") == 2048,
+               "without the pool's limit, an automatic context keeps the size it was launched with");
+        server.unload();
     }
 
     {

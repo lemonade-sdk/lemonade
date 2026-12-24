@@ -92,6 +92,19 @@ public:
         return std::nullopt;
     }
 
+    // For checkpoints that are not GGUF. Free memory of 0 or less is unknown;
+    // nullopt leaves the context to auto-tune.
+    virtual std::optional<int64_t> auto_context_tokens(const ModelInfo& info,
+                                                       const RecipeOptions& options,
+                                                       double gpu_free_gib,
+                                                       double ram_free_gib) const {
+        (void)info;
+        (void)options;
+        (void)gpu_free_gib;
+        (void)ram_free_gib;
+        return std::nullopt;
+    }
+
     // Add the checkpoints a registry row implies but does not name, before its
     // paths resolve and before it downloads. Default: none.
     virtual void add_implied_checkpoints(ModelInfo& info) const {
@@ -206,6 +219,22 @@ public:
     // wrote the bytes and its own cache removal reaches them.
     virtual void remove_self_managed_model(const ModelInfo& info) const {
         (void)info;
+    }
+
+    // Files of the model read in place from a copy its owner keeps outside
+    // models_root, which a delete leaves where they are. Default: none.
+    virtual std::vector<std::string> external_copies(const ModelInfo& info,
+                                                     const std::string& models_root) const {
+        (void)info;
+        (void)models_root;
+        return {};
+    }
+
+    // Stop reading those files once the model is deleted. Default: nothing.
+    virtual void forget_external_copies(const ModelInfo& info,
+                                        const std::string& models_root) const {
+        (void)info;
+        (void)models_root;
     }
 
     // Whether the model cache must be rebuilt after this backend downloads a

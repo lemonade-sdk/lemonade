@@ -68,6 +68,8 @@ class ModelIngest : public ArtifactFetchService {
                                   const utils::CancelToken& cancel,
                                   RegistryPlanProvider* provider = nullptr) override;
 
+    std::unique_ptr<FetchableRepository> repository_for(const ArtifactRef& ref) const override;
+
     // Why a `collection.omni` / `collection.router` definition cannot be registered,
     // in the words the caller returns; empty when it can.
     std::optional<std::string> validate_collection(const std::string& model_name,

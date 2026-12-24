@@ -10,11 +10,18 @@
 #include <thread>
 #include <unordered_map>
 
-#include <libwebsockets.h>
 #include <nlohmann/json.hpp>
 
 #include "log_stream.h"
 #include "realtime_session.h"
+
+// libwebsockets opaque types. The real <libwebsockets.h> header is only
+// included by websocket_server.cpp: a libwebsockets built against GnuTLS
+// typedefs SSL/SSL_CTX/BIO/X509 to GnuTLS types, which collides with the
+// OpenSSL types cpp-httplib pulls in. No translation unit may see both.
+struct lws;
+struct lws_context;
+struct lws_vhost;
 
 namespace lemon {
 
@@ -76,8 +83,9 @@ public:
      */
     bool adopt_socket(intptr_t fd);
 
-    // libwebsockets callback (public — referenced by file-scope protocols array)
-    static int ws_callback(struct lws* wsi, enum lws_callback_reasons reason,
+    // libwebsockets callback (public — referenced by file-scope protocols array).
+    // The reason is passed as int so this header needs no libwebsockets types.
+    static int ws_callback(struct lws* wsi, int reason,
                            void* user, void* in, size_t len);
 
     /**
@@ -153,7 +161,7 @@ private:
     void handle_writable(const std::string& connection_id, struct lws* wsi);
 
     bool authenticate_connection(struct lws* wsi, std::string& out_token, bool& out_authenticated) const;
-    static std::optional<std::string> get_header(struct lws* wsi, enum lws_token_indexes token);
+    static std::optional<std::string> get_header(struct lws* wsi, int token);
     static std::optional<std::string> get_protocol_credential(struct lws* wsi);
     static std::optional<std::string> get_url_arg(struct lws* wsi, const char* name);
     static std::string get_request_path(struct lws* wsi);
