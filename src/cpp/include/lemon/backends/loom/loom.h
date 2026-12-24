@@ -44,10 +44,10 @@ inline const BackendDescriptor descriptor = {
          "Loom Options"},
     },
     /*support*/ {
-        {"system", BackendTier::Experimental, BackendFormat::Native, {"linux"},
+        {"system", BackendTier::Experimental, BackendFormat::Native, {"linux", "macos"},
          {{"amd_gpu", {}}},
          "AMD GPUs"},
-        {"hrx", BackendTier::Experimental, BackendFormat::Native, {"windows", "linux"},
+        {"hrx", BackendTier::Experimental, BackendFormat::Native, {"windows", "linux", "macos"},
          {{"amd_gpu", {}}},
          "AMD GPUs"},
     },
