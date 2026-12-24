@@ -206,7 +206,7 @@ bool active_env_serves(const ProfileChoice& choice, const std::string& active_id
 }
 
 const std::string& probe_script() {
-    static const std::string script = R"PY(import contextlib
+    static const std::string script = std::string(R"PY(import contextlib
 import glob
 import importlib.metadata as metadata
 import importlib.util
@@ -260,26 +260,7 @@ with contextlib.redirect_stdout(io.StringIO()):
     except SystemExit as stop:
         if stop.code not in (0, None):
             raise
-# is_available() can return False without exposing the HIP initialization error.
-result["gpu"] = None
-try:
-    torch.cuda.init()
-    result["gpu"] = torch.cuda.get_device_properties(0).gcnArchName
-except Exception as error:
-    result["gpu_error"] = f"{type(error).__name__}: {error}"
-    keys = ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES",
-            "GPU_DEVICE_ORDINAL", "HSA_OVERRIDE_GFX_VERSION")
-    result["visibility"] = {key: os.environ[key] for key in keys if key in os.environ}
-    nodes = ["/dev/kfd", *sorted(glob.glob("/dev/dri/renderD*"))]
-    result["device_access"] = {}
-    for node in nodes:
-        try:
-            fd = os.open(node, os.O_RDWR | os.O_CLOEXEC)
-        except OSError as exc:
-            result["device_access"][node] = str(exc)
-        else:
-            os.close(fd)
-            result["device_access"][node] = "ok"
+)PY") + python_env::gpu_probe() + R"PY(
 line = "LEMONADE_SGLANG_PROBE " + json.dumps(result)
 print(line, flush=True)
 with open(sys.argv[1], "w", encoding="utf-8") as out:

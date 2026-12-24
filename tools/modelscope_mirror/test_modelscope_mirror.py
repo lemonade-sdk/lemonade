@@ -64,8 +64,11 @@ class PinsTest(unittest.TestCase):
             self.assertEqual(m.pinned_releases(versions, None, True), {})
         warn.assert_not_called()
 
-    def test_sglang_installs_from_its_profile_urls(self):
-        versions = {"sglang": {"comment": "c", "rocm": "sglang-1.0.0"}}
+    def test_locked_wheels_install_from_their_own_urls(self):
+        versions = {
+            "sglang": {"comment": "c", "rocm": "sglang-1.0.0"},
+            "thenoise": {"rocm": "thenoise-1.0.0", "cuda": "thenoise-1.0.0"},
+        }
         with mock.patch.object(m, "warn_once") as warn:
             self.assertEqual(m.pinned_releases(versions, None, True), {})
         warn.assert_not_called()

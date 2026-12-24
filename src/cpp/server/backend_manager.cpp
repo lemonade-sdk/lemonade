@@ -17,7 +17,6 @@
 #include "lemon/utils/long_path.h"
 #include "lemon/utils/path_utils.h"
 #include <atomic>
-#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -25,7 +24,6 @@
 #include <iostream>
 #include <map>
 #include <optional>
-#include <thread>
 #include <typeinfo>
 #include <vector>
 #include <lemon/utils/aixlog.hpp>
@@ -1235,14 +1233,8 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
     // Unprefixed, a tree past MAX_PATH reads as nothing to uninstall.
     const fs::path install_tree = utils::long_path(install_dir);
     if (fs::exists(install_tree)) {
-        // On Windows, antivirus scanning or indexing can briefly lock files after extraction.
-        // Retry a few times with a short delay to handle transient locks.
         std::error_code ec;
-        for (int attempt = 0; attempt < 5; ++attempt) {
-            utils::remove_all_long(install_tree, ec);
-            if (!ec || !fs::exists(install_tree)) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        }
+        utils::remove_all_retrying(install_tree, ec);
         if (ec && fs::exists(install_tree)) {
             throw std::runtime_error("Failed to remove " + install_dir + ": " + ec.message());
         }

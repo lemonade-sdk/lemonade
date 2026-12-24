@@ -2455,6 +2455,7 @@ add_custom_target(embeddable
     COMMAND ${CMAKE_COMMAND} -E copy
         "$<TARGET_FILE_DIR:lemond>/resources/toolDefinitions.json"
         "$<TARGET_FILE_DIR:lemond>/resources/strata_prepare.py"
+        "$<TARGET_FILE_DIR:lemond>/resources/uv.json"
         "${EMBEDDABLE_STAGING_DIR}/resources/"
 
     # Create archive
@@ -4252,6 +4253,16 @@ if(BUILD_TESTING AND EXISTS "${_SGLANG_TEST_SRC}" AND CMAKE_SYSTEM_NAME STREQUAL
     add_cpp_ci_test(SGLangBackendTest CI ON
         COMMAND test_sglang_backend ${Python3_EXECUTABLE}
         TIMEOUT 300)
+endif()
+
+# TheNoise's locked environment: release manifest, launch environment, install and state.
+set(_THENOISE_ENV_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_thenoise_env.cpp")
+if(BUILD_TESTING AND EXISTS "${_THENOISE_ENV_TEST_SRC}" AND NOT APPLE
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    add_executable(test_thenoise_env test/cpp/test_thenoise_env.cpp)
+    target_link_libraries(test_thenoise_env PRIVATE lemonade-server-core)
+    add_dependencies(test_thenoise_env copy_resources)
+    add_cpp_ci_test(TheNoiseEnvTest CI ON COMMAND test_thenoise_env)
 endif()
 
 # llamacpp gfx950 (MI350) install gate: only the Linux + stable-channel asset is

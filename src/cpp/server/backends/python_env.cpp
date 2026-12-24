@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <random>
 #include <regex>
@@ -13,19 +14,26 @@
 #include <openssl/evp.h>
 
 #include "lemon/backends/backend_utils.h"
+#include "lemon/error_types.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/json_utils.h"
+#include "lemon/utils/long_path.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
 #include <lemon/utils/aixlog.hpp>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __GLIBC__
+#include <gnu/libc-version.h>
+#endif
 #endif
 
 namespace fs = std::filesystem;
@@ -85,10 +93,16 @@ bool is_bare_wheel_name(const std::string& url) {
 
 std::string file_url(const fs::path& absolute) {
     static const char* hex = "0123456789ABCDEF";
+    std::string path = path_to_utf8(absolute);
+#ifdef _WIN32
+    std::replace(path.begin(), path.end(), '\\', '/');
+    if (!starts_with(path, "/")) path = "/" + path;
+#endif
     std::string out = "file://";
-    for (char c : absolute.generic_string()) {
+    for (char c : path) {
         const auto u = static_cast<unsigned char>(c);
-        if (std::isalnum(u) || c == '/' || c == '-' || c == '.' || c == '_' || c == '~' || c == '+') {
+        if (std::isalnum(u) || c == '/' || c == ':' || c == '-' || c == '.' || c == '_' || c == '~' ||
+            c == '+') {
             out += c;
         } else {
             out += '%';
@@ -322,13 +336,26 @@ UvPin parse_uv_pin(const json& j) {
     return pin;
 }
 
-UvPin shipped_uv_pin() {
-#if defined(__linux__) && (defined(__x86_64__) || defined(_M_X64))
-    const json resource = JsonUtils::load_from_file(get_resource_path("resources/uv.json"));
-    return parse_uv_pin(resource.value("uv", json::object()));
+std::string host_platform() {
+#if defined(__linux__) && defined(__x86_64__)
+    return "linux-x86_64";
+#elif defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__)) && !defined(_M_ARM64EC)
+    return "windows-x86_64";
 #else
-    throw std::runtime_error("resources/uv.json pins uv for Linux x86_64 only");
+    return "";
 #endif
+}
+
+UvPin shipped_uv_pin() {
+    const json resource = JsonUtils::load_from_file(get_resource_path("resources/uv.json"));
+    const json uv = resource.value("uv", json::object());
+    const auto build = uv.find(host_platform());
+    if (build == uv.end() || !build->is_object()) {
+        throw std::runtime_error("resources/uv.json pins no uv for this system");
+    }
+    json pin = *build;
+    pin["version"] = uv.value("version", "");
+    return parse_uv_pin(pin);
 }
 
 SharedTools shared_tools() {
@@ -340,6 +367,8 @@ EnvVars uv_env(const SharedTools& tools) {
         {"UV_NO_CONFIG", "1"},
         {"UV_NO_PROGRESS", "1"},
         {"UV_PYTHON_DOWNLOADS", "automatic"},
+        // Stores equal files of different wheels once, such as those of two ROCm releases.
+        {"UV_PREVIEW_FEATURES", "content-addressed-cache"},
         {"UV_CACHE_DIR", path_to_utf8(tools.cache())},
         {"UV_PYTHON_INSTALL_DIR", path_to_utf8(tools.pythons())},
     };
@@ -395,7 +424,13 @@ void run_step(const fs::path& program, const std::vector<std::string>& args, con
     int code = -1;
     while (true) {
         code = ProcessManager::wait_for_exit(handle, 1);
-        if (code >= 0) break;
+        if (code >= 0) {
+#ifdef _WIN32
+            // Unlike waitpid, the wait leaves the process handle open.
+            ProcessManager::reap_process(handle);
+#endif
+            break;
+        }
         if (!ProcessManager::is_running(handle)) {
             code = ProcessManager::reap_process(handle);
             break;
@@ -493,21 +528,21 @@ fs::path ensure_uv(const SharedTools& tools, const UvPin& pin, InstallProgress& 
     }
 
     const fs::path staging = tools.root / (".uv-" + pin.version + "-staging");
-    fs::remove_all(staging, ec);
+    remove_all_retrying(staging, ec);
     if (!BackendUtils::extract_archive(path_to_utf8(archive), path_to_utf8(staging), tag)) {
-        fs::remove_all(staging, ec);
+        remove_all_retrying(staging, ec);
         throw std::runtime_error("Could not extract " + label);
     }
     const std::string extracted =
         BackendUtils::find_executable_in_install_dir(path_to_utf8(staging), "uv");
     if (extracted.empty()) {
-        fs::remove_all(staging, ec);
+        remove_all_retrying(staging, ec);
         throw std::runtime_error(label + " archive has no uv executable");
     }
-    fs::remove_all(uv.parent_path(), ec);
+    remove_all_retrying(uv.parent_path(), ec);
     fs::create_directories(uv.parent_path());
     fs::rename(path_from_utf8(extracted), uv);
-    fs::remove_all(staging, ec);
+    remove_all_retrying(staging, ec);
     if (!uv_reports_version(uv, pin.version)) {
         throw std::runtime_error("The extracted uv does not report version " + pin.version);
     }
@@ -516,9 +551,9 @@ fs::path ensure_uv(const SharedTools& tools, const UvPin& pin, InstallProgress& 
 
 fs::path env_python(const fs::path& env_dir) {
 #ifdef _WIN32
-    return env_dir / "venv" / "Scripts" / "python.exe";
+    return env_dir / kVenvDir / "Scripts" / "python.exe";
 #else
-    return env_dir / "venv" / "bin" / "python";
+    return env_dir / kVenvDir / "bin" / "python";
 #endif
 }
 
@@ -526,7 +561,7 @@ void create_venv(const fs::path& uv, const SharedTools& tools, const fs::path& e
                  const std::string& python_version, const std::function<void()>& heartbeat,
                  const std::string& tag) {
     run_step(uv,
-             {"venv", path_to_utf8(env_dir / "venv"), "--managed-python", "--python", python_version},
+             {"venv", path_to_utf8(env_dir / kVenvDir), "--managed-python", "--python", python_version},
              uv_env(tools), env_dir, heartbeat, "uv venv", tag);
 }
 
@@ -535,8 +570,8 @@ void install_wheels(const fs::path& uv, const SharedTools& tools, const fs::path
                     const std::string& tag) {
     const fs::path requirements = env_dir / "requirements.txt";
     write_file_atomically(requirements, requirements_text(wheels));
-    // Hard links share a wheel's files with the cache and with every other
-    // environment that installs it. At run time packages only add files
+    // Hard links share a file with the cache and with every other environment
+    // that has the same file. At run time packages only add files
     // (bytecode, JIT builds), which are never shared.
     run_step(uv,
              {"pip", "install", "--python", path_to_utf8(env_python(env_dir)), "--no-deps",
@@ -551,16 +586,44 @@ void pip_check(const fs::path& uv, const SharedTools& tools, const fs::path& env
              env_dir, heartbeat, "uv pip check", tag);
 }
 
-std::optional<fs::path> rocm_sdk_core_root(const fs::path& env_dir) {
+std::optional<fs::path> site_packages(const fs::path& env_dir) {
     std::error_code ec;
-    const fs::path lib = env_dir / "venv" / "lib";
+#ifdef _WIN32
+    const fs::path site = env_dir / kVenvDir / "Lib" / "site-packages";
+    if (fs::is_directory(site, ec)) return site;
+#else
+    const fs::path lib = env_dir / kVenvDir / "lib";
     for (fs::directory_iterator it(lib, ec), end; !ec && it != end; it.increment(ec)) {
         if (path_to_utf8(it->path().filename()).rfind("python3.", 0) != 0) continue;
-        const fs::path core = it->path() / "site-packages" / "_rocm_sdk_core";
+        const fs::path site = it->path() / "site-packages";
         std::error_code exists_ec;
-        if (fs::is_directory(core / "bin", exists_ec)) return core;
+        if (fs::is_directory(site, exists_ec)) return site;
     }
+#endif
     return std::nullopt;
+}
+
+std::optional<fs::path> rocm_sdk_core_root(const fs::path& env_dir) {
+    const auto site = site_packages(env_dir);
+    std::error_code ec;
+    if (!site || !fs::is_directory(*site / "_rocm_sdk_core" / "bin", ec)) return std::nullopt;
+    return *site / "_rocm_sdk_core";
+}
+
+void append_rocm_env(EnvVars& env, const fs::path& env_dir) {
+    // The ROCm wheels resolve libraries through RUNPATH, which LD_LIBRARY_PATH
+    // overrides, and tools such as rocminfo are found through PATH, ROCM_PATH and
+    // then /opt/rocm. Pin all of them to the environment's SDK.
+    std::string path = path_to_utf8(env_python(env_dir).parent_path());
+    if (const char* inherited = std::getenv("PATH"); inherited && *inherited) {
+        path += std::string(":") + inherited;
+    }
+    env.emplace_back("PATH", path);
+    env.emplace_back("LD_LIBRARY_PATH", "");
+    if (const auto core = rocm_sdk_core_root(env_dir)) {
+        env.emplace_back("ROCM_PATH", path_to_utf8(*core));
+        env.emplace_back("ROCM_HOME", path_to_utf8(*core));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -574,19 +637,32 @@ std::optional<ActiveEnv> read_active_env(const Layout& layout) {
 
     const fs::path dir = layout.envs() / env;
     std::error_code ec;
-    if (string_field(read_json(dir / kReadyMarker), "id") != id ||
-        !fs::exists(env_python(dir), ec)) {
+    auto record = read_json(dir / kReadyMarker);
+    if (string_field(record, "id") != id || !fs::exists(env_python(dir), ec)) {
         return std::nullopt;
     }
-    return ActiveEnv{id, dir};
+    return ActiveEnv{id, dir, std::move(*record)};
 }
 
 std::unique_ptr<FileLock> FileLock::try_acquire(const fs::path& path, bool exclusive) {
 #ifdef _WIN32
-    // Locked environments install only on Linux; nothing contends for these files elsewhere.
-    (void)path;
-    (void)exclusive;
-    return std::unique_ptr<FileLock>(new FileLock(-1));
+    auto fail = [&](const char* what, DWORD error) {
+        throw std::runtime_error(std::string("Cannot ") + what + " lock file " + path_to_utf8(path) +
+                                 ": " + std::system_category().message(static_cast<int>(error)));
+    };
+    const HANDLE file = CreateFileW(long_path(path).c_str(), GENERIC_READ | GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) fail("open", GetLastError());
+    OVERLAPPED range{};
+    const DWORD flags = LOCKFILE_FAIL_IMMEDIATELY | (exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0);
+    if (!LockFileEx(file, flags, 0, 1, 0, &range)) {
+        const DWORD error = GetLastError();
+        CloseHandle(file);
+        if (error == ERROR_LOCK_VIOLATION || error == ERROR_IO_PENDING) return nullptr;
+        fail("take", error);
+    }
+    return std::unique_ptr<FileLock>(new FileLock(reinterpret_cast<intptr_t>(file)));
 #else
     auto fail = [&](const char* what) {
         throw std::runtime_error(std::string("Cannot ") + what + " lock file " + path_to_utf8(path) +
@@ -622,7 +698,9 @@ std::unique_ptr<FileLock> FileLock::try_acquire(const fs::path& path, bool exclu
 }
 
 FileLock::~FileLock() {
-#ifndef _WIN32
+#ifdef _WIN32
+    CloseHandle(reinterpret_cast<HANDLE>(handle_));
+#else
     if (handle_ >= 0) ::close(static_cast<int>(handle_));
 #endif
 }
@@ -634,7 +712,12 @@ fs::path create_env_dir(const Layout& layout, const std::string& id) {
     std::uniform_int_distribution<unsigned int> dist(0, 0xFFFFFF);
     for (int attempt = 0; attempt < 16; ++attempt) {
         std::ostringstream name;
+#ifdef _WIN32
+        (void)id;  // too long, see kEnvsDir
+        name << std::hex << (dist(random) & 0xFFFF);
+#else
         name << id << "-" << std::hex << dist(random);
+#endif
         const fs::path dir = layout.envs() / name.str();
         std::error_code ec;
         if (fs::create_directory(dir, ec)) return dir;
@@ -688,7 +771,7 @@ InstallOutcome install_env(const Layout& layout, const std::string& id, bool for
         commit_active_env(layout, id, env_dir);
     } catch (...) {
         std::error_code ec;
-        fs::remove_all(env_dir, ec);
+        remove_all_retrying(env_dir, ec);
         throw;
     }
     // The environment is active from here on, so the install has succeeded.
@@ -726,13 +809,18 @@ void remove_inactive_envs(const Layout& layout) {
                                           << std::endl;
             }
             if (!lock) continue;
+#ifdef _WIN32
+            // A directory with an open file cannot be renamed, which guards
+            // against such a server just as well.
+            lock.reset();
+#endif
             doomed = dir.parent_path() / (kRemoving + name);
             std::error_code rename_ec;
             fs::rename(dir, doomed, rename_ec);
             if (rename_ec) continue;
         }
         std::error_code remove_ec;
-        fs::remove_all(doomed, remove_ec);
+        remove_all_retrying(doomed, remove_ec);
     }
 }
 
@@ -750,25 +838,158 @@ void remove_store(const Layout& layout) {
     std::vector<std::unique_ptr<FileLock>> held;
     for (fs::directory_iterator it(layout.envs(), ec), end; !ec && it != end; it.increment(ec)) {
         if (!it->is_directory()) continue;
-        envs.push_back(it->path());
         if (path_to_utf8(it->path().filename()).rfind(".removing-", 0) == 0) continue;
         auto lock = FileLock::try_acquire(it->path() / kInUseLock, true);
         if (!lock) {
             throw std::runtime_error("The environment " + path_to_utf8(it->path()) +
                                      " is in use by a running server; unload its models first");
         }
+        envs.push_back(it->path());
         held.push_back(std::move(lock));
     }
     if (ec && ec != std::errc::no_such_file_or_directory) {
         throw std::runtime_error("Cannot list " + path_to_utf8(layout.envs()) + ": " + ec.message());
     }
     fs::remove(layout.active_file(), ec);
-    for (const fs::path& dir : envs) {
-        fs::remove_all(dir, ec);
-        if (ec) throw std::runtime_error("Failed to remove " + path_to_utf8(dir) + ": " + ec.message());
+    // hold_env refuses an environment without its marker, also once its lock is
+    // free again.
+    for (const fs::path& env : envs) {
+        remove_all_retrying(env / kReadyMarker, ec);
+        if (ec) throw std::runtime_error("Failed to remove " + path_to_utf8(env) + ": " + ec.message());
     }
-    fs::remove_all(layout.root, ec);
-    if (ec) throw std::runtime_error("Failed to remove " + path_to_utf8(layout.root) + ": " + ec.message());
+#ifdef _WIN32
+    // An open file cannot be relied on to be removable.
+    held.clear();
+#endif
+    std::vector<fs::path> entries;
+    for (fs::directory_iterator it(layout.root, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path() != layout.lock_file()) entries.push_back(it->path());
+    }
+    if (ec) throw std::runtime_error("Cannot list " + path_to_utf8(layout.root) + ": " + ec.message());
+    // Once the lock file is gone another process may install here again. It goes
+    // last, and a root that is in use again by then stays.
+    entries.push_back(layout.lock_file());
+    for (const fs::path& entry : entries) {
+        remove_all_retrying(entry, ec);
+        if (ec) throw std::runtime_error("Failed to remove " + path_to_utf8(entry) + ": " + ec.message());
+    }
+    install.reset();
+    fs::remove(layout.root, ec);
+}
+
+// ---------------------------------------------------------------------------
+// One environment
+
+namespace {
+
+constexpr int kProbeTimeoutSeconds = 900;
+
+void require_glibc(const std::string& product, const std::string& minimum) {
+    if (minimum.empty()) return;
+#ifdef __GLIBC__
+    const std::string host = gnu_get_libc_version();
+    if (!version_at_least(host, minimum)) {
+        throw std::runtime_error("This " + product + " build needs glibc " + minimum +
+                                 " or newer; the system has " + host);
+    }
+#else
+    throw std::runtime_error("This " + product + " build needs glibc " + minimum);
+#endif
+}
+
+}  // namespace
+
+InstallOutcome build_env(const Layout& layout, const EnvPlan& plan, bool force,
+                         InstallProgress& progress) {
+    require_glibc(plan.product, plan.min_glibc);
+    const UvPin uv_pin = shipped_uv_pin();
+    const SharedTools tools = shared_tools();
+    const std::string& tag = plan.product;
+    fs::path uv;
+
+    InstallSteps steps;
+    steps.create_env = [&](const fs::path& env_dir) {
+        uv = ensure_uv(tools, uv_pin, progress, 1, tag);
+        const std::string file = "Python " + plan.python;
+        progress.step(2, file, 5);
+        create_venv(uv, tools, env_dir, plan.python, progress.heartbeat(2, file, 5), tag);
+    };
+    steps.install_packages = [&](const fs::path& env_dir) {
+        const std::string file = std::to_string(plan.packages.size()) + " wheels for " + plan.label;
+        progress.step(3, file, 15);
+        install_wheels(uv, tools, env_dir, plan.packages, progress.heartbeat(3, file, 15), tag);
+    };
+    steps.validate = [&](const fs::path& env_dir) {
+        const std::string file = "Checking the " + tag + " environment";
+        progress.step(4, file, 90);
+        pip_check(uv, tools, env_dir, progress.heartbeat(4, file, 90), tag);
+
+        const fs::path script = env_dir / "probe.py";
+        const fs::path result = env_dir / "probe-result.txt";
+        write_file_atomically(script, plan.probe_script);
+        run_step(env_python(env_dir), {"-I", path_to_utf8(script), path_to_utf8(result)},
+                 plan.probe_env(env_dir), env_dir, progress.heartbeat(4, file, 92),
+                 tag + " environment probe", tag, kProbeTimeoutSeconds);
+        std::ifstream result_file(result);
+        std::string line;
+        if (!std::getline(result_file, line)) {
+            throw std::runtime_error(tag + " environment probe wrote no result");
+        }
+        json record = plan.check_probe(line);
+        // The probe may exit between two heartbeats after a cancel.
+        progress.step(4, file, 99);
+        return record;
+    };
+
+    const auto outcome = install_env(layout, plan.id, force, steps);
+    LOG(INFO, tag) << (outcome == InstallOutcome::Installed ? "Installed " : "Already installed: ")
+                   << plan.id << std::endl;
+    return outcome;
+}
+
+const std::string& gpu_probe() {
+    static const std::string script = R"PY(
+# is_available() can return False without exposing the HIP or CUDA initialization error.
+result["gpu"] = None
+try:
+    torch.cuda.init()
+    gpu = torch.cuda.get_device_properties(0)
+    result["gpu"] = getattr(gpu, "gcnArchName", None) or gpu.name
+except Exception as error:
+    result["gpu_error"] = f"{type(error).__name__}: {error}"
+    keys = ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES",
+            "GPU_DEVICE_ORDINAL", "HSA_OVERRIDE_GFX_VERSION")
+    result["visibility"] = {key: os.environ[key] for key in keys if key in os.environ}
+    result["device_access"] = {}
+    nodes = []
+    if os.name == "posix":
+        nodes = (sorted(glob.glob("/dev/nvidia*")) if torch.version.cuda
+                 else ["/dev/kfd", *sorted(glob.glob("/dev/dri/renderD*"))])
+    for node in nodes:
+        try:
+            fd = os.open(node, os.O_RDWR | os.O_CLOEXEC)
+        except OSError as exc:
+            result["device_access"][node] = str(exc)
+        else:
+            os.close(fd)
+            result["device_access"][node] = "ok"
+)PY";
+    return script;
+}
+
+std::unique_ptr<FileLock> hold_env(const std::string& product, const fs::path& env_dir) {
+    std::unique_ptr<FileLock> lock;
+    try {
+        lock = FileLock::try_acquire(env_dir / kInUseLock, false);
+    } catch (const std::runtime_error& e) {
+        throw ConfigurationException(e.what());
+    }
+    std::error_code ec;
+    if (!lock || !fs::exists(env_dir / kReadyMarker, ec)) {
+        throw ConfigurationException("The " + product + " environment " + path_to_utf8(env_dir) +
+                                     " is being replaced; load the model again");
+    }
+    return lock;
 }
 
 }  // namespace python_env

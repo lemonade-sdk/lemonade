@@ -18,6 +18,8 @@ class TheNoiseServer : public WrappedServer, public IImageServer, public IVideoS
 public:
     static InstallParams get_install_params(const std::string& backend, const std::string& version);
 
+    static void uninstall(const std::string& backend);
+
     explicit TheNoiseServer(const std::string& log_level,
                             ModelManager* model_manager,
                             BackendManager* backend_manager);
