@@ -78,6 +78,13 @@ public:
                                    long timeout_seconds = utils::HttpClient::kNoTimeout,
                                    TelemetryCallback telemetry_callback = nullptr) override;
 
+    /// What a listing says beyond the models it returns. `key_rejected` is a
+    /// 401 only: a 403 is also how a gateway answers a route it does not
+    /// serve, or a key that may chat but not list.
+    struct ListingVerdict {
+        bool key_rejected = false;
+    };
+
     /// Fetch the list of models accessible to this API key from the
     /// provider's /v1/models endpoint. Returns ModelInfos with name,
     /// checkpoint, recipe, cloud_provider, type (inferred from id),
@@ -87,21 +94,47 @@ public:
     /// `auth_header` is expected to come from CloudProviderRegistry, which
     /// validates both fields on the way in — that is what keeps a configured
     /// value from injecting extra lines into the outgoing request.
+    /// `listing_optional` is for a caller that has other models to offer: a
+    /// missing /models endpoint is then logged quietly instead of warned about.
     static std::vector<ModelInfo> discover_models(
         const std::string& provider,
         const std::string& api_key,
         const std::string& base_url,
         bool allow_insecure_http = false,
         const CloudProviderRegistry::AuthHeader& auth_header = {},
-        const std::string& wire_format = "openai");
+        const std::string& wire_format = "openai",
+        bool listing_optional = false,
+        ListingVerdict* verdict = nullptr);
 
     /// One installed provider's listing: resolves its key and applies the
     /// credential and plaintext-endpoint policy first, so every caller of a
-    /// listing enforces the same rules. Empty when the provider is ruled out or
-    /// the upstream failed; never throws.
+    /// listing enforces the same rules, then runs append_declared_models().
+    /// Empty when the provider is ruled out or rejects the key; never throws.
     static std::vector<ModelInfo> discover_provider_models(
         const CloudProviderRegistry& registry,
         const std::string& provider);
+
+    /// Registers the models an operator named by hand, which is all a provider
+    /// without a /models endpoint can offer. A listed model always wins: it
+    /// carries the provider's own metadata, while a declared one has only its
+    /// declared labels and what its checkpoint suggests. An entry that
+    /// validate_declared_models() would refuse is skipped, as is one whose
+    /// public name a listed model already holds. The chat-only filter a
+    /// listing goes through is not applied: a declared id is registered
+    /// whatever it looks like and however the provider lists it.
+    static void append_declared_models(
+        const std::string& provider,
+        const std::vector<CloudProviderRegistry::DeclaredModel>& declared,
+        std::vector<ModelInfo>& models);
+
+    /// The checks that need to know how an entry becomes a model: labels that
+    /// name a mode the cloud backend does not serve, and two checkpoints that
+    /// clean up to one public name ("foo" and "accounts/acme/models/foo"), of
+    /// which only the first would be reachable. Returns "" when the list is
+    /// usable.
+    static std::string validate_declared_models(
+        const std::string& provider,
+        const std::vector<CloudProviderRegistry::DeclaredModel>& declared);
 
     /// Strict gateways reject any call that omits this, discovery included, so
     /// relay and discovery must send the same value.
@@ -158,9 +191,12 @@ public:
 
     /// Build one discovered model from a /v1/models listing entry, optionally
     /// enriched from the provider's /v1/model/info entry for the same model.
+    /// `declared_labels` join the capabilities the two sources report, so a
+    /// declared `vision` also gives the model its image input.
     static ModelInfo build_discovered_model(const std::string& provider,
                                             const nlohmann::json& listing,
-                                            const nlohmann::json* model_info);
+                                            const nlohmann::json* model_info,
+                                            const std::vector<std::string>& declared_labels = {});
 
     /// Parse a provider's model pricing as USD per 1M tokens. Returns {input, output};
     /// a component is -1 when the provider does not report it in USD.

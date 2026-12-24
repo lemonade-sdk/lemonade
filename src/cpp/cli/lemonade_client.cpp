@@ -1664,7 +1664,8 @@ int LemonadeClient::install_cloud_provider(const std::string& provider,
                                             bool allow_insecure_http,
                                             const std::optional<std::string>& auth_header_name,
                                             const std::optional<std::string>& auth_header_prefix,
-                                            const std::optional<std::string>& wire_format) {
+                                            const std::optional<std::string>& wire_format,
+                                            const std::optional<std::vector<std::string>>& models) {
     std::cout << "Installing cloud provider: " << provider
               << " (" << base_url << ")" << std::endl;
     try {
@@ -1687,6 +1688,13 @@ int LemonadeClient::install_cloud_provider(const std::string& provider,
         }
         if (wire_format) {
             body["wire_format"] = *wire_format;
+        }
+        if (models) {
+            json declared = json::array();
+            for (const auto& id : *models) {
+                declared.push_back({{"checkpoint", id}});
+            }
+            body["declared_models"] = std::move(declared);
         }
         std::string response = make_request("/api/v1/install", "POST",
                                              body.dump(), "application/json");
@@ -1837,6 +1845,17 @@ int LemonadeClient::cloud_list(bool json_output) const {
             const std::string wire_format = p.value("wire_format", std::string("openai"));
             if (wire_format != "openai") {
                 std::cout << "    wire format: " << wire_format << std::endl;
+            }
+            if (p.contains("declared_models") && p["declared_models"].is_array() &&
+                !p["declared_models"].empty()) {
+                std::cout << "    declared models:";
+                for (const auto& model : p["declared_models"]) {
+                    if (model.is_object() && model.contains("checkpoint") &&
+                        model["checkpoint"].is_string()) {
+                        std::cout << " " << model["checkpoint"].get<std::string>();
+                    }
+                }
+                std::cout << std::endl;
             }
             print_response_warnings(p, "    ");
         }

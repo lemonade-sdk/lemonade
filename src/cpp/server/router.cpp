@@ -1358,6 +1358,26 @@ void Router::load_model(const std::string& model_name,
                 return;
             }
 
+            // A cloud row can be published under another upstream id while the
+            // load ran with load_mutex_ released, and the model-updated
+            // notification only finds servers that are already committed.
+            if (model_info.recipe == "cloud" && model_manager_ != nullptr &&
+                model_manager_->model_exists(canonical_model_name)) {
+                const ModelInfo current = model_manager_->get_model_info(canonical_model_name);
+                if (current.recipe == "cloud" &&
+                    current.cloud_provider == model_info.cloud_provider &&
+                    !current.checkpoint().empty() &&
+                    current.checkpoint() != model_info.checkpoint()) {
+                    LOG(INFO, "Router") << "Cloud model " << canonical_model_name
+                              << " changed upstream id while loading; binding the current one"
+                              << std::endl;
+                    new_server->load(canonical_model_name, current, effective_options,
+                                     do_not_upgrade);
+                    new_server->set_model_metadata(canonical_model_name, current.checkpoint(),
+                                                   model_type, device_type, effective_options);
+                }
+            }
+
             // Success: Refresh access time so this model is returned by
             // get_most_recent_server() (the pre-load timestamp from line 316
             // may have been overtaken by other models serving requests while

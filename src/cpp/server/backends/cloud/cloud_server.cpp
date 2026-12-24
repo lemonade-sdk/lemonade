@@ -1,4 +1,5 @@
 #include "lemon/backends/cloud/cloud_server.h"
+#include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/backend_registry.h"
 #include "lemon/model_manager.h"
 #include "lemon/cloud_provider_registry.h"
@@ -302,6 +303,18 @@ std::vector<std::string> capability_labels(const json& m) {
     if (tools) labels.push_back("tool-calling");
     if (reasoning) labels.push_back("reasoning");
     return labels;
+}
+
+// Why a declared entry cannot become a cloud chat model; "" when it can.
+// The checkpoint is not judged: what an id looks like, or how the provider
+// lists it, says less about what the provider serves than the operator who
+// declared it.
+std::string declared_model_refusal(const CloudProviderRegistry::DeclaredModel& model) {
+    std::vector<std::string> labels = chat_labels();
+    for (const auto& label : model.labels) {
+        add_label_once(labels, label);
+    }
+    return illegal_deployment_labels(labels, "cloud");
 }
 
 } // namespace
@@ -689,7 +702,8 @@ std::map<std::string, json> CloudServer::parse_model_info_index(const json& body
 
 ModelInfo CloudServer::build_discovered_model(const std::string& provider,
                                               const json& listing,
-                                              const json* model_info) {
+                                              const json* model_info,
+                                              const std::vector<std::string>& declared_labels) {
     // Lay the non-null model-info keys over the listing entry (skipping `id`:
     // LiteLLM puts the deployment id there) and run the shared parsers once on
     // the merged view, so listing and model/info follow the same rules and
@@ -810,6 +824,9 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     info.labels = chat_labels();
     for (auto& cap : capability_labels(merged)) {
         info.labels.push_back(std::move(cap));
+    }
+    for (const auto& label : declared_labels) {
+        add_label_once(info.labels, label);
     }
     // Display-only metadata; never affects routing. Limits are parsed from the
     // original sources, not the overlay: a zero or budget-tier value in
@@ -1556,15 +1573,83 @@ std::vector<ModelInfo> CloudServer::discover_provider_models(
         return {};
     }
 
+    const auto declared = registry.declared_models_for(provider);
+    ListingVerdict verdict;
+    std::vector<ModelInfo> models;
     try {
-        return discover_models(provider, api_key, base_url, insecure_allowed,
-                               registry.auth_header_for(provider),
-                               registry.wire_format_for(provider));
+        models = discover_models(provider, api_key, base_url, insecure_allowed,
+                                 registry.auth_header_for(provider),
+                                 registry.wire_format_for(provider),
+                                 /*listing_optional=*/!declared.empty(),
+                                 declared.empty() ? nullptr : &verdict);
     } catch (const std::exception& e) {
         LOG(WARNING, "CloudServer") << "Cloud listing threw for '" << provider << "': "
                                     << e.what() << std::endl;
-        return {};
+        models.clear();
     }
+    if (verdict.key_rejected) {
+        LOG(WARNING, "Cloud") << "Declared models of provider '" << provider
+                              << "' are not registered: the provider rejected the API key"
+                              << std::endl;
+        return models;
+    }
+    append_declared_models(provider, declared, models);
+    return models;
+}
+
+void CloudServer::append_declared_models(
+    const std::string& provider,
+    const std::vector<CloudProviderRegistry::DeclaredModel>& declared,
+    std::vector<ModelInfo>& models) {
+    size_t added = 0;
+    for (const auto& model : declared) {
+        const std::string& upstream_id = model.checkpoint;
+        if (const std::string refused = declared_model_refusal(model); !refused.empty()) {
+            LOG(WARNING, "Cloud") << "Declared model '" << upstream_id << "' of provider '"
+                                  << provider << "' is not registered: " << refused << std::endl;
+            continue;
+        }
+        ModelInfo info =
+            build_discovered_model(provider, json{{"id", upstream_id}}, nullptr, model.labels);
+        const auto taken = std::find_if(models.begin(), models.end(), [&](const ModelInfo& m) {
+            return m.checkpoint() == upstream_id || m.model_name == info.model_name;
+        });
+        if (taken != models.end()) {
+            if (taken->checkpoint() != upstream_id) {
+                LOG(WARNING, "Cloud") << "Declared model '" << upstream_id << "' of provider '"
+                                      << provider << "' is not registered: '" << taken->model_name
+                                      << "' already stands for '" << taken->checkpoint() << "'"
+                                      << std::endl;
+            }
+            continue;
+        }
+        models.push_back(std::move(info));
+        ++added;
+    }
+    if (added > 0) {
+        LOG(INFO, "Cloud") << "Registered " << added << " declared model(s) for provider '"
+                           << provider << "'" << std::endl;
+    }
+}
+
+std::string CloudServer::validate_declared_models(
+    const std::string& provider,
+    const std::vector<CloudProviderRegistry::DeclaredModel>& declared) {
+    for (size_t i = 0; i < declared.size(); ++i) {
+        const std::string& checkpoint = declared[i].checkpoint;
+        if (const std::string refused = declared_model_refusal(declared[i]); !refused.empty()) {
+            return "Model '" + checkpoint + "': " + refused;
+        }
+        const std::string name = build_public_name(provider, checkpoint);
+        for (size_t j = 0; j < i; ++j) {
+            if (declared[j].checkpoint != checkpoint &&
+                build_public_name(provider, declared[j].checkpoint) == name) {
+                return "Checkpoints '" + declared[j].checkpoint + "' and '" + checkpoint +
+                       "' would both register as '" + name + "'";
+            }
+        }
+    }
+    return "";
 }
 
 std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
@@ -1572,7 +1657,9 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
                                                      const std::string& base_url,
                                                      bool allow_insecure_http,
                                                      const CloudProviderRegistry::AuthHeader& auth_header,
-                                                     const std::string& wire_format) {
+                                                     const std::string& wire_format,
+                                                     bool listing_optional,
+                                                     ListingVerdict* verdict) {
     std::vector<ModelInfo> models;
     if (api_key.empty()) {
         return models;
@@ -1601,7 +1688,18 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
         return models;
     }
 
+    const bool no_such_endpoint = response.status_code == 404 || response.status_code == 405 ||
+                                  response.status_code == 501;
+    if (listing_optional && no_such_endpoint) {
+        LOG(DEBUG, "Cloud") << "GET " << url << " returned HTTP " << response.status_code
+                            << " — provider '" << provider << "' has no /models endpoint"
+                            << std::endl;
+        return models;
+    }
     if (response.status_code != 200) {
+        if (verdict != nullptr) {
+            verdict->key_rejected = response.status_code == 401;
+        }
         LOG(WARNING, "Cloud") << "GET " << url << " returned HTTP "
                               << response.status_code
                               << " — no models discovered for provider '" << provider

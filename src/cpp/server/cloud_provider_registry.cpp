@@ -38,7 +38,33 @@ apply_options(CloudProviderRegistry::Record record,
     if (options.auth_header_name) record.auth_header_name = *options.auth_header_name;
     if (options.auth_header_prefix) record.auth_header_prefix = *options.auth_header_prefix;
     if (options.wire_format) record.wire_format = *options.wire_format;
+    if (options.declared_models) record.declared_models = *options.declared_models;
     return record;
+}
+
+bool is_graphic(const std::string& text) {
+    return std::all_of(text.begin(), text.end(), [](unsigned char c) {
+        return c > 0x20 && c != 0x7F;
+    });
+}
+
+std::string validate_declared_label(const std::string& label) {
+    if (label.empty()) {
+        return "a label must not be empty";
+    }
+    if (label.size() > 64) {
+        return "a label must be 64 characters or fewer";
+    }
+    if (!is_graphic(label)) {
+        return "a label must not contain whitespace or control characters";
+    }
+    return "";
+}
+
+void add_once(std::vector<std::string>& values, std::string value) {
+    if (std::find(values.begin(), values.end(), value) == values.end()) {
+        values.push_back(std::move(value));
+    }
 }
 
 } // namespace
@@ -129,6 +155,104 @@ std::string CloudProviderRegistry::validate_wire_format(const std::string& wire_
     return "Wire format must be one of: openai, anthropic";
 }
 
+std::string CloudProviderRegistry::validate_declared_checkpoint(const std::string& checkpoint) {
+    if (checkpoint.empty()) {
+        return "`checkpoint` must not be empty";
+    }
+    if (checkpoint.size() > 256) {
+        return "`checkpoint` must be 256 characters or fewer";
+    }
+    if (!is_graphic(checkpoint)) {
+        return "`checkpoint` must not contain whitespace or control characters";
+    }
+    return "";
+}
+
+std::string CloudProviderRegistry::validate_declared_models(
+    const std::vector<DeclaredModel>& declared) {
+    if (declared.size() > kMaxDeclaredModels) {
+        return "At most " + std::to_string(kMaxDeclaredModels) + " models can be declared";
+    }
+    for (size_t i = 0; i < declared.size(); ++i) {
+        const DeclaredModel& model = declared[i];
+        if (auto err = validate_declared_checkpoint(model.checkpoint); !err.empty()) {
+            return err;
+        }
+        const bool repeated = std::any_of(declared.begin(), declared.begin() + i,
+                                          [&](const DeclaredModel& earlier) {
+                                              return earlier.checkpoint == model.checkpoint;
+                                          });
+        if (repeated) {
+            return "Checkpoint '" + model.checkpoint + "' is declared more than once";
+        }
+        if (model.labels.size() > kMaxDeclaredLabels) {
+            return "Model '" + model.checkpoint + "' has more than " +
+                   std::to_string(kMaxDeclaredLabels) + " labels";
+        }
+        for (const auto& label : model.labels) {
+            if (auto err = validate_declared_label(label); !err.empty()) {
+                return "Model '" + model.checkpoint + "': " + err;
+            }
+        }
+    }
+    return "";
+}
+
+std::string CloudProviderRegistry::parse_declared_models(const json& array,
+                                                         std::vector<DeclaredModel>& out) {
+    out.clear();
+    if (!array.is_array()) {
+        return "`declared_models` must be an array";
+    }
+    for (const auto& entry : array) {
+        if (!entry.is_object()) {
+            return "Each declared model must be an object with a `checkpoint`";
+        }
+        for (const auto& [key, value] : entry.items()) {
+            if (key != "checkpoint" && key != "labels") {
+                return "A declared model takes `checkpoint` and `labels`, not `" + key + "`";
+            }
+        }
+        const auto checkpoint = entry.find("checkpoint");
+        if (checkpoint == entry.end() || !checkpoint->is_string()) {
+            return "Each declared model needs a `checkpoint` string";
+        }
+        DeclaredModel model;
+        model.checkpoint = checkpoint->get<std::string>();
+        if (const auto labels = entry.find("labels"); labels != entry.end()) {
+            if (!labels->is_array()) {
+                return "`labels` must be an array of strings";
+            }
+            for (const auto& label : *labels) {
+                if (!label.is_string()) {
+                    return "`labels` must be an array of strings";
+                }
+                add_once(model.labels, label.get<std::string>());
+                // One label over the limit is enough for the check below to refuse the
+                // model, and stopping here keeps a huge array from being compared label
+                // by label.
+                if (model.labels.size() > kMaxDeclaredLabels) {
+                    break;
+                }
+            }
+        }
+        out.push_back(std::move(model));
+    }
+    return validate_declared_models(out);
+}
+
+json CloudProviderRegistry::declared_models_to_json(const std::vector<DeclaredModel>& declared) {
+    json array = json::array();
+    for (const auto& model : declared) {
+        json entry = {{"checkpoint", model.checkpoint}};
+        if (!model.labels.empty()) {
+            entry["labels"] = model.labels;
+        }
+        array.push_back(std::move(entry));
+    }
+    return array;
+}
+
 bool CloudProviderRegistry::is_http_base_url(const std::string& base_url) {
     return starts_with_scheme(base_url, "http://");
 }
@@ -194,6 +318,36 @@ void CloudProviderRegistry::load_from_config(const json& cloud_providers_array) 
             validate_wire_format(entry["wire_format"].get<std::string>()).empty()) {
             r.wire_format = entry["wire_format"].get<std::string>();
         }
+        // Unusable entries and labels are dropped one by one rather than
+        // discarding the list: the rest stays usable after a hand-edit typo.
+        if (entry.contains("declared_models") && entry["declared_models"].is_array()) {
+            for (const auto& declared : entry["declared_models"]) {
+                if (r.declared_models.size() >= kMaxDeclaredModels) break;
+                if (!declared.is_object() || !declared.contains("checkpoint") ||
+                    !declared["checkpoint"].is_string()) {
+                    continue;
+                }
+                DeclaredModel model;
+                model.checkpoint = declared["checkpoint"].get<std::string>();
+                if (!validate_declared_checkpoint(model.checkpoint).empty()) continue;
+                const bool repeated =
+                    std::any_of(r.declared_models.begin(), r.declared_models.end(),
+                                [&](const DeclaredModel& earlier) {
+                                    return earlier.checkpoint == model.checkpoint;
+                                });
+                if (repeated) continue;
+                if (declared.contains("labels") && declared["labels"].is_array()) {
+                    for (const auto& label : declared["labels"]) {
+                        if (model.labels.size() >= kMaxDeclaredLabels) break;
+                        if (!label.is_string()) continue;
+                        auto text = label.get<std::string>();
+                        if (!validate_declared_label(text).empty()) continue;
+                        add_once(model.labels, std::move(text));
+                    }
+                }
+                r.declared_models.push_back(std::move(model));
+            }
+        }
         if (r.name.empty() || r.base_url.empty()) continue;
         installed_.push_back(std::move(r));
     }
@@ -219,6 +373,9 @@ json CloudProviderRegistry::to_config_array() const {
         }
         if (r.wire_format != defaults.wire_format) {
             entry["wire_format"] = r.wire_format;
+        }
+        if (!r.declared_models.empty()) {
+            entry["declared_models"] = declared_models_to_json(r.declared_models);
         }
         arr.push_back(std::move(entry));
     }
@@ -310,6 +467,15 @@ std::string CloudProviderRegistry::wire_format_for(const std::string& provider) 
         if (r.name == provider) return r.wire_format;
     }
     return "openai";
+}
+
+std::vector<CloudProviderRegistry::DeclaredModel>
+CloudProviderRegistry::declared_models_for(const std::string& provider) const {
+    std::shared_lock lock(mu_);
+    for (const auto& r : installed_) {
+        if (r.name == provider) return r.declared_models;
+    }
+    return {};
 }
 
 std::string CloudProviderRegistry::resolve_key(const std::string& provider) const {

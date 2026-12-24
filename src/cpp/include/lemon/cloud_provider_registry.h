@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -29,6 +30,18 @@ namespace lemon {
 /// be able to trust that a runtime POST cannot silently override it.
 class CloudProviderRegistry {
 public:
+    // A model an operator named by hand at install, for a provider that
+    // does not list it. The fields carry the names every other model
+    // definition uses; only `checkpoint`, the upstream id, is required.
+    struct DeclaredModel {
+        std::string checkpoint;
+        std::vector<std::string> labels;
+
+        bool operator==(const DeclaredModel& other) const {
+            return checkpoint == other.checkpoint && labels == other.labels;
+        }
+    };
+
     struct Record {
         std::string name;                         // e.g. "fireworks", "openai"
         std::string base_url;                     // normalized: no trailing slash
@@ -42,13 +55,16 @@ public:
         // is what CloudServer implements; "anthropic" providers are relayed
         // from lemond's /v1/messages instead.
         std::string wire_format = "openai";
+        // Set at install; CloudServer::append_declared_models() consumes it.
+        std::vector<DeclaredModel> declared_models;
 
         bool operator==(const Record& other) const {
             return name == other.name && base_url == other.base_url &&
                    allow_insecure_http == other.allow_insecure_http &&
                    auth_header_name == other.auth_header_name &&
                    auth_header_prefix == other.auth_header_prefix &&
-                   wire_format == other.wire_format;
+                   wire_format == other.wire_format &&
+                   declared_models == other.declared_models;
         }
     };
 
@@ -77,6 +93,8 @@ public:
         std::optional<std::string> auth_header_name;
         std::optional<std::string> auth_header_prefix;
         std::optional<std::string> wire_format;
+        // Replaces the declared list as a whole; an empty list clears it.
+        std::optional<std::vector<DeclaredModel>> declared_models;
     };
 
     // Idempotent. Adds the provider if absent, updates base_url if present.
@@ -120,6 +138,10 @@ public:
     // Wire format for a provider. Returns "openai" for a provider that isn't
     // installed, matching the default for records that predate this field.
     std::string wire_format_for(const std::string& provider) const;
+
+    // Declared models for a provider, in the order given. Empty for a
+    // provider that isn't installed or declared none.
+    std::vector<DeclaredModel> declared_models_for(const std::string& provider) const;
 
     // Resolves an API key for a provider:
     //   1. Returns the LEMONADE_<PROVIDER_UPPER>_API_KEY env var if set.
@@ -176,6 +198,29 @@ public:
     // Only "openai" and "anthropic" are recognized; anything else would leave
     // the provider undispatchable.
     static std::string validate_wire_format(const std::string& wire_format);
+
+    // A declared checkpoint is sent upstream verbatim as the request's `model`
+    // and becomes part of a public model name, so it must be non-empty, at
+    // most 256 characters, and free of whitespace and control characters.
+    static std::string validate_declared_checkpoint(const std::string& checkpoint);
+
+    // Validates a whole declared list: every checkpoint and label well formed,
+    // no checkpoint twice, at most kMaxDeclaredModels entries.
+    static std::string validate_declared_models(const std::vector<DeclaredModel>& declared);
+
+    // Reads the `declared_models` array of an install request. Strict, unlike
+    // load_from_config(): a field this version does not act on is refused
+    // rather than dropped, so a caller never believes a setting took effect.
+    // Returns "" and fills `out`, or the reason the array is unusable.
+    static std::string parse_declared_models(const nlohmann::json& array,
+                                             std::vector<DeclaredModel>& out);
+
+    // The array form shared by config.json, the install response and
+    // system-info. `labels` is left out of an entry that has none.
+    static nlohmann::json declared_models_to_json(const std::vector<DeclaredModel>& declared);
+
+    static constexpr std::size_t kMaxDeclaredModels = 256;
+    static constexpr std::size_t kMaxDeclaredLabels = 32;
 
     // Returns true for an http:// base URL, false for https:// or invalid input.
     static bool is_http_base_url(const std::string& base_url);
