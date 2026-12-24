@@ -75,7 +75,8 @@ public:
                     std::string recipe = m.value("recipe", "");
                     std::string checkpoint = m.value("checkpoint", "");
                     int64_t context_length = ollama_details_context_length_for_loaded(
-                        ctx_.router, ctx_.model_manager, name, recipe);
+                        ctx_.router, ctx_.model_manager, name, recipe,
+                        m.value("recipe_options", json::object()));
                     json entry = {
                         {"name", name + ":latest"},
                         {"model", name + ":latest"},

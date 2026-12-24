@@ -47,8 +47,18 @@ int64_t ollama_details_context_length(Router* router, ModelManager* model_manage
 
 int64_t ollama_details_context_length_for_loaded(Router* router, ModelManager* model_manager,
                                                  const std::string& model_id,
-                                                 const std::string& recipe) {
-    if (recipe != "llamacpp" || !model_manager->model_exists(model_id)) {
+                                                 const std::string& recipe,
+                                                 const json& loaded_options) {
+    if (recipe != "llamacpp") {
+        return 0;
+    }
+    // The captured instance's own options answer first, so a row never pairs
+    // one load's checkpoint with a successor's context size.
+    const json ctx_json = loaded_options.value("ctx_size", json());
+    if (ctx_json.is_number() && ctx_json.get<int64_t>() > 0) {
+        return ctx_json.get<int64_t>();
+    }
+    if (!model_manager->model_exists(model_id)) {
         return 0;
     }
     return ollama_details_context_length(router, model_manager, model_id,
