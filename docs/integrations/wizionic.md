@@ -111,14 +111,6 @@ If you have a Home Assistant install, enable the Home Assistant tool in **Tools*
 
 **A modality is unavailable.** Install a model that supports the modality in Lemonade, select **Refresh Models from Lemonade**, and choose it in the Lemonade profile.
 
-**The web app (PWA) cannot reach Lemonade.** This applies only to the web app at wizionic.com, not the desktop app. Chrome asks for local network access before an HTTPS page can call `http://localhost`; select **Allow** when prompted. Safari blocks the request as mixed content before any server check, so the origin setting also cannot resolve it there. If Lemonade returns `403 Origin not allowed`, add the Wizionic origin to the running server:
-
-```bash
-lemonade config set allowed_origins="https://wizionic.com"
-```
-
-`allowed_origins` is the complete list; include any other origins you use, including the Lemonade web UI on your LAN (`http://192.168.1.50:13305`), because setting the list disables the automatic LAN origin access. The command targets `127.0.0.1:13305` by default; for a server on another machine, add `--host 192.168.1.50 --port 13305`. If the server sets `LEMONADE_ALLOWED_ORIGINS`, include its origins in the list and remove that environment variable so the list survives a restart. The origin setting resolves only CORS rejections.
-
 **Authentication fails.** Set `LEMONADE_API_KEY` on the server and enter the same value in Wizionic.
 
 ## See also
