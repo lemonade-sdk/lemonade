@@ -4316,6 +4316,13 @@ if(BUILD_TESTING AND EXISTS "${_HTTP_DOWNLOAD_PARTIAL_CLEANUP_TEST_SRC}")
     add_cpp_ci_test(HttpDownloadPartialCleanupTest CI ON COMMAND test_http_download_partial_cleanup)
 endif()
 
+set(_HTTP_DOWNLOAD_IO_ERROR_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_http_download_io_error.cpp")
+if(BUILD_TESTING AND EXISTS "${_HTTP_DOWNLOAD_IO_ERROR_TEST_SRC}")
+    add_executable(test_http_download_io_error test/cpp/test_http_download_io_error.cpp)
+    target_link_libraries(test_http_download_io_error PRIVATE lemonade-server-core)
+    add_cpp_ci_test(HttpDownloadIoErrorTest CI ON COMMAND test_http_download_io_error)
+endif()
+
 set(_GLOBAL_TIMEOUT_REMOVAL_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_config_global_timeout_removal.cpp")
 if(BUILD_TESTING AND EXISTS "${_GLOBAL_TIMEOUT_REMOVAL_TEST_SRC}")
     add_executable(test_config_global_timeout_removal test/cpp/test_config_global_timeout_removal.cpp)
