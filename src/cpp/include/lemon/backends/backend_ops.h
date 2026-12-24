@@ -221,6 +221,22 @@ public:
         (void)info;
     }
 
+    // Files of the model read in place from a copy its owner keeps outside
+    // models_root, which a delete leaves where they are. Default: none.
+    virtual std::vector<std::string> external_copies(const ModelInfo& info,
+                                                     const std::string& models_root) const {
+        (void)info;
+        (void)models_root;
+        return {};
+    }
+
+    // Stop reading those files once the model is deleted. Default: nothing.
+    virtual void forget_external_copies(const ModelInfo& info,
+                                        const std::string& models_root) const {
+        (void)info;
+        (void)models_root;
+    }
+
     // Whether the model cache must be rebuilt after this backend downloads a
     // model. Default: false.
     virtual bool invalidates_cache_after_download() const { return false; }

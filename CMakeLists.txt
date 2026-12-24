@@ -3610,6 +3610,19 @@ if(BUILD_TESTING AND EXISTS "${_BACKEND_CONTRACTS_TEST_SRC}")
     add_cpp_ci_test(BackendContractsTest CI ON COMMAND test_backend_contracts)
 endif()
 
+set(_HALOGEN_LOCAL_DIR_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_halogen_local_dir.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_HALOGEN_LOCAL_DIR_TEST_SRC}")
+    add_executable(test_halogen_local_dir
+        test/cpp/test_halogen_local_dir.cpp
+    )
+    target_link_libraries(test_halogen_local_dir PRIVATE lemonade-server-core)
+    add_dependencies(test_halogen_local_dir copy_resources)
+    include(CTest)
+    add_cpp_ci_test(HalogenLocalDirTest CI ON COMMAND test_halogen_local_dir)
+endif()
+
 
 set(_ARTIFACT_LAYOUT_TEST_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_artifact_layout.cpp"
