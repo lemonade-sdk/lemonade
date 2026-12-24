@@ -104,8 +104,8 @@ json gateway_load_options(const json& options, const json& ctx_size) {
 }
 
 json ollama_details(const std::string& model_name, const std::string& recipe,
-                    const std::string& checkpoint) {
-    return {
+                    const std::string& checkpoint, int64_t context_length) {
+    json details = {
         {"parent_model", ""},
         {"format", "gguf"},
         {"family", recipe},
@@ -113,6 +113,10 @@ json ollama_details(const std::string& model_name, const std::string& recipe,
         {"parameter_size", extract_parameter_size(model_name)},
         {"quantization_level", extract_quantization_level(checkpoint)}
     };
+    if (context_length > 0) {
+        details["context_length"] = context_length;
+    }
+    return details;
 }
 
 ordered_json ollama_details_schema() {
@@ -125,7 +129,8 @@ ordered_json ollama_details_schema() {
             "family": {"type": "string", "description": "The model's recipe, e.g. `llamacpp`."},
             "families": {"type": "array", "items": {"type": "string"}, "description": "A list holding only `family`."},
             "parameter_size": {"type": "string", "description": "From the model name, e.g. `0.6B`; empty when the name has none."},
-            "quantization_level": {"type": "string", "description": "From the checkpoint, e.g. `Q4_0`; empty when the checkpoint has none."}
+            "quantization_level": {"type": "string", "description": "From the checkpoint, e.g. `Q4_0`; empty when the checkpoint has none."},
+            "context_length": {"type": "integer", "description": "llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`, else `max_context_window`. Omitted for other recipes and model types, or when no context size is known."}
         }
     })");
 }

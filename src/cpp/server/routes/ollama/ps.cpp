@@ -1,7 +1,9 @@
 #include <lemon/utils/aixlog.hpp>
 
+#include "lemon/model_manager.h"
 #include "lemon/router.h"
 #include "lemon/server/api_route.h"
+#include "lemon/server/context_length.h"
 #include "lemon/server/gateway_conversion.h"
 
 namespace lemon {
@@ -72,12 +74,14 @@ public:
                     std::string name = m.value("model_name", "");
                     std::string recipe = m.value("recipe", "");
                     std::string checkpoint = m.value("checkpoint", "");
+                    int64_t context_length = ollama_details_context_length_for_loaded(
+                        ctx_.router, ctx_.model_manager, name, recipe);
                     json entry = {
                         {"name", name + ":latest"},
                         {"model", name + ":latest"},
                         {"size", 0},
                         {"digest", "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
-                        {"details", ollama_details(name, recipe, checkpoint)},
+                        {"details", ollama_details(name, recipe, checkpoint, context_length)},
                         {"expires_at", "2099-01-01T00:00:00Z"},
                         {"size_vram", 0}
                     };

@@ -2,6 +2,7 @@
 
 #include "lemon/model_manager.h"
 #include "lemon/server/api_route.h"
+#include "lemon/server/context_length.h"
 #include "lemon/server/gateway_conversion.h"
 
 namespace lemon {
@@ -61,7 +62,8 @@ public:
             json response;
             response["models"] = json::array();
 
-            for (const auto& [id, info] : models) {
+            for (const auto& [id, model_info] : ctx_.model_manager->listing_rows(models)) {
+                const ModelInfo& info = *model_info;
                 // info.size is in GB (2^30 bytes).
                 int64_t size_bytes = static_cast<int64_t>(info.size * 1073741824.0);
                 response["models"].push_back({
@@ -70,7 +72,9 @@ public:
                     {"modified_at", "2024-01-01T00:00:00Z"},
                     {"size", size_bytes},
                     {"digest", "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
-                    {"details", ollama_details(id, info.recipe, info.checkpoint())}
+                    {"details", ollama_details(id, info.recipe, info.checkpoint(),
+                                               ollama_details_context_length(
+                                                   ctx_.router, ctx_.model_manager, id, info))}
                 });
             }
 

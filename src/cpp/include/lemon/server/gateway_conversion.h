@@ -41,8 +41,9 @@ void stream_openai_sse_to_anthropic_sse(const std::string& openai_body,
 nlohmann::json gateway_load_options(const nlohmann::json& options, const nlohmann::json& ctx_size);
 
 // Ollama's "details" object, inferred from the model name, recipe and checkpoint.
+// `context_length` is the effective context window in tokens; pass 0 to omit it.
 nlohmann::json ollama_details(const std::string& model_name, const std::string& recipe,
-                              const std::string& checkpoint);
+                              const std::string& checkpoint, int64_t context_length = 0);
 nlohmann::ordered_json ollama_details_schema();
 
 // One /api/generate stream line from an OpenAI completion or chat chunk. `response` is
