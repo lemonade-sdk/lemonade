@@ -159,14 +159,15 @@ struct OptionMapping { const char* ollama_key; const RouteArg& openai_arg; };
 } // namespace
 
 // Ollama accepts these both inside options and at the top level; top-level wins.
-void map_ollama_options(const json& options, const json& ollama_request, json& openai_req) {
+void map_ollama_options(const json& options, const json& ollama_request, bool cloud_model,
+                        json& openai_req) {
     const OptionMapping mappings[] = {
         {"temperature",    generation::kTemperature},
         {"top_p",          generation::kTopP},
         {"seed",           openai::text::kSeed},
         {"stop",           openai::text::kStop},
         {"num_predict",    openai::text::kMaxTokens},
-        {"repeat_penalty", openai::text::kFrequencyPenalty},
+        {"repeat_penalty", openai::text::kRepeatPenalty},
     };
     if (options.is_object()) {
         for (const auto& m : mappings) {
@@ -181,6 +182,14 @@ void map_ollama_options(const json& options, const json& ollama_request, json& o
             openai_req[m.openai_arg.name] = ollama_request[m.ollama_key];
         }
     }
+
+    if (cloud_model) {
+        openai_req.erase(openai::text::kRepeatPenalty.name);
+    }
+}
+
+bool is_cloud_model(ModelManager& model_manager, const std::string& name) {
+    return model_manager.model_exists(name) && model_manager.get_model_info(name).recipe == "cloud";
 }
 
 json ollama_response_format(const json& format) {
