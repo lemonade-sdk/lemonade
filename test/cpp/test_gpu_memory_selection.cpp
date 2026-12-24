@@ -1,5 +1,6 @@
 #include <lemon/gpu_memory_selection.h>
 #include <lemon/llamacpp_multi_gpu.h>
+#include <lemon/vulkan_devices.h>
 
 #include <cstdio>
 #include <filesystem>
@@ -714,6 +715,94 @@ int main() {
 #endif
     check(!gpu_memory_spans_amd_heaps("system", "Vulkan0", nvidia),
           "system llama-server on Vulkan keeps one heap when an NVIDIA GPU is present");
+
+    // ---- Intel dGPU on Vulkan (vulkan_devices.h) ----
+    const auto vk_device = [](uint32_t vendor, bool discrete, const std::string& name,
+                              double vram_gb, double free_gb) {
+        VulkanDevice device;
+        device.vendor_id = vendor;
+        device.discrete = discrete;
+        device.integrated = !discrete;
+        device.name = name;
+        device.vram_gb = vram_gb;
+        device.vram_free_gb = free_gb;
+        return device;
+    };
+    const auto intel_igpu = vk_device(0x8086, false, "Intel(R) UHD Graphics 770", 31.0, 28.0);
+    const auto arc = vk_device(0x8086, true, "Intel(R) Arc(TM) B580 Graphics", 12.0, 11.0);
+    const auto arc_d3d12 = vk_device(
+        0x8086, true, "Microsoft Direct3D12 (Intel(R) Arc(TM) B580 Graphics)", 12.0, 11.0);
+    const auto geforce = vk_device(0x10de, true, "NVIDIA GeForce RTX 4090", 24.0, 22.0);
+    auto cpu_device = vk_device(0x10005, false, "llvmpipe", 60.0, 50.0);
+    cpu_device.integrated = false;
+
+    check(vulkan_mask_without_igpus({intel_igpu, arc}) == "1" &&
+          vulkan_mask_without_igpus({arc, intel_igpu, cpu_device}) == "0",
+          "Vulkan mask leaves only the Intel dGPU next to an iGPU");
+    check(vulkan_mask_without_igpus({intel_igpu, geforce, arc}) == "1,2",
+          "Vulkan mask keeps the other dGPUs");
+    check(vulkan_mask_without_igpus({arc_d3d12, intel_igpu, arc}) == "2",
+          "Vulkan mask drops the Direct3D 12 view of the same GPU");
+    check(vulkan_mask_without_igpus({arc, cpu_device}).empty() &&
+          vulkan_mask_without_igpus({intel_igpu}).empty() &&
+          vulkan_mask_without_igpus({intel_igpu, geforce}).empty() &&
+          vulkan_mask_without_igpus({}).empty(),
+          "Vulkan mask is only set for an iGPU next to an Intel dGPU");
+
+    const auto arcs = intel_dgpus_from_vulkan({cpu_device, intel_igpu, arc});
+    check(arcs.size() == 1 && arcs[0].index == 1 && arcs[0].vram_gb == 12.0 &&
+          arcs[0].vram_used_gb == 1.0,
+          "Intel dGPU carries its ggml ordinal and memory");
+    const auto pinned = intel_dgpus_from_vulkan({cpu_device, intel_igpu, arc}, "2");
+    check(pinned.size() == 1 && pinned[0].index == 0 &&
+          intel_dgpus_from_vulkan({cpu_device, intel_igpu, arc}, "1").empty() &&
+          intel_dgpus_from_vulkan({cpu_device, intel_igpu, arc}, "7").empty(),
+          "inherited GGML_VK_VISIBLE_DEVICES renumbers or hides the Intel dGPU");
+    check(intel_dgpus_from_vulkan({vk_device(0x8086, true, "Arc", 8.0, -1.0)})[0].vram_used_gb < 0.0,
+          "a driver without a memory budget leaves the usage unknown");
+
+    check(vulkan_shows_other_dgpu({geforce, intel_igpu, arc}) &&
+          vulkan_shows_other_dgpu({geforce, intel_igpu, arc}, "0,2") &&
+          !vulkan_shows_other_dgpu({geforce, intel_igpu, arc}, "1,2") &&
+          !vulkan_shows_other_dgpu({arc_d3d12, intel_igpu, arc}),
+          "inherited GGML_VK_VISIBLE_DEVICES decides whether another dGPU is in use");
+
+    const auto intel_pool = [&](const GPUInfo& igpu, const std::vector<GPUInfo>& amd_gpus,
+                                const std::vector<GPUInfo>& nvidia_gpus,
+                                const std::vector<GPUInfo>& intel, const std::string& device = "",
+                                bool other_dgpu = true) {
+        return select_gpu_memory_pool(GpuMemoryVendor::Any, igpu, amd_gpus, nvidia_gpus,
+                                      unavailable, device, std::nullopt, intel, other_dgpu);
+    };
+    const auto arc_pool = intel_pool(amd_igpu, {}, {}, arcs);
+    check(arc_pool.vendor == GpuMemoryVendor::Intel && arc_pool.total_gb == 12.0 &&
+          arc_pool.used_gb == 1.0 && !arc_pool.unified,
+          "an Intel dGPU is sized before the AMD iGPU");
+    check(intel_pool(unavailable, {}, {}, arcs).total_gb == 12.0,
+          "an Intel dGPU is sized before system RAM");
+    check(intel_pool(unavailable, two_amd, {}, arcs).vendor == GpuMemoryVendor::Amd &&
+          intel_pool(unavailable, {}, nvidia, arcs).vendor == GpuMemoryVendor::Nvidia,
+          "an Intel dGPU does not replace another dGPU");
+    check(intel_pool(unavailable, two_amd, {}, arcs, "", false).vendor == GpuMemoryVendor::Intel &&
+          intel_pool(unavailable, {}, nvidia, arcs, "", false).vendor == GpuMemoryVendor::Intel,
+          "an Intel dGPU is sized when Vulkan does not show the other dGPU");
+    check(intel_pool(unavailable, {}, nvidia, arcs, "Vulkan1").vendor == GpuMemoryVendor::Intel &&
+          intel_pool(unavailable, {}, nvidia, arcs, "Vulkan0,Vulkan1").vendor ==
+              GpuMemoryVendor::Nvidia,
+          "an explicit Intel dGPU is sized next to another dGPU");
+    check(intel_pool(amd_igpu, {}, {}, arcs, "Vulkan1").vendor == GpuMemoryVendor::Intel &&
+          intel_pool(amd_igpu, {}, {}, arcs, "Vulkan0").vendor == GpuMemoryVendor::Amd,
+          "an explicit Vulkan ordinal is sized from the Intel dGPU only when it names it");
+    check(intel_pool(unavailable, {}, {},
+                     intel_dgpus_from_vulkan({vk_device(0x8086, true, "Arc A310", 4.0, 4.0), arc}))
+                  .total_gb == 12.0,
+          "two Intel dGPUs are sized from the roomier one");
+    check(gpu_memory_target_is_vulkan("vulkan", "") &&
+          gpu_memory_target_is_vulkan("system", "Vulkan0") &&
+          !gpu_memory_target_is_vulkan("system", "") &&
+          !gpu_memory_target_is_vulkan("nathanw", "") &&
+          !gpu_memory_target_is_vulkan("cpu", ""),
+          "only host Vulkan builds are sized from an Intel dGPU");
 
     return failures == 0 ? 0 : 1;
 }

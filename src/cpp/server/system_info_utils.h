@@ -139,6 +139,13 @@ inline std::string compute_cap_to_sm(const std::string& compute_cap) {
     }
 }
 
+// Arc A- and B-series PCI device ids. Integrated Intel GPUs share the vendor id, and
+// recent ones the Arc name.
+inline bool is_intel_arc_dgpu(uint32_t device_id) {
+    return (device_id >= 0x5690 && device_id <= 0x56c1) ||
+           (device_id >= 0xe200 && device_id <= 0xe2ff);
+}
+
 // Match a concrete device family against exact or trailing-X family tokens.
 inline bool device_matches_constraint(
     const std::string& device_family,
