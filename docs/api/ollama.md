@@ -513,7 +513,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 ### Response format
 
 - `modelfile` - A `FROM` line naming the checkpoint.
-- `parameters` - `num_ctx` followed by the effective context size: the loaded `ctx_size`, else the configured `ctx_size`, else `max_context_window`. For llama.cpp chat models it is always concrete; other models may report `-1` when Lemonade sizes the context at load time.
+- `parameters` - `num_ctx` followed by the effective context size: the loaded `ctx_size`, else the configured `ctx_size`, else `max_context_window`, else the model's saved `ctx_size`. It is concrete for a downloaded llama.cpp chat model; `-1` remains possible when nothing resolves a size, such as an undownloaded model whose context Lemonade sizes at load time.
 - `template` - Always empty.
 - `details` - Inferred from the model name, recipe and checkpoint.
   - `parent_model` - Always empty.

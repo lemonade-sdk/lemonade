@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <string>
 
+#include <nlohmann/json.hpp>
+
 namespace lemon {
 
 class ModelManager;
@@ -25,10 +27,14 @@ int64_t resolve_effective_context_length(Router* router, ModelManager* model_man
 int64_t ollama_details_context_length(Router* router, ModelManager* model_manager,
                                       const std::string& model_id, const ModelInfo& info);
 
-// Same, for the /api/ps listing, whose rows carry only a model name, recipe and
-// checkpoint. Returns 0 when the model is not in the registry.
+// Same, for the /api/ps listing, whose rows carry a model name, recipe,
+// checkpoint and the captured instance's own recipe options. `loaded_options`
+// answers first so a row cannot pair one load's checkpoint with a successor's
+// context size; the resolver's fallbacks run only when it holds no positive
+// ctx_size. Returns 0 when nothing knows the context.
 int64_t ollama_details_context_length_for_loaded(Router* router, ModelManager* model_manager,
                                                  const std::string& model_id,
-                                                 const std::string& recipe);
+                                                 const std::string& recipe,
+                                                 const nlohmann::json& loaded_options);
 
 } // namespace lemon
