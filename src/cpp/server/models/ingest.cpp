@@ -7,6 +7,7 @@
 #include <lemon/routing_policy_parser.h>
 #include <lemon/canonical_id.h>
 #include <lemon/cost_metadata.h>
+#include <lemon/gguf_reader.h>
 #include <lemon/models/model_errors.h>
 #include <lemon/models/model_info.h>
 #include <lemon/models/registry_types.h>
@@ -28,6 +29,7 @@
 #include <lemon/system_info.h>
 #include <lemon/utils/aixlog.hpp>
 #include <lemon/utils/backend_args.h>
+#include <lemon/utils/http_client.h>
 #include <lemon/utils/json_file.h>
 #include <lemon/utils/path_utils.h>
 #include <lemon/utils/safe_fs.h>
@@ -36,6 +38,7 @@
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -614,16 +617,95 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         manifest["files"].push_back(std::move(entry));
     }
 
-    if (!refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
-    download_from_manifest(manifest, headers, progress_callback, cancel);
-    if (provider) {
-        try {
-            provider->verify(snapshot, cancel);
-        } catch (const ArtifactIntegrityError&) {
-            if (refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
-            throw;
+    if (!refreshing) {
+        std::lock_guard<std::mutex> guard(manifest_mutex_);
+        save_json_atomic(path_to_utf8(manifest_path), manifest);
+    }
+    bool client_gone = false;
+    DownloadProgressCallback tracked_progress;
+    if (progress_callback) {
+        tracked_progress = [&](const DownloadProgress& progress) {
+            if (!progress_callback(progress)) client_gone = true;
+            return !client_gone;
+        };
+    }
+    try {
+        download_from_manifest(manifest, headers, tracked_progress, cancel);
+        if (provider) {
+            try {
+                provider->verify(snapshot, cancel);
+            } catch (const ArtifactIntegrityError&) {
+                if (refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
+                throw;
+            }
+            if (cancel.cancelled()) throw TransferError("Download cancelled", true);
         }
-        if (cancel.cancelled()) throw TransferError("Download cancelled", true);
+    } catch (...) {
+        // A manifest left in the snapshot refs/main already points at would hide
+        // the active model from the catalog until the next pull finishes. Keep it
+        // unless every planned file is still in place and matches its digest: the
+        // checkpoint completeness check does not cover shard siblings or support
+        // files, so a missing or rejected file makes the model unusable.
+        if (!refreshing &&
+            repo_previous_refs.at(main_repo_id) == repo_snapshot_ids.at(main_repo_id)) {
+            bool planned_files_intact = !client_gone && !cancel.cancelled();
+            for (const auto& planned : selected) {
+                if (!planned_files_intact) break;
+                const std::string& target_dir = repo_download_paths.at(planned.repo_id);
+                try {
+                    require_safe_placement(target_dir, planned.file.name);
+                } catch (const std::exception&) {
+                    planned_files_intact = false;
+                    break;
+                }
+                std::error_code exists_ec;
+                const fs::path path = path_from_utf8(target_dir) /
+                                      path_from_utf8(planned.file.name);
+                if (!fs::exists(path, exists_ec) || exists_ec) {
+                    planned_files_intact = false;
+                    break;
+                }
+                if (gguf_reader_detail::ends_with_ignore_case(planned.file.name, ".gguf") &&
+                    !gguf_reader_detail::has_gguf_magic(path_to_utf8(path))) {
+                    planned_files_intact = false;
+                    break;
+                }
+                if (!planned.file.expected_hash.empty()) {
+                    std::string hash_error;
+                    try {
+                        if (!HttpClient::verify_file_digest(
+                                path_to_utf8(path), planned.file.expected_hash_algorithm,
+                                planned.file.expected_hash, hash_error, cancel)) {
+                            planned_files_intact = false;
+                            break;
+                        }
+                    } catch (const HttpClientCancellationException&) {
+                        planned_files_intact = false;
+                        break;
+                    }
+                }
+            }
+            if (planned_files_intact && provider) {
+                try {
+                    provider->verify(snapshot, cancel);
+                } catch (const std::exception&) {
+                    planned_files_intact = false;
+                }
+            }
+            // A collection refresh writes this path outside the pull lock; its marker
+            // is not this pull's to clear.
+            bool manifest_cleared = false;
+            if (planned_files_intact && !cancel.cancelled()) {
+                std::lock_guard<std::mutex> guard(manifest_mutex_);
+                if (load_optional_json(path_to_utf8(manifest_path)) == manifest) {
+                    std::error_code manifest_ec;
+                    fs::remove(manifest_path, manifest_ec);
+                    manifest_cleared = !manifest_ec;
+                }
+            }
+            if (manifest_cleared) deps_.store->invalidate();
+        }
+        throw;
     }
     link_cleanup.fetched = true;
 

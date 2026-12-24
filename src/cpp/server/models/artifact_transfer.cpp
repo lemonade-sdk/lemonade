@@ -91,6 +91,12 @@ std::string size_in_gb(std::uint64_t bytes) {
 
 }  // namespace
 
+void require_safe_placement(const std::string& target_dir, const std::string& name) {
+    require_placed_inside(target_dir, name);
+    const fs::path target = path_from_utf8(target_dir);
+    require_final_link_owns_its_target(target / path_from_utf8(name), target);
+}
+
 // A file URL for an absolute Windows path adds a third slash before the drive
 // letter. Percent-encoding is not decoded: nothing mints a file URL with an
 // encoded character today.
@@ -103,6 +109,15 @@ std::string path_from_file_url(const std::string& url) {
     }
 #endif
     return rest;
+}
+
+bool is_local_source_of(const DownloadFile& file, const std::string& path) {
+    if (lower_ascii(file.url).rfind(kFileScheme, 0) != 0) {
+        return false;
+    }
+    std::error_code ec;
+    return fs::equivalent(path_from_utf8(path_from_file_url(file.url)), path_from_utf8(path), ec) &&
+           !ec;
 }
 
 DownloadPlan download_plan_from_manifest(const nlohmann::json& manifest) {
@@ -215,11 +230,8 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
     chosen.reserve(plan.files.size());
     for (const auto& file : plan.files) {
         const std::string target_dir = target_directory_of(plan, file);
-        require_placed_inside(target_dir, file.name);
-        const fs::path target = path_from_utf8(target_dir);
-        fs::path placed = target;
-        placed /= path_from_utf8(file.name);
-        require_final_link_owns_its_target(placed, target);
+        require_safe_placement(target_dir, file.name);
+        fs::path placed = path_from_utf8(target_dir) / path_from_utf8(file.name);
         placed += ".partial";
         require_no_staged_link(placed);
 
@@ -311,6 +323,10 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
         if (gguf_reader_detail::ends_with_ignore_case(file.name, ".gguf") &&
             fs::exists(output_path) && !fs::exists(partial_path) &&
             !gguf_reader_detail::has_gguf_magic(output_path)) {
+            if (is_local_source_of(file, output_path)) {
+                throw std::runtime_error("Invalid GGUF cache file is the local source and "
+                                         "cannot be removed: " + output_path);
+            }
             LOG(WARNING, "ModelManager")
                 << "Removing invalid GGUF cache file before download: " << file.name << std::endl;
             std::error_code remove_ec;
@@ -448,6 +464,11 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
             all_valid = false;
             LOG(ERROR, "ModelManager") << "Invalid GGUF file: " << file.name
                                        << " (missing GGUF magic header)" << std::endl;
+            if (is_local_source_of(file, expected_path)) {
+                LOG(ERROR, "ModelManager") << "Refusing to remove invalid GGUF file that is "
+                                           << "the local source: " << expected_path << std::endl;
+                continue;
+            }
             std::error_code remove_ec;
             fs::remove(path_from_utf8(expected_path), remove_ec);
             if (remove_ec) {
@@ -538,8 +559,48 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
                             ec.message() + ")");
     }
 
-    if (fs::exists(path_from_utf8(output_path)) && !fs::exists(path_from_utf8(partial_path))) {
-        return 0;
+    if (fs::exists(path_from_utf8(output_path))) {
+        std::error_code same_ec;
+        const bool same_source =
+            fs::equivalent(path_from_utf8(source_path), path_from_utf8(output_path), same_ec) &&
+            !same_ec;
+        if (same_source && file.expected_hash.empty()) {
+            std::error_code remove_ec;
+            fs::remove(path_from_utf8(partial_path), remove_ec);
+            return 0;
+        }
+        bool output_valid = !fs::exists(path_from_utf8(partial_path));
+        bool digest_mismatch = false;
+        if (!file.expected_hash.empty()) {
+            std::string hash_error;
+            try {
+                output_valid = HttpClient::verify_file_digest(
+                    output_path, file.expected_hash_algorithm, file.expected_hash, hash_error,
+                    cancel, &digest_mismatch);
+            } catch (const HttpClientCancellationException& error) {
+                throw TransferError(error.what(), true);
+            }
+            if (!output_valid && !digest_mismatch) {
+                throw TransferError("Content verification failed for " + file.name + ": " +
+                                    hash_error);
+            }
+        }
+        if (output_valid) {
+            std::error_code remove_ec;
+            fs::remove(path_from_utf8(partial_path), remove_ec);
+            return 0;
+        }
+        if (same_source) {
+            throw TransferError("Content verification failed for " + file.name +
+                                ": the local source is the existing output file " +
+                                output_path);
+        }
+        fs::remove(path_from_utf8(output_path), ec);
+        if (ec) {
+            throw TransferError("Could not remove invalid file before download: " + output_path +
+                                " (" + ec.message() + ")");
+        }
+        fs::remove(path_from_utf8(partial_path), ec);
     }
 
     std::ifstream source(path_from_utf8(source_path), std::ios::binary | std::ios::in);

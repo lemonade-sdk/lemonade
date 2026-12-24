@@ -138,6 +138,8 @@ class ModelIngest : public ArtifactFetchService {
 
     std::unique_ptr<IngestCollections> collections_;
 
+    // Held only while a download manifest is published or compared and removed.
+    mutable std::mutex manifest_mutex_;
     // Serializes downloads that write the same repository's `.partial` files.
     std::mutex download_locks_mutex_;
     std::map<std::string, std::shared_ptr<std::mutex>> download_locks_;
