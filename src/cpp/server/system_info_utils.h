@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +17,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -488,6 +490,51 @@ inline std::string rocm_uuid(uint64_t unique_id) {
     char text[24];
     std::snprintf(text, sizeof(text), "GPU-%016llx", static_cast<unsigned long long>(unique_id));
     return text;
+}
+
+inline std::vector<std::string> rocm_archs_for_visible_devices(
+        const std::filesystem::path& kfd_nodes_dir, std::string_view visible_devices) {
+    if (visible_devices.empty()) return {};
+
+    const auto gpus = kfd_gpu_nodes(kfd_nodes_dir);
+    std::set<size_t> seen;
+    std::vector<std::string> archs;
+    while (!visible_devices.empty()) {
+        const auto comma = visible_devices.find(',');
+        const auto entry = visible_devices.substr(0, comma);
+        const auto begin = entry.find_first_not_of(" \t\r\n\v\f");
+        if (begin == std::string_view::npos) break;
+        const auto end = entry.find_last_not_of(" \t\r\n\v\f");
+        std::string token(entry.substr(begin, end - begin + 1));
+        char* parsed_end = nullptr;
+        const long ordinal = std::strtol(token.c_str(), &parsed_end, 0);
+        size_t index = gpus.size();
+        if (*parsed_end == '\0' && ordinal >= 0 && static_cast<size_t>(ordinal) < gpus.size()) {
+            index = static_cast<size_t>(ordinal);
+        } else {
+            std::transform(token.begin(), token.end(), token.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (token.size() > 4 && token.compare(0, 4, "gpu-") == 0) {
+                for (size_t i = 0; i < gpus.size(); ++i) {
+                    const std::string uuid = rocm_uuid(gpus[i].unique_id);
+                    if (uuid.empty() ||
+                        uuid.compare(4, token.size() - 4, token, 4, token.size() - 4) != 0) {
+                        continue;
+                    }
+                    if (index != gpus.size()) return archs;
+                    index = i;
+                }
+            }
+        }
+        if (index == gpus.size() || !seen.insert(index).second) break;
+        auto arch = gfx_target_version_to_arch(gpus[index].gfx_target_version);
+        if (arch.empty()) break;
+        archs.push_back(std::move(arch));
+
+        if (comma == std::string_view::npos) break;
+        visible_devices.remove_prefix(comma + 1);
+    }
+    return archs;
 }
 
 inline std::string parse_linux_device_assignment(const std::string& dev_text) {

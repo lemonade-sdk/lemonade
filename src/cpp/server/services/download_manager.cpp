@@ -8,6 +8,7 @@
 
 #include "lemon/models/model_errors.h"
 #include "lemon/models/registry_types.h"
+#include "lemon/error_types.h"
 #include "lemon/server/api_route.h"
 
 namespace lemon {
@@ -212,6 +213,39 @@ json DownloadManager::start(const std::string& download_id, const std::string& d
                 ? std::chrono::steady_clock::now()
                 : std::chrono::steady_clock::time_point{};
             completed_cv_.notify_all();
+        } catch (const lemon::ConfigurationException& e) {
+            // Honor a cancel requested while the install was running, exactly like
+            // the generic std::exception catch below: the worker is being stopped
+            // on purpose, so the job is cancelled (or paused) and the configuration
+            // flag is cleared so run_tracked() does not rethrow a typed error for a
+            // load the caller already abandoned. An uncancelled failure keeps the
+            // type so the Router's no-eviction handler fires.
+            bool cancel_requested = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                cancel_requested = job->cancel_requested;
+            }
+            if (!cancel_requested) {
+                LOG(ERROR, "DownloadManager") << "worker configuration error id=" << job->id
+                                               << " error=\"" << e.what() << "\"" << std::endl;
+            }
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (job->cancel_requested) {
+                job->status = job->cancel_action == "cancel" ? "cancelled" : "paused";
+                job->error.clear();
+                job->configuration_error = false;
+            } else {
+                job->status = "error";
+                job->terminal_since = std::chrono::steady_clock::time_point{};
+                job->error = e.what();
+                job->progress["error"] = e.what();
+                job->configuration_error = true;
+            }
+            job->running = false;
+            if (job->status == "cancelled") {
+                job->terminal_since = std::chrono::steady_clock::now();
+            }
+            completed_cv_.notify_all();
         } catch (const lemon::UnknownModelError& e) {
             std::lock_guard<std::mutex> lock(mutex_);
             LOG(ERROR, "DownloadManager") << "worker unknown-model error id=" << job->id
@@ -279,6 +313,10 @@ void DownloadManager::run_tracked(const std::string& id, const std::string& type
         }
     }
     if (job->status == "completed") return;
+    // The type, not the message, is what the Router keys on: a configuration
+    // failure must stay a ConfigurationException even with an empty message, so
+    // check the flag before falling back to the message's presence.
+    if (job->configuration_error) throw lemon::ConfigurationException(job->error);
     if (!job->error.empty()) throw std::runtime_error(job->error);
     throw std::runtime_error("Backend installation " + job->status + ": " + id);
 }
