@@ -1,0 +1,130 @@
+name: Copr RPM
+
+permissions:
+  contents: read
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  srpm:
+    name: Build SRPM
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: fedora:44
+    permissions:
+      contents: read
+    steps:
+      - name: Install build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          dnf install -y git python3 rpm-build
+
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          clean: true
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Configure git safe directory
+        run: git config --global --add safe.directory "$(pwd)"
+
+      - name: Get Lemonade version
+        id: get_version
+        uses: ./.github/actions/get-version
+
+      - name: Check release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="v${{ steps.get_version.outputs.version }}"
+          if [[ "$GITHUB_REF_NAME" != "$expected" ]]; then
+            echo "::error::ref $GITHUB_REF_NAME does not match release tag $expected"
+            exit 1
+          fi
+
+      - name: Build source RPM
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ steps.get_version.outputs.version }}"
+          rpm_date="$(LC_ALL=C date "+%a %b %d %Y")"
+          mkdir -p dist
+          python3 tools/source_archive.py --output-dir dist --version "$version"
+          sed -e "s|@@RPM_VERSION@@|${version}|g" \
+              -e "s|@@RPM_DATE@@|${rpm_date}|g" \
+              contrib/rpm/lemonade.spec.in > dist/lemonade.spec
+          rpmbuild -bs dist/lemonade.spec \
+            --define "_sourcedir $PWD/dist" \
+            --define "_srcrpmdir $PWD/dist"
+
+      - name: Upload source RPM
+        uses: actions/upload-artifact@v7
+        with:
+          name: lemonade-srpm
+          path: dist/*.src.rpm
+          retention-days: 7
+          if-no-files-found: error
+
+  upload:
+    name: Upload SRPM to Copr
+    needs: srpm
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: fedora:44
+    permissions:
+      contents: read
+    steps:
+      - name: Install Copr tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          dnf install -y copr-cli
+
+      - name: Configure copr-cli
+        shell: bash
+        env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$COPR_CONFIG" ]]; then
+            echo "::error::COPR_CONFIG secret is not set"
+            exit 1
+          fi
+          mkdir -p "$HOME/.config"
+          printf '%s\n' "$COPR_CONFIG" > "$HOME/.config/copr"
+          chmod 600 "$HOME/.config/copr"
+          copr-cli whoami
+
+      - name: Download source RPM
+        uses: actions/download-artifact@v7
+        with:
+          name: lemonade-srpm
+          path: dist
+
+      - name: Upload to Copr
+        shell: bash
+        run: |
+          set -euo pipefail
+          copr-cli build @lemonade-server/lemonade dist/*.src.rpm \
+            --chroot fedora-44-x86_64 \
+            --chroot fedora-44-aarch64 \
+            --chroot fedora-45-x86_64 \
+            --chroot fedora-45-aarch64 \
+            --chroot fedora-rawhide-x86_64 \
+            --chroot fedora-rawhide-aarch64 \
+            --chroot epel-10-x86_64 \
+            --chroot epel-10-aarch64 \
+            --timeout 43200 \
+            --nowait

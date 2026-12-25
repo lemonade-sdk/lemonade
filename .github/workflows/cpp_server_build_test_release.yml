@@ -781,7 +781,7 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        fedora-version: ["43", "44"]
+        fedora-version: ["44"]
         runs-on: ["ubuntu-latest", "ubuntu-24.04-arm"]
         include:
           - runs-on: ubuntu-latest
@@ -2081,7 +2081,7 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        fedora-version: ["43", "44"]
+        fedora-version: ["44"]
         runs-on: ["ubuntu-latest", "ubuntu-24.04-arm"]
         include:
           - runs-on: ubuntu-latest
