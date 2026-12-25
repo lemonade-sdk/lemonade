@@ -50,27 +50,12 @@ function relativeTime(ms: number): string {
   return `${h}h ${m % 60}m uptime`;
 }
 
-function typeIcon(type: string): string {
-  switch (type) {
-    case 'llm': return 'LLM';
-    case 'embedding': return 'Emb';
-    case 'reranking': return 'Rank';
-    case 'transcription': return 'ASR';
-    case 'image': return 'Image';
-    case 'audio-generation': return 'Audio';
-    case 'tts': return 'TTS';
-    case '3d':
-    case 'model3d': return '3D';
-    case 'video': return 'Video';
-    default: return 'Model';
-  }
-}
-
 function typeLabel(type: string, t: (key: string, values?: Record<string, string | number>) => string): string {
   switch (type) {
     case 'llm': return t('LLM');
     case 'embedding': return t('Embedding');
     case 'reranking': return t('Reranking');
+    case 'classification': return t('Classification');
     case 'transcription': return t('Transcription');
     case 'image': return t('Image');
     case 'audio-generation': return t('Audio generation');
@@ -567,7 +552,7 @@ const Monitor: React.FC<MonitorProps> = ({ isActive }) => {
                   const pctUsed = max > 0 ? (loaded / max) * 100 : 0;
                   return (
                     <div className="dash2-cap" key={type}>
-                      <span className="dash2-cap__type">{typeIcon(type)} {typeLabel(type, t)}</span>
+                      <span className="dash2-cap__type">{typeLabel(type, t)}</span>
                       <div className="dash2-cap__track">
                         <div className="dash2-cap__fill" style={{
                           width: `${Math.min(100, pctUsed)}%`,
