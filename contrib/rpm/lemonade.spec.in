@@ -269,12 +269,9 @@ fi
 chown lemonade:lemonade %{_sharedstatedir}/lemonade
 chmod 0750 %{_sharedstatedir}/lemonade
 
-# Add lemonade user to render and video groups for hardware acceleration
+# Add lemonade user to render and systemd-journal groups
 if getent group render >/dev/null; then
     usermod -a -G render lemonade || true
-fi
-if getent group video >/dev/null; then
-    usermod -a -G video lemonade || true
 fi
 if getent group systemd-journal >/dev/null; then
     usermod -a -G systemd-journal lemonade || true
