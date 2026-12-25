@@ -94,6 +94,7 @@ Summary:        Embedded standalone server for Lemonade
 Provides:       lemond = %{version}-%{release}
 Provides:       lemonade-server-variant = %{version}-%{release}
 Conflicts:      %{name}-server%{?_isa}
+RemovePathPostfixes: .embedded
 Requires:       hicolor-icon-theme
 Requires:       unzip
 Requires:       tar
@@ -210,6 +211,7 @@ install -dm 0750 %{buildroot}%{_sharedstatedir}/lemonade
 EMBED_DIR=$(find %{_vpath_builddir} -maxdepth 1 -type d -name "lemonade-embeddable-*" | head -n 1)
 install -dm 0755 %{buildroot}%{_libexecdir}/lemonade-embedded
 install -Dpm 0755 ${EMBED_DIR}/lemond %{buildroot}%{_libexecdir}/lemonade-embedded/lemond
+ln -sr %{buildroot}%{_libexecdir}/lemonade-embedded/lemond %{buildroot}%{_bindir}/lemond.embedded
 
 install -dm 0755 %{buildroot}%{_libexecdir}/lemonade-embedded/resources
 install -Dpm 0644 ${EMBED_DIR}/resources/* %{buildroot}%{_libexecdir}/lemonade-embedded/resources/
@@ -300,14 +302,6 @@ fi
 %systemd_postun_with_restart lemond.service
 %systemd_user_postun_with_restart lemond.service
 
-%post server-embedded
-ln -sf %{_libexecdir}/lemonade-embedded/lemond %{_bindir}/lemond
-
-%postun server-embedded
-if [ $1 -eq 0 ]; then
-    rm -f %{_bindir}/lemond
-fi
-
 %check
 appstream-util validate-relax --nonet %{buildroot}%{_datadir}/metainfo/ai.lemonadeserver.app.metainfo.xml
 appstream-util validate-relax --nonet %{buildroot}%{_datadir}/metainfo/ai.lemonadeserver.webapp.metainfo.xml
@@ -336,7 +330,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/lemonade-web-app.desk
 %license LICENSE
 %doc README.md
 %{_libexecdir}/lemonade-embedded/
-%ghost %{_bindir}/lemond
+%{_bindir}/lemond.embedded
 %{_mandir}/man1/lemond.1*
 
 %files cli
