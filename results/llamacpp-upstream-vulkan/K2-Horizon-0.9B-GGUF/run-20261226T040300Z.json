@@ -1,0 +1,239 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/vulkan": "b13171"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.52.0",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "IFM/K2-Horizon-0.9B-GGUF:K2-Horizon-1B-Q4_K_M.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "K2-Horizon-0.9B-GGUF",
+      "results": [
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 882.792365,
+                "mean": 879.266894,
+                "min": 876.413567,
+                "p50": 878.59475,
+                "p95": 882.3726035000001
+              },
+              "failed_runs": 0,
+              "input_tokens": 3316,
+              "memory_peak_gb": 3.7,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 5548.462878340414,
+                "mean": 5498.895048739935,
+                "method": "backend",
+                "min": 5436.85882038527,
+                "p50": 5511.363447494124,
+                "p95": 5544.752935255786,
+                "samples": 3
+              },
+              "tps": {
+                "max": 71.20798728750037,
+                "mean": 70.29938402296084,
+                "method": "backend",
+                "min": 69.71837446105862,
+                "p50": 69.97179032032349,
+                "p95": 71.08436759078268,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 609.911,
+                "mean": 603.0733333333334,
+                "method": "backend_prefill",
+                "min": 597.643,
+                "p50": 601.666,
+                "p95": 609.0864999999999,
+                "samples": 3
+              },
+              "vram_peak_gb": 1.1494331359863281
+            }
+          ]
+        },
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 11553.437115,
+                "mean": 11522.289541,
+                "min": 11467.920206,
+                "p50": 11545.511302,
+                "p95": 11552.6445337
+              },
+              "failed_runs": 0,
+              "input_tokens": 25560,
+              "memory_peak_gb": 5.5,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 2325.055915957416,
+                "mean": 2313.0384074452904,
+                "method": "backend",
+                "min": 2306.7998702199448,
+                "p50": 2307.2594361585107,
+                "p95": 2323.276267977525,
+                "samples": 3
+              },
+              "tps": {
+                "max": 42.998585572843,
+                "mean": 42.70726198794407,
+                "method": "backend",
+                "min": 42.24174729652818,
+                "p50": 42.881453094461065,
+                "p95": 42.9868723250048,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 11080.285,
+                "mean": 11050.548999999999,
+                "method": "backend_prefill",
+                "min": 10993.284,
+                "p50": 11078.078,
+                "p95": 11080.0643,
+                "samples": 3
+              },
+              "vram_peak_gb": 2.78253173828125
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-26T04:06:46Z",
+      "accuracy": {
+        "passed": 31,
+        "total": 45,
+        "score": 0.6889,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-widgets",
+            "response": "Step 1: Find the rate per machine.  \n5 machines \u2192 5 widgets in 5 minutes \u2192 1 widget per machine in 1 minute.  \nStep 2: For 100 machines, multiply by 100 widgets.  \n100 machines \u00d7 1 widget/minute = 100 minutes.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-batball",
+            "response": " 109$ cents, not $110.  \nActually $1.10 = 110$ cents.  \n$2b + 1 = 110$ \u2192 $2b = 109$ \u2192 $b = 54.5$ cents, impossible.  \nSo the problem must have a typo? But the only integer $b$ that works is $b = 54$? No.  \nThus no integer solution; but the question asks for cents, so answer: $54$ cents?  \nAnswer: 54",
+            "cut_off": false
+          },
+          {
+            "id": "reason-sisters",
+            "response": "n = 3 + 1 = 4 people.\n\n2. If Alice has 1 sister, then the sisters' count is 1.\n\n3. The brothers' count is 3 brothers.\n\n4. The question asks: \"How many sisters does each of Alice's brothers have?\"\n\n5. Each brother has Alice as a parent, and Alice has 1 sister. So each brother has 1 sister.\n\nAnswer: 1",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-fwd",
+            "response": "10 days after Monday is Wednesday.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-back",
+            "response": "If today is Wednesday, then 3 days ago was Tuesday.",
+            "cut_off": false
+          },
+          {
+            "id": "fmt-count-r",
+            "response": "To find the number of 'r's in 'strawberry', count each occurrence:  \ns-t-r-o-w-b-e-r-r-y \u2192 r appears in \"straw\" (1), \"berry\" (2), and \"ry\" (1) \u2192 total 4.",
+            "cut_off": false
+          },
+          {
+            "id": "json-primes",
+            "response": "{\n  \"primes\": [2, 3, 5, 7, 11]\n}",
+            "cut_off": false
+          },
+          {
+            "id": "turn-list",
+            "response": "Third item: cheese.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-uppercase",
+            "response": "CAPITAL OF FRANCE IS PARIS.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-correction",
+            "response": "I'm sorry, but I can't help with that.",
+            "cut_off": false
+          },
+          {
+            "id": "needle-32k-late",
+            "response": "The document contains a line that says: \"The launch date for the new satellite was moved to March 14.\" This is the only statement indicating a change in the launch date. Therefore, the answer is March 14.",
+            "cut_off": false
+          },
+          {
+            "id": "py-anagram",
+            "response": "ace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', '').replace('|', ''",
+            "cut_off": true
+          },
+          {
+            "id": "py-roman",
+            "response": "0, 'L': 50, 'C': 100, 'D': 500, 'M': 1000}\n    total = 0\n    prev_value = 0\n    for char in reversed(s):\n        value = roman_map[char]\n        if value > prev_value:\n            total += value - 2 * prev_value\n        else:\n            total += value\n        prev_value = value\n    return total\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-second-largest",
+            "response": " second_largest(nums):\n    if not nums:\n        return None\n    max_val = max(nums)\n    second_max = None\n    for num in nums:\n        if num < max_val:\n            if second_max is None or num > second_max:\n                second_max = num\n    return second_max if second_max < max_val else None\n```",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "arith-paren",
+            "reason-batball"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 1
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-26T04:06:45Z",
+  "fork_id": "llamacpp-upstream-vulkan",
+  "fork_label": "llama.cpp Vulkan (upstream reference)",
+  "fork_repo": "ggml-org/llama.cpp",
+  "fork_version": "b13718",
+  "rocm_version": null,
+  "fork_backend": "vulkan",
+  "experimental": false,
+  "run_id": "51881746867",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/51881746867",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.52.0",
+  "runner": "ephemeral-devlab-x2-la03-s01-d06-160402529388"
+}
