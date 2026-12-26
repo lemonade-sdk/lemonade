@@ -122,10 +122,25 @@ struct ModelInfo {
     // Cloud models only.
     std::vector<std::string> input_modalities;
     std::vector<std::string> output_modalities;
+    // Whether a modality list was reported for each direction at all — an
+    // explicitly reported empty list is a decision (and is emitted as []),
+    // while an unknown one is omitted. Cloud models only; false for local
+    // models and entries that never went through cloud discovery.
+    bool input_modalities_reported = false;
+    bool output_modalities_reported = false;
     // Whether the provider reports the model accepts a "temperature"
     // parameter. nullopt when the provider reports no parameter metadata at
     // all — false and not-reported stay distinguishable for consumers.
     std::optional<bool> supports_temperature;
+    // Explicit per-capability decisions cloud discovery resolved from the
+    // provider's entry (any spelling: the top-level flags or the object-form
+    // capabilities block). nullopt when the entry decided nothing — label
+    // evidence and ID patterns are not decisions and stay out, so the
+    // serializer can tell an explicit negative from an undecided capability.
+    // nullopt for local models, which publish their labels directly.
+    std::optional<bool> capability_vision;
+    std::optional<bool> capability_tools;
+    std::optional<bool> capability_reasoning;
 
     // Generic per-model fields a backend declares for itself. Any server_models.json
     // key not consumed by a typed field above lands here, so a new backend can read
