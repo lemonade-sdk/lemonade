@@ -875,7 +875,111 @@ static void test_condition_families_are_consistent() {
     check("each family validates and builds the same keys", factories_match_keys);
 }
 
+static std::vector<std::string> schema_required(const json& node) {
+    std::vector<std::string> keys;
+    for (const auto& key : node.value("required", json::array())) keys.push_back(key);
+    return keys;
+}
+
+// The keys a schema `not` forbids: {"required": [...]} or {"anyOf": [{"required": [...]}]}.
+static std::vector<std::string> schema_forbidden(const json& then) {
+    std::vector<std::string> keys;
+    if (!then.contains("not")) return keys;
+    const json& forbidden = then.at("not");
+    for (const auto& key : schema_required(forbidden)) keys.push_back(key);
+    for (const auto& branch : forbidden.value("anyOf", json::array())) {
+        for (const auto& key : schema_required(branch)) keys.push_back(key);
+    }
+    return keys;
+}
+
+static json classifier_doc(const json& classifier) {
+    return {
+        {"version", "1"},
+        {"recipe", "collection.router"},
+        {"components", {"chat", "m"}},
+        {"routing", {
+            {"candidates", {"chat"}},
+            {"default_model", "chat"},
+            {"classifiers", json::array({classifier})},
+            {"rules", {{{"id", "r"}, {"match", {{"keywords_any", {"x"}}}}, {"route_to", "chat"}}}},
+        }},
+    };
+}
+
+// The schema's per-type rules and the parser must agree: removing a key the schema
+// requires, or adding a key it forbids, must be refused by the parser too.
+static void test_classifier_schema_rules_match_the_parser() {
+    const json samples = json::parse(R"json({
+        "classifier": {"id": "c", "type": "classifier", "model": "m"},
+        "zero_shot": {"id": "c", "type": "zero_shot", "model": "m", "labels": ["a"]},
+        "systemone": {"id": "c", "type": "systemone", "model": "m",
+                      "question": {"type": "noul", "instructions": "q"}},
+        "semantic_similarity": {"id": "c", "type": "semantic_similarity", "model": "m",
+                                "reference_phrases": {"x": ["y"]}},
+        "llm": {"id": "c", "type": "llm", "model": "m", "prompt": "p", "labels": ["a"]},
+        "cost": {"id": "c", "type": "cost", "labels": ["chat"]}
+    })json");
+    const json values = json::parse(R"json({
+        "model": "m", "prompt": "p", "labels": ["chat"], "reference_phrases": {"x": ["y"]},
+        "question": {"type": "noul", "instructions": "q"}
+    })json");
+    const json schema = load_json_file(ROUTING_SCHEMA_FILE);
+    const json& classifier_schema = schema["$defs"]["classifier"];
+    // The schema forbids these keys and main's parser has always accepted them, so
+    // refusing them changes what /v1/pull accepts: a separate PR. When the parser
+    // refuses one, its check here fails; remove it from this list.
+    const std::set<std::string> known_gaps = {"cost.model", "cost.prompt",
+                                              "cost.reference_phrases"};
+
+    std::set<std::string> claimed;
+    for (const auto& key : schema_required(classifier_schema)) claimed.insert(key);
+    for (const auto& descriptor : lemon::routing_internal::classifier_types()) {
+        const std::string& type = descriptor.type;
+        const json then = json::parse(descriptor.schema).at("then");
+        if (!samples.contains(type)) {
+            check(("classifier type " + type + " has a sample in this test").c_str(), false);
+            continue;
+        }
+        const json& sample = samples.at(type);
+        check(("the " + type + " sample parses").c_str(),
+              parses_ok(classifier_doc(sample), RoutingPolicyParseOptions{}));
+        for (const auto& key : schema_required(then)) {
+            claimed.insert(key);
+            json missing = sample;
+            missing.erase(key);
+            check(("the parser refuses " + type + " without " + key + ", as the schema does").c_str(),
+                  !parses_ok(classifier_doc(missing), RoutingPolicyParseOptions{}));
+        }
+        for (const auto& key : schema_forbidden(then)) {
+            claimed.insert(key);
+            json extra = sample;
+            extra[key] = values.at(key);
+            const bool accepted = parses_ok(classifier_doc(extra), RoutingPolicyParseOptions{});
+            if (known_gaps.count(type + "." + key)) {
+                check(("known gap: the parser still accepts " + type + " with " + key).c_str(),
+                      accepted);
+                continue;
+            }
+            check(("the parser refuses " + type + " with " + key + ", as the schema does").c_str(),
+                  !accepted);
+        }
+        for (const auto& [key, _] : then.value("properties", json::object()).items()) {
+            claimed.insert(key);
+        }
+    }
+
+    // Keys every type reads before it knows its type (ClassifierCommon and
+    // parse_default_label). Each other key must be named by some type's schema rule.
+    for (const char* key : {"on_error", "on_truncation", "default_label"}) claimed.insert(key);
+    for (const auto& key : lemon::routing_classifier_keys()) {
+        check(("classifier key " + key + " is used by a type or by every type").c_str(),
+              claimed.count(key) == 1);
+    }
+}
+
 int main() {
+    test_classifier_schema_rules_match_the_parser();
     test_condition_families_are_consistent();
     test_condition_leaf_messages_are_stable();
     test_classifier_model_check_messages_are_stable();

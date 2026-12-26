@@ -497,7 +497,45 @@ static std::set<std::string> computed_score_conditions(const RoutePolicy& policy
     return conditions;
 }
 
-static void run_case(const RoutingPolicyEngine& engine, const lemon::RouteContext& request_context,
+static int g_validate_compared = 0;
+static int g_validate_total_chars_aligned = 0;
+
+// /v1/routing/validate builds its context from the prompt and four flags. The same
+// row must then route the same way as the real request. validate has no earlier
+// turns, so it counts only the prompt in total_chars; that one field is aligned.
+static void check_validate_matches(const json& policy_json, const json& row,
+                                   const lemon::RouteContext& request_context,
+                                   const Decision& live, const std::string& name) {
+    const auto& params = request_context.params;
+    lemon::RouteContext validate_context = lemon::route_context_for_prompt(
+        request_context.input, params.has_tools, params.has_images, params.turn_count,
+        request_context.metadata);
+    if (validate_context.params.total_chars != params.total_chars) {
+        validate_context.params.total_chars = params.total_chars;
+        ++g_validate_total_chars_aligned;
+    }
+    lemon::testing::FakeClassifierServices fake;
+    if (row.contains("services") && !apply_row_services(fake, row.at("services"), name + ".services")) {
+        return;
+    }
+    std::optional<RoutePolicy> policy = build_policy(policy_json, name);
+    if (!policy) return;
+    std::optional<RoutingPolicyEngine> engine = compile_engine(std::move(*policy), fake.make(), name);
+    if (!engine) return;
+    const Decision validated = engine->route(validate_context, false);
+    ++g_validate_compared;
+    const bool same = validated.route_to == live.route_to &&
+                      validated.matched_rule == live.matched_rule &&
+                      validated.default_used == live.default_used;
+    check(name + ": /v1/routing/validate gives the same decision", same);
+    if (!same) {
+        std::printf("    live: %s (%s)  validate: %s (%s)\n", live.route_to.c_str(),
+                    live.matched_rule.c_str(), validated.route_to.c_str(),
+                    validated.matched_rule.c_str());
+    }
+}
+
+static Decision run_case(const RoutingPolicyEngine& engine, const lemon::RouteContext& request_context,
                      const lemon::testing::FakeClassifierServices& fake, const json& row,
                      const std::string& name) {
     const Decision decision = engine.route(request_context, row.at("request").value("route_trace", false));
@@ -529,6 +567,7 @@ static void run_case(const RoutingPolicyEngine& engine, const lemon::RouteContex
     if (!mismatches.empty()) {
         report_mismatch(expected, produced, mismatches);
     }
+    return decision;
 }
 
 static bool is_blank(const std::string& line) {
@@ -598,7 +637,8 @@ static int run_tier_dir(const fs::path& tier_dir, const fs::path& root) {
         std::optional<RoutingPolicyEngine> engine = compile_engine(std::move(*policy), fake.make(), name);
         if (!engine) continue;
 
-        run_case(*engine, request_context, fake, *row, name);
+        const Decision live = run_case(*engine, request_context, fake, *row, name);
+        check_validate_matches(policy_entry.value(), *row, request_context, live, name);
         ++executed;
     }
 
@@ -630,7 +670,10 @@ int main() {
         total_cases += run_tier_dir(tier_dir, root);
     }
     check("corpus has at least one case", total_cases > 0);
+    check("at least one case is compared with /v1/routing/validate", g_validate_compared > 0);
     std::printf("\n%d case(s) executed across %zu tier dir(s)\n", total_cases, tier_dirs.size());
+    std::printf("%d case(s) compared with /v1/routing/validate; total_chars aligned in %d\n",
+                g_validate_compared, g_validate_total_chars_aligned);
 
     std::printf("\n%s\n", g_failures == 0 ? "ALL CONFORMANCE CASES PASSED" : "CONFORMANCE CASES FAILED");
     return g_failures == 0 ? 0 : 1;

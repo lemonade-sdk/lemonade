@@ -139,8 +139,8 @@ struct ModelInfo {
     // Null for every other recipe. shared_ptr keeps ModelInfo copies cheap.
     std::shared_ptr<const RoutePolicy> route_policy;
 
-    // route_policy compiled. Null when the policy did not compile; dispatch then
-    // compiles it per request and reports why.
+    // route_policy compiled. Null when the policy did not compile: the store build
+    // logs the reason once, and dispatch leaves the request on its model.
     std::shared_ptr<const RoutingPolicyEngine> route_engine;
 
     // Registration identity survives projection to a public (possibly bare) name.

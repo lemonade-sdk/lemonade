@@ -194,8 +194,9 @@ CompositionResult ModelComposition::run() {
             try {
                 info.route_engine = std::make_shared<const RoutingPolicyEngine>(
                     *info.route_policy, ClassifierServices{});
-            } catch (const std::exception&) {
-                // Left null; see ModelInfo::route_engine.
+            } catch (const std::exception& e) {
+                LOG(WARNING, "ModelComposition") << "Failed to compile routing policy for '"
+                                                 << name << "': " << e.what() << std::endl;
             }
         }
         if (!unavailable_components.empty()) {

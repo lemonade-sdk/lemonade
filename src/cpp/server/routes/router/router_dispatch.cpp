@@ -71,10 +71,11 @@ std::optional<RouterDispatchResult> router_dispatch(ServerContext& ctx, std::str
             return std::nullopt;
         }
 
-        std::shared_ptr<const RoutingPolicyEngine> engine = info.route_engine;
+        // The store build logged why the policy did not compile. Compiling it again
+        // here would fail the same way on every request.
+        const std::shared_ptr<const RoutingPolicyEngine> engine = info.route_engine;
         if (!engine) {
-            engine = std::make_shared<const RoutingPolicyEngine>(*info.route_policy,
-                                                                 ClassifierServices{});
+            return std::nullopt;
         }
         ModelLoader* loader = ctx.model_loader;
         ClassifierServices services = make_router_classifier_services(
