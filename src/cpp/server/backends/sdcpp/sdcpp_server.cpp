@@ -466,7 +466,7 @@ void SDServer::load(const std::string& model_name,
         }
     }
 
-    if (!audio_vae_path.empty() && user_flags.count("--audio-vae") == 0) {
+    if (!audio_vae_path.empty() && !custom_args_has_flag(custom_args_vec, "--audio-vae")) {
         args.push_back("--audio-vae");
         args.push_back(audio_vae_path);
     }

@@ -374,9 +374,14 @@ std::vector<std::string> launched_audio_vaes(const std::string& self, const std:
     const std::vector<std::string> command = sd.get_process_info().launch_command;
     sd.unload();
 
+    const std::string eq_prefix = "--audio-vae=";
     std::vector<std::string> values;
-    for (size_t i = 0; i + 1 < command.size(); ++i) {
-        if (command[i] == "--audio-vae") values.push_back(command[i + 1]);
+    for (size_t i = 0; i < command.size(); ++i) {
+        if (command[i] == "--audio-vae" && i + 1 < command.size()) {
+            values.push_back(command[++i]);
+        } else if (command[i].rfind(eq_prefix, 0) == 0) {
+            values.push_back(command[i].substr(eq_prefix.size()));
+        }
     }
     return values;
 }
@@ -393,6 +398,9 @@ void test_audio_vae_reaches_sd_server(const std::string& self) {
     check("audio VAE: a model without one adds no flag", launched_audio_vaes(self, "", "").empty());
     check("audio VAE: sdcpp_args replaces the model's checkpoint",
           launched_audio_vaes(self, "audio.safetensors", "--audio-vae custom.safetensors") ==
+              Paths{"custom.safetensors"});
+    check("audio VAE: equals-form sdcpp_args replaces the model's checkpoint",
+          launched_audio_vaes(self, "audio.safetensors", "--audio-vae=custom.safetensors") ==
               Paths{"custom.safetensors"});
 
     lemon::RuntimeConfig::set_global(nullptr);
