@@ -108,12 +108,18 @@ def _lemond_health_ok(port, headers):
 
 
 @contextlib.contextmanager
-def _running_lemond(config=None, cache_prefix="lemond_test_", extra_env=None):
+def _running_lemond(
+    config=None,
+    cache_prefix="lemond_test_",
+    extra_env=None,
+    cache_dir=None,
+    config_dir=None,
+):
     """Spawn lemond on a free port with the given config.json body.
 
     Skips the calling test when no daemon binary is available. Yields
     (proc, port, headers, log_path) and terminates the daemon plus removes
-    its cache directory on exit.
+    its directories on exit (unless external directories were supplied).
     """
     lemond_binary = _resolve_lemond_binary()
     if not lemond_binary:
@@ -125,10 +131,29 @@ def _running_lemond(config=None, cache_prefix="lemond_test_", extra_env=None):
         headers["Authorization"] = f"Bearer {api_key}"
 
     port = _pick_free_port()
-    cache_dir = tempfile.mkdtemp(prefix=cache_prefix)
+    owns_cache_dir = cache_dir is None
+    owns_config_dir = config_dir is None
+    if owns_cache_dir:
+        cache_dir = tempfile.mkdtemp(prefix=cache_prefix)
     log_path = os.path.join(cache_dir, "lemond.log")
-    with open(os.path.join(cache_dir, "config.json"), "w", encoding="utf-8") as f:
-        json.dump({"config_version": 2, **(config or {})}, f)
+
+    cmd = [lemond_binary, cache_dir]
+    effective_config_dir = config_dir if config_dir is not None else cache_dir
+    if config_dir is not None:
+        cmd.append(config_dir)
+
+    if config is not None:
+        with open(
+            os.path.join(effective_config_dir, "config.json"), "w", encoding="utf-8"
+        ) as f:
+            json.dump({"config_version": 2, **config}, f)
+    elif owns_cache_dir and config_dir is None:
+        with open(
+            os.path.join(effective_config_dir, "config.json"), "w", encoding="utf-8"
+        ) as f:
+            json.dump({"config_version": 2}, f)
+
+    cmd.extend(["--port", str(port), "--no-broadcast"])
 
     spawn_env = os.environ.copy()
     if extra_env:
@@ -136,9 +161,11 @@ def _running_lemond(config=None, cache_prefix="lemond_test_", extra_env=None):
 
     proc = None
     try:
-        with open(log_path, "w", encoding="utf-8") as log:
+        with open(
+            log_path, "a" if not owns_cache_dir else "w", encoding="utf-8"
+        ) as log:
             proc = subprocess.Popen(
-                [lemond_binary, cache_dir, "--port", str(port), "--no-broadcast"],
+                cmd,
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 env=spawn_env,
@@ -156,7 +183,10 @@ def _running_lemond(config=None, cache_prefix="lemond_test_", extra_env=None):
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     print(f"WARNING: lemond (pid {proc.pid}) not reaped 10s after kill")
-        shutil.rmtree(cache_dir, ignore_errors=True)
+        if owns_cache_dir:
+            shutil.rmtree(cache_dir, ignore_errors=True)
+        if owns_config_dir and config_dir is not None:
+            shutil.rmtree(config_dir, ignore_errors=True)
 
 
 def _print_log_tail(log_path, reason, lines=40):
@@ -10154,6 +10184,167 @@ class EndpointTests(ServerTestBase):
                     ):
                         raise
                 self.assertEqual(rest, b"", header)
+
+    def test_070_telemetry_otlp_headers_startup_and_persistence(self):
+        """Verify invalid OTLP headers are sanitized on startup and that
+        replace/clear via /internal/set persist across restarts even with
+        non-empty distro defaults (LEMONADE_DEFAULTS_PATH)."""
+        initial_cfg = {
+            "telemetry": {
+                "enabled": True,
+                "otlp": {
+                    "headers": {
+                        "Content-Type": "application/json",
+                        "Content-Length": "123",
+                        "X-Bad\nHeader": "bad",
+                        "  X-Startup-Valid  ": "  StartupVal  ",
+                    }
+                },
+            }
+        }
+        cache_dir = None
+        config_dir = None
+        defaults_dir = None
+        try:
+            cache_dir = tempfile.mkdtemp(prefix="lemond_otlphdr_cache_")
+            config_dir = tempfile.mkdtemp(prefix="lemond_otlphdr_cfg_")
+            defaults_dir = tempfile.mkdtemp(prefix="lemond_otlphdr_defaults_")
+            defaults_path = os.path.join(defaults_dir, "defaults.json")
+            with open(defaults_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "telemetry": {
+                            "otlp": {"headers": {"X-Distro-Header": "DistroVal"}}
+                        }
+                    },
+                    f,
+                )
+            distro_env = {"LEMONADE_DEFAULTS_PATH": defaults_path}
+            with _running_lemond(
+                config=initial_cfg,
+                extra_env=distro_env,
+                cache_dir=cache_dir,
+                config_dir=config_dir,
+            ) as (proc, port, headers, log_path):
+                self.assertTrue(
+                    _wait_until_healthy(proc, port, headers),
+                    f"lemond never became healthy on port {port} (see {log_path})",
+                )
+                config_path = os.path.join(config_dir, "config.json")
+                set_url = f"http://localhost:{port}/internal/set"
+                config_url = f"http://localhost:{port}/internal/config"
+
+                # 1. Startup sanitization and replacement against distro defaults
+                cfg = requests.get(
+                    config_url, headers=headers, timeout=TIMEOUT_DEFAULT
+                ).json()
+                otlp_headers = (
+                    cfg.get("telemetry", {}).get("otlp", {}).get("headers", {})
+                )
+                self.assertNotIn("Content-Type", otlp_headers)
+                self.assertNotIn("Content-Length", otlp_headers)
+                self.assertNotIn("X-Bad\nHeader", otlp_headers)
+                self.assertNotIn("X-Distro-Header", otlp_headers)
+                self.assertEqual(otlp_headers.get("X-Startup-Valid"), "StartupVal")
+
+                # 2. Rejection of invalid headers via /internal/set
+                bad_payload = {
+                    "telemetry": {
+                        "otlp": {"headers": {"Content-Type": "application/json"}}
+                    }
+                }
+                res = requests.post(
+                    set_url, headers=headers, json=bad_payload, timeout=TIMEOUT_DEFAULT
+                )
+                self.assertEqual(res.status_code, 400)
+
+                # 3. Replace headers via /internal/set and verify persistence
+                update_payload = {
+                    "telemetry": {"otlp": {"headers": {"X-Updated": "NewVal"}}}
+                }
+                res = requests.post(
+                    set_url,
+                    headers=headers,
+                    json=update_payload,
+                    timeout=TIMEOUT_DEFAULT,
+                )
+                self.assertEqual(res.status_code, 200)
+
+                with open(config_path, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                self.assertEqual(
+                    saved.get("telemetry", {}).get("otlp", {}).get("headers"),
+                    {"X-Updated": "NewVal"},
+                )
+
+            # 4. Restart to verify replaced headers survive and distro defaults stay absent
+            with _running_lemond(
+                extra_env=distro_env,
+                cache_dir=cache_dir,
+                config_dir=config_dir,
+            ) as (proc, port, headers, log_path):
+                self.assertTrue(
+                    _wait_until_healthy(proc, port, headers),
+                    f"restarted lemond never became healthy on port {port} (see {log_path})",
+                )
+                config_path = os.path.join(config_dir, "config.json")
+                set_url = f"http://localhost:{port}/internal/set"
+                cfg = requests.get(
+                    f"http://localhost:{port}/internal/config",
+                    headers=headers,
+                    timeout=TIMEOUT_DEFAULT,
+                ).json()
+                otlp_headers = (
+                    cfg.get("telemetry", {}).get("otlp", {}).get("headers", {})
+                )
+                self.assertEqual(otlp_headers, {"X-Updated": "NewVal"})
+                self.assertNotIn("X-Distro-Header", otlp_headers)
+
+                # 5. Clear headers with empty dict {} and verify saved explicitly
+                clear_payload = {"telemetry": {"otlp": {"headers": {}}}}
+                res = requests.post(
+                    set_url,
+                    headers=headers,
+                    json=clear_payload,
+                    timeout=TIMEOUT_DEFAULT,
+                )
+                self.assertEqual(res.status_code, 200)
+
+                with open(config_path, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                self.assertEqual(
+                    saved.get("telemetry", {}).get("otlp", {}).get("headers"),
+                    {},
+                )
+
+            # 6. Restart to verify cleared headers survive and distro defaults stay absent
+            with _running_lemond(
+                extra_env=distro_env,
+                cache_dir=cache_dir,
+                config_dir=config_dir,
+            ) as (proc, port, headers, log_path):
+                self.assertTrue(
+                    _wait_until_healthy(proc, port, headers),
+                    f"restarted lemond never became healthy on port {port} (see {log_path})",
+                )
+                restarted_cfg = requests.get(
+                    f"http://localhost:{port}/internal/config",
+                    headers=headers,
+                    timeout=TIMEOUT_DEFAULT,
+                ).json()
+                restarted_headers = (
+                    restarted_cfg.get("telemetry", {}).get("otlp", {}).get("headers")
+                )
+                self.assertEqual(
+                    restarted_headers,
+                    {},
+                    "cleared headers did not survive daemon restart",
+                )
+                self.assertNotIn("X-Distro-Header", restarted_headers)
+        finally:
+            for d in (cache_dir, config_dir, defaults_dir):
+                if d is not None:
+                    shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == "__main__":

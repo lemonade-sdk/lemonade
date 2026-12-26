@@ -1388,22 +1388,6 @@ void InferenceSpan::record_usage(const std::string& status, int input_tokens, in
     usage::record(e);
 }
 
-static bool is_valid_header_token(const std::string& str) {
-    for (char c : str) {
-        if (c == '\r' || c == '\n' || c == '\0') {
-            return false;
-        }
-    }
-    return true;
-}
-
-static std::string to_lowercase(std::string str) {
-    std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c) {
-        return std::tolower(c);
-    });
-    return str;
-}
-
 void InferenceSpan::submit_span(const nlohmann::json& span_details) {
     emit_span(span_details);
 
@@ -1423,60 +1407,69 @@ void InferenceSpan::submit_span(const nlohmann::json& span_details) {
     }
 
     std::string endpoint = config->telemetry_otlp_endpoint();
-    auto raw_config_headers = config->telemetry_otlp_headers();
     std::string protocol = config->telemetry_otlp_protocol();
 
-    std::map<std::string, std::string> headers;
+    std::map<std::string, std::string> headers = config->telemetry_otlp_headers();
 
-    auto sanitize_and_insert = [&headers](std::string k, std::string v) {
-        size_t start = 0;
-        while (start < k.size() && std::isspace(static_cast<unsigned char>(k[start]))) {
-            start++;
-        }
-        size_t end = k.size();
-        while (end > start && std::isspace(static_cast<unsigned char>(k[end - 1]))) {
-            end--;
-        }
-        k = k.substr(start, end - start);
-
-        start = 0;
-        while (start < v.size() && std::isspace(static_cast<unsigned char>(v[start]))) {
-            start++;
-        }
-        end = v.size();
-        while (end > start && std::isspace(static_cast<unsigned char>(v[end - 1]))) {
-            end--;
-        }
-        v = v.substr(start, end - start);
-
-        if (!k.empty() && is_valid_header_token(k) && is_valid_header_token(v)) {
-            std::string k_lower = to_lowercase(k);
-            if (k_lower != "content-type" && k_lower != "content-length") {
-                headers[k] = v;
-            } else {
-                LOG(WARNING, "Telemetry") << "Disallowed overriding well-known OTLP header: " << k << std::endl;
+    auto iequals_header = [](const std::string& a, const std::string& b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(a[i])) !=
+                std::tolower(static_cast<unsigned char>(b[i]))) {
+                return false;
             }
-        } else if (!k.empty()) {
-            LOG(WARNING, "Telemetry") << "Rejected invalid OTLP header key or value containing CR, LF, or NUL." << std::endl;
         }
+        return true;
     };
 
-    for (const auto& [k, v] : raw_config_headers) {
-        sanitize_and_insert(k, v);
-    }
-
-    if (const char* env_headers = std::getenv("OTEL_EXPORTER_OTLP_HEADERS")) {
-        std::string env_str(env_headers);
-        std::stringstream ss(env_str);
-        std::string item;
-        while (std::getline(ss, item, ',')) {
-            size_t eq = item.find('=');
-            if (eq != std::string::npos) {
-                std::string k = item.substr(0, eq);
-                std::string v = item.substr(eq + 1);
-                sanitize_and_insert(k, v);
+    // Environment headers are parsed and validated once rather than on every span push.
+    static const auto env_headers_map = [&iequals_header]() {
+        std::map<std::string, std::string> env_map;
+        if (const char* env_headers = std::getenv("OTEL_EXPORTER_OTLP_HEADERS")) {
+            std::string env_str(env_headers);
+            std::stringstream ss(env_str);
+            std::string item;
+            size_t entry_index = 0;
+            while (std::getline(ss, item, ',')) {
+                ++entry_index;
+                size_t eq = item.find('=');
+                if (eq != std::string::npos) {
+                    std::string k = item.substr(0, eq);
+                    std::string v = item.substr(eq + 1);
+                    auto res = validate_otlp_header(k, v);
+                    if (res == HeaderValidationResult::Valid) {
+                        for (auto it = env_map.begin(); it != env_map.end(); ) {
+                            if (iequals_header(it->first, k)) {
+                                it = env_map.erase(it);
+                            } else {
+                                ++it;
+                            }
+                        }
+                        env_map[k] = v;
+                    } else if (res == HeaderValidationResult::EmptyKey) {
+                        LOG(WARNING, "Telemetry") << "Rejected OTLP header env entry " << entry_index << ": empty key." << std::endl;
+                    } else if (res == HeaderValidationResult::DisallowedHeader) {
+                        LOG(WARNING, "Telemetry") << "Disallowed overriding well-known OTLP header: " << k << std::endl;
+                    } else if (res == HeaderValidationResult::InvalidCharacters) {
+                        LOG(WARNING, "Telemetry") << "Rejected OTLP header env entry " << entry_index << ": key is not a valid HTTP field token or value is invalid." << std::endl;
+                    }
+                } else if (item.find_first_not_of(" \t") != std::string::npos) {
+                    LOG(WARNING, "Telemetry") << "Rejected malformed OTLP header env entry " << entry_index << ": missing '='." << std::endl;
+                }
             }
         }
+        return env_map;
+    }();
+
+    for (const auto& [k, v] : env_headers_map) {
+        for (auto it = headers.begin(); it != headers.end(); ) {
+            if (iequals_header(it->first, k)) {
+                it = headers.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        headers[k] = v;
     }
 
     get_queue().push(std::move(scrubbed_span_details), std::move(endpoint), std::move(headers), std::move(protocol));
