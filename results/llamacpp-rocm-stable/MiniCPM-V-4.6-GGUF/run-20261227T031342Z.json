@@ -1,0 +1,217 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.52.0",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "OpenBMB/MiniCPM-V-4.6-gguf:MiniCPM-V-4_6-Q4_K_M.gguf",
+        "mmproj": "OpenBMB/MiniCPM-V-4.6-gguf:mmproj-model-f16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "MiniCPM-V-4.6-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 490.845503,
+                "mean": 484.19618833333334,
+                "min": 474.675656,
+                "p50": 487.067406,
+                "p95": 490.4676933
+              },
+              "failed_runs": 0,
+              "input_tokens": 3216,
+              "memory_peak_gb": 6.3,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 8353.507122299916,
+                "mean": 8175.706277639532,
+                "method": "backend",
+                "min": 8060.615022921121,
+                "p50": 8112.9966876975595,
+                "p95": 8329.45607883968,
+                "samples": 3
+              },
+              "tps": {
+                "max": 227.57761594480644,
+                "mean": 225.26470428600328,
+                "method": "backend",
+                "min": 223.95096652522395,
+                "p50": 224.26553038797937,
+                "p95": 227.24640738912373,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 398.977,
+                "mean": 393.45533333333333,
+                "method": "backend_prefill",
+                "min": 384.988,
+                "p50": 396.401,
+                "p95": 398.71939999999995,
+                "samples": 3
+              },
+              "vram_peak_gb": 2.165599822998047
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 3457.102552,
+                "mean": 3434.869058333333,
+                "min": 3407.4903,
+                "p50": 3440.014323,
+                "p95": 3455.3937291
+              },
+              "failed_runs": 0,
+              "input_tokens": 24796,
+              "memory_peak_gb": 6.6,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 7577.2739232194435,
+                "mean": 7518.105279021288,
+                "method": "backend",
+                "min": 7470.468061158055,
+                "p50": 7506.573852686364,
+                "p95": 7570.203916166135,
+                "samples": 3
+              },
+              "tps": {
+                "max": 174.542514882046,
+                "mean": 172.95952125400717,
+                "method": "backend",
+                "min": 171.73744056980675,
+                "p50": 172.5986083101688,
+                "p95": 174.34812422485828,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 3319.203,
+                "mean": 3298.286,
+                "method": "backend_prefill",
+                "min": 3272.417,
+                "p50": 3303.238,
+                "p95": 3317.6065,
+                "samples": 3
+              },
+              "vram_peak_gb": 2.5211219787597656
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-27T03:19:11Z",
+      "accuracy": {
+        "passed": 35,
+        "total": 45,
+        "score": 0.7778,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-widgets",
+            "response": " widgets, which is 1 widget per machine per minute).\n\nNow, we need to find out how long it takes for 100 machines to make 100 widgets.\n\nSince each machine makes 1 widget per minute, 100 machines would make 100 widgets in 100 minutes.\n\nTherefore, the time required is 100 minutes.\n\nAnswer: 100 minutes",
+            "cut_off": false
+          },
+          {
+            "id": "reason-sisters",
+            "response": "brother. So, each brother (the 3 of them) have the same sisters: Alice and her sister. So, each has 2 sisters: Alice and her sister.\n\nBut wait, if Alice has 3 brothers, then the sisters are Alice and her siblings (the other brothers? No, the siblings are the children and spouses. So, the siblings of",
+            "cut_off": true
+          },
+          {
+            "id": "reason-day-fwd",
+            "response": "We know that adding 10 days to a Monday brings us to Friday, because Monday is the 1st, Tuesday the 2nd, ..., and 10 days later is the 10th, which is a Friday.\n\nTherefore, the day of the week 10 days after a Monday is a Friday.\n\nAnswer: Friday",
+            "cut_off": false
+          },
+          {
+            "id": "unit-fahrenheit",
+            "response": "To convert Fahrenheit to Celsius, we use the formula:\n\n\u00b0C = (\u00b0F - 32) \u00d7 5/9\n\nFor 100\u00b0F:\n\n\u00b0C = (100 - 32) \u00d7 5/9  \n\u00b0C = 68 \u00d7 5/9  \n\u00b0C = 350/9  \n\u00b0C \u2248 38.888...\n\nRounded to the nearest whole number, that's 39.\n\nAnswer: 39",
+            "cut_off": false
+          },
+          {
+            "id": "json-primes",
+            "response": "[\"2\", \"3\", \"5\", \"7\", \"11\"]",
+            "cut_off": false
+          },
+          {
+            "id": "turn-uppercase",
+            "response": "Let's analyze the question. THE CAPITAL OF FRANCE IS PARIS. NOW, I'll provide the final answer.\n\nAnswer: THE CAPITAL OF FRANCE IS PARIS.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-correction",
+            "response": "Based on the information provided, your flight leaves at 3pm. However, considering the earlier correction, it actually leaves two hours later than initially stated.\n\nAnswer: Your flight leaves at 3pm, but it actually leaves two hours later than initially mentioned.",
+            "cut_off": false
+          },
+          {
+            "id": "py-palindrome",
+            "response": "```python\ndef is_palindrome(s):\n    cleaned = ''.join(char for char in s if char.isalnum())\n    return cleaned == cleaned[::-1]\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-anagram",
+            "response": "```python\ndef is_anagram(a, b):\n    # Remove spaces and convert to lower case\n    cleaned_a = a.replace(\" \", \"\").lower()\n    cleaned_b = b.replace(\" \", \"\").lower()\n    # Check if the cleaned strings are equal\n    return cleaned_a == cleaned_b\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-roman",
+            "response": " += roman_map[s[i]]\n        \n        # If it's the last character, don't add the next one\n        if i + 1 < len(s):\n            # Subtract the value of the next Roman numeral if it's smaller\n            if s[i+1] in roman_map:\n                integer -= roman_map[s[i+1]]\n    \n    return integer\n```",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 1
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-27T03:19:11Z",
+  "fork_id": "llamacpp-rocm-stable",
+  "fork_label": "llama.cpp ROCm Stable (lemonade-sdk)",
+  "fork_repo": "lemonade-sdk/llama.cpp",
+  "fork_version": "b13721",
+  "rocm_version": "10.2.0",
+  "fork_backend": "rocm-stable",
+  "experimental": false,
+  "run_id": "52042276555",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/52042276555",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.52.0",
+  "runner": "ephemeral-devlab-x2-la03-s04-d01-160913627836"
+}
