@@ -76,8 +76,9 @@ std::string reject_server_fields(const nlohmann::json& request);
 std::string reject_media_expressions(const nlohmann::json& request);
 
 // Returns an error when `model` cannot take the request's start image or one of its
-// references: first_frame and last_frame need the image-to-video label, plain references
-// the ref-to-video label, and control the video-edit label, or ref-to-video on TheNoise.
+// references: first_frame needs the image-to-video label, last_frame the flf-to-video
+// label, plain references the ref-to-video label, and control the video-edit label, or
+// ref-to-video on TheNoise.
 // stable-diffusion.cpp takes one plain reference, without a frame.
 std::string check_model_inputs(const nlohmann::json& request, const std::string& model,
                                const std::vector<std::string>& labels, const std::string& recipe);
