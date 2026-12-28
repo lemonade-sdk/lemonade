@@ -1117,6 +1117,29 @@ void test_a_file_reached_through_a_local_link_is_kept() {
     check(read_file(alias) == gguf("old"), "a local model's link into the old snapshot still reads");
 }
 
+void test_a_blob_the_new_snapshot_links_frees_nothing() {
+    CleanupFixture fx = make_cleanup_fixture("cleanup_linked_blob");
+    const fs::path blob = fx.repo / "blobs" / "bbbb";
+    write_file(blob, gguf("same"));
+    const fs::path old_entry = fx.repo / "snapshots" / "snap-1" / "proj.gguf";
+    if (!link(fs::path("..") / ".." / "blobs" / "bbbb", old_entry)) return;
+    // What an update that reused the file leaves: the new snapshot names the blob's bytes.
+    const fs::path new_entry = fx.repo / "snapshots" / "snap-2" / "proj.gguf";
+    fs::create_directories(new_entry.parent_path());
+    std::error_code ec;
+    fs::create_hard_link(blob, new_entry, ec);
+    if (ec) {
+        std::printf("[SKIP] cannot create hard links here (%s)\n", ec.message().c_str());
+        return;
+    }
+
+    const auto report =
+        fx.store->remove_superseded_files({old_entry}, {{"Model", reading(new_entry)}});
+    check(read_file(new_entry) == gguf("same"), "the new snapshot's link to the old blob still reads");
+    check(report.removed == 1 && report.bytes == 0,
+          "and the bytes it still holds are not counted as freed");
+}
+
 void test_a_link_chain_through_a_snapshot_keeps_entry_and_blob() {
     CleanupFixture fx = make_cleanup_fixture("cleanup_chain");
     const fs::path blob = fx.repo / "blobs" / "aaaa";
@@ -1229,6 +1252,7 @@ int main() {
         {"cleanup-outside-link", test_a_link_out_of_the_repository_loses_only_the_entry},
         {"cleanup-alias", test_a_file_reached_through_a_local_link_is_kept},
         {"cleanup-alias-chain", test_a_link_chain_through_a_snapshot_keeps_entry_and_blob},
+        {"cleanup-linked-blob", test_a_blob_the_new_snapshot_links_frees_nothing},
         {"cleanup-shared-blob", test_snapshot_links_to_one_blob_stay_separately_removable},
         {"cleanup-shared-blobs-dir",
          test_a_blobs_directory_linked_out_of_the_repository_is_not_reclaimed},

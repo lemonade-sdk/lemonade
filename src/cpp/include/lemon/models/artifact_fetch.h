@@ -4,6 +4,7 @@
 #include <lemon/models/registry_id.h>
 #include <lemon/utils/cancel_token.h>
 
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -13,6 +14,7 @@ struct ModelInfo;
 
 namespace models {
 
+struct ArtifactRef;
 struct DownloadPlan;
 class FetchableRepository;
 struct RepoListing;
@@ -42,6 +44,18 @@ class RegistryPlanProvider {
     virtual void verify(const std::string& snapshot, const utils::CancelToken& cancel) const = 0;
 };
 
+// Keys of ModelInfo::extras a backend sets on the model it hands to
+// fetch_registry_artifacts.
+//
+// kFetchSkipTypes: an array of checkpoint types whose files the backend already
+// has elsewhere. The plan leaves their files out, and the model's own "main"
+// still decides which repository the pull belongs to.
+inline constexpr const char* kFetchSkipTypes = "fetch_skip_types";
+// kFetchRevision: {"repo", "revision"}, the revision the backend checked its own
+// files against. A listing of that repository at another revision fails the pull
+// before any byte moves.
+inline constexpr const char* kFetchRevision = "fetch_revision";
+
 class ArtifactFetchService {
   public:
     virtual ~ArtifactFetchService() = default;
@@ -55,6 +69,10 @@ class ArtifactFetchService {
                                           DownloadProgressCallback progress,
                                           const utils::CancelToken& cancel,
                                           RegistryPlanProvider* provider = nullptr) = 0;
+
+    // The resolver's repository for a ref, for a backend that reads a listing
+    // itself. Never null; throws when the ref's registry has no repository.
+    virtual std::unique_ptr<FetchableRepository> repository_for(const ArtifactRef& ref) const = 0;
 };
 
 }  // namespace models

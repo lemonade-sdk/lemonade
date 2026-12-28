@@ -755,7 +755,15 @@ void check_card_format() {
 }
 
 void check_installer_contract() {
-#if defined(_WIN32)
+#if defined(__APPLE__) && defined(__aarch64__)
+    const auto params = LoomServer::get_install_params("hrx", "v0.2.0");
+    check("macOS arm64 installs the darwin_arm64 archive",
+          params.filename == "loom-serve-0.2.0-darwin_arm64.zip");
+    check("The macOS archive comes from lemonade-sdk/loom-serve-mac",
+          params.repo == "lemonade-sdk/loom-serve-mac");
+    check("The macOS archive keeps LoomServe.app at the install root",
+          params.archive_subdir.empty());
+#elif defined(_WIN32)
     const auto params = LoomServer::get_install_params("hrx", "v0.2.0");
     check("Windows installs the win_amd64 wheel",
           params.filename == "hrx_loom-0.2.0-py3-none-win_amd64.whl");
@@ -798,7 +806,8 @@ void check_installer_contract() {
 }
 
 void check_latest_sdk() {
-#if defined(_WIN32) || (defined(__linux__) && (defined(__x86_64__) || defined(__amd64__)))
+#if defined(_WIN32) || (defined(__linux__) && (defined(__x86_64__) || defined(__amd64__))) || \
+    (defined(__APPLE__) && defined(__aarch64__))
     using lemon::backends::BackendUtils;
     using lemon::utils::HttpResponse;
     const auto& spec = *loom::spec();
