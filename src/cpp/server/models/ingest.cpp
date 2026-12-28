@@ -6,6 +6,7 @@
 #include <lemon/routing_policy.h>
 #include <lemon/routing_policy_parser.h>
 #include <lemon/canonical_id.h>
+#include <lemon/cost_metadata.h>
 #include <lemon/models/model_errors.h>
 #include <lemon/models/model_info.h>
 #include <lemon/models/registry_types.h>
@@ -15,6 +16,7 @@
 #include <lemon/models/artifact_transfer.h>
 #include <lemon/models/artifact_layout.h>
 #include <lemon/models/change_notifier.h>
+#include <lemon/models/download_markers.h>
 #include <lemon/models/fetchable_repository.h>
 #include <lemon/models/json_catalog.h>
 #include <lemon/models/registry_descriptors.h>
@@ -25,14 +27,18 @@
 #include <lemon/runtime_config.h>
 #include <lemon/system_info.h>
 #include <lemon/utils/aixlog.hpp>
-#include <lemon/utils/json_utils.h>
+#include <lemon/utils/backend_args.h>
+#include <lemon/utils/json_file.h>
 #include <lemon/utils/path_utils.h>
 #include <lemon/utils/safe_fs.h>
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <set>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -118,6 +124,37 @@ bool collection_component_def_is_valid(const json& def) {
 }
 
 namespace {
+
+static bool all_checkpoints_local(const ArtifactSourceResolver& resolver, const ModelInfo& info) {
+    if (info.checkpoints.empty()) return false;
+    for (const auto& [type, checkpoint] : info.checkpoints) {
+        (void)checkpoint;
+        if (resolver.source_for(info, type)->kind() != ArtifactKind::Local) return false;
+    }
+    return true;
+}
+
+// What a listing says about each selected file, in the form the snapshot
+// comparison reads: a listing comes through the repository, so the comparison
+// asks nothing a pull did not already ask.
+static std::map<std::string, registry_files::HfFileMetadata> listed_file_metadata(
+    const std::string& repo_id, const std::vector<RegistryFile>& files,
+    const std::vector<std::string>& selected) {
+    const std::set<std::string> wanted(selected.begin(), selected.end());
+    std::map<std::string, registry_files::HfFileMetadata> metadata;
+    for (const auto& file : files) {
+        if (file.directory || wanted.count(file.path) == 0) continue;
+        registry_files::HfFileMetadata entry;
+        entry.size = static_cast<std::size_t>(file.size);
+        entry.hash_algorithm = file.hash_algorithm;
+        entry.hash_value = file.hash;
+        if (!file.hash.empty()) {
+            entry.content_id = (file.hash_algorithm == "sha256" ? "lfs:" : "git:") + file.hash;
+        }
+        metadata[registry_files::hf_file_metadata_key(repo_id, file.path)] = std::move(entry);
+    }
+    return metadata;
+}
 
 static std::string join_conflict_parts(const std::vector<std::string>& parts) {
     std::string result;
@@ -215,15 +252,27 @@ RegistryId ModelIngest::download_source_for(const ModelInfo& info) const {
 
 void ModelIngest::fetch_registry_artifacts(const ModelInfo& info,
                                            DownloadProgressCallback progress,
-                                           const utils::CancelToken& cancel) {
-    download_from_registry(info, progress, cancel);
+                                           const utils::CancelToken& cancel,
+                                           RegistryPlanProvider* provider) {
+    if (provider) {
+        ModelInfo current = info;
+        artifacts().resolve_all(current);
+        download_from_registry(current, progress, cancel, provider);
+    } else {
+        download_from_registry(info, progress, cancel, nullptr);
+    }
+}
+
+std::unique_ptr<FetchableRepository> ModelIngest::repository_for(const ArtifactRef& ref) const {
+    return deps_.resolver->repository_for(ref, {});
 }
 
 // Always queries the registry for the current file tree: offline and
 // do_not_upgrade policy are the caller's, settled before this runs.
 void ModelIngest::download_from_registry(const ModelInfo& info,
                                          DownloadProgressCallback progress_callback,
-                                         const utils::CancelToken& cancel) const {
+                                         const utils::CancelToken& cancel,
+                                         RegistryPlanProvider* provider) const {
     const std::string main_repo_id = repo_id_from_checkpoint(info.checkpoint("main"));
     const std::string main_variant = variant_from_checkpoint(info.checkpoint("main"));
 
@@ -249,8 +298,37 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         if (listings.count(ref.repo_id)) continue;
         std::unique_ptr<FetchableRepository> repository =
             deps_.resolver->repository_for(ref, placement);
-        listings.emplace(ref.repo_id, repository->list(ref.repo_id, ref.revision));
+        listings.emplace(ref.repo_id, provider && ref.checkpoint_type == "main"
+            ? backends::ops_for(info.recipe)->latest_listing(*repository, ref.repo_id)
+            : repository->list(ref.repo_id, ref.revision));
         repositories.emplace(ref.repo_id, std::move(repository));
+    }
+
+    if (const auto expect = info.extras.find(kFetchRevision);
+        expect != info.extras.end() && expect->second.is_object()) {
+        const std::string repo = expect->second.value("repo", "");
+        const std::string expected = expect->second.value("revision", "");
+        const auto listing = listings.find(repo);
+        if (!expected.empty() && listing != listings.end()) {
+            const std::string listed = listing->second.revision.id.empty()
+                ? listing->second.download_revision
+                : listing->second.revision.id;
+            if (listed != expected) {
+                throw std::runtime_error("The repository " + repo + " changed while " +
+                                         info.model_name + " was pulled. Pull it again.");
+            }
+        }
+    }
+    std::set<std::pair<std::string, std::string>> skipped;  // (repository, name)
+    if (const auto skip = info.extras.find(kFetchSkipTypes);
+        skip != info.extras.end() && skip->second.is_array()) {
+        for (const auto& type : skip->second) {
+            if (!type.is_string()) continue;
+            const std::string checkpoint = info.checkpoint(type.get<std::string>());
+            if (checkpoint.empty()) continue;
+            skipped.emplace(repo_id_from_checkpoint(checkpoint),
+                            variant_from_checkpoint(checkpoint));
+        }
     }
 
     // The existence rule stays the pull's own: its words tell the user which
@@ -261,49 +339,54 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         const bool exists = std::any_of(listing.files.begin(), listing.files.end(),
             [&](const RegistryFile& file) { return !file.directory && file.path == ref.variant; });
         if (!exists) {
-            throw std::runtime_error("Additional checkpoint file not found on " +
-                                     source_display + ": " + ref.repo_id + ":" + ref.variant);
+            throw MissingCheckpointError("Additional checkpoint file not found on " +
+                                             source_display + ": " + ref.repo_id + ":" +
+                                             ref.variant,
+                                         ref.checkpoint_type);
         }
     }
 
-    // Selection lives in one builder. The update check calls the same selector,
-    // so a file pull would download is always a file the check compares.
+    auto headers = repositories.at(main_repo_id)->auth_headers();
+    // Credentials and implicit refreshes must stay off a potentially shared mount.
+    const bool managed_only = provider && (provider->managed_only() || !headers.empty());
     struct PlannedFile {
         std::string repo_id;
         DownloadFile file;
     };
     std::vector<PlannedFile> selected;
     std::set<std::pair<std::string, std::string>> seen;  // (repository, name)
+    std::set<std::string> repo_ids;
     for (const auto& ref : refs) {
+        if (provider && ref.checkpoint_type == "main") {
+            repo_ids.insert(ref.repo_id);
+            continue;
+        }
+        if (skipped.count({ref.repo_id, ref.variant}) != 0) {
+            if (ref.repo_id == main_repo_id) repo_ids.insert(ref.repo_id);
+            continue;
+        }
         const FetchableRepository& repository = *repositories.at(ref.repo_id);
         const RepoListing& listing = listings.at(ref.repo_id);
         Placement where;
-        where.cache_dir =
-            path_to_utf8(cache_root / repository.cache_dir_name(ref.repo_id));
+        where.cache_dir = path_to_utf8(
+            artifacts().repo_cache_dir(info, ref.repo_id, repository.cache_dir_name(ref.repo_id)));
         where.revision =
             listing.revision.id.empty() ? listing.download_revision : listing.revision.id;
         const DownloadPlan part =
             registry_download_plan(repository, ref, hf_hub_layout(), where, listing);
         for (const DownloadFile& file : part.files) {
+            if (skipped.count({ref.repo_id, file.name}) != 0) continue;
             if (seen.insert({ref.repo_id, file.name}).second) {
                 selected.push_back(PlannedFile{ref.repo_id, file});
+                repo_ids.insert(ref.repo_id);
             }
         }
     }
 
-    const int total_files = static_cast<int>(selected.size());
-    LOG(INFO, "ModelManager") << "Identified files to download:" << std::endl;
-    for (const auto& planned : selected) {
-        LOG(INFO, "ModelManager") << "  - " << source_name << ':' << planned.repo_id
-                                  << ':' << planned.file.name << std::endl;
-    }
-    if (total_files == 0) {
+    if (repo_ids.empty()) {
         throw std::runtime_error("No files selected for download from " + source_display +
                                  " repository " + main_repo_id);
     }
-
-    std::set<std::string> repo_ids;
-    for (const auto& planned : selected) repo_ids.insert(planned.repo_id);
 
     std::map<std::string, fs::path> repo_cache_paths;
     std::map<std::string, std::string> repo_previous_refs;
@@ -314,28 +397,119 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
     for (const auto& repo_id : repo_ids) {
         FetchableRepository& repository = *repositories.at(repo_id);
         const RepoListing& listing = listings.at(repo_id);
-        fs::path repo_cache = cache_root / repository.cache_dir_name(repo_id);
+        const std::string dir_name = repository.cache_dir_name(repo_id);
+        const fs::path repo_cache = managed_only ? cache_root / dir_name
+                                                 : artifacts().repo_cache_dir(info, repo_id, dir_name);
+        if (repo_cache != cache_root / dir_name) {
+            // Falling back to the managed cache would silently move the model off
+            // the disk its owner chose for it, so an unwritable copy fails instead.
+            const auto refuse = [&](const std::string& reason) {
+                throw std::runtime_error(
+                    "Cannot update '" + info.model_name + "' in place: its files are in " +
+                    path_to_utf8(repo_cache) + " (extra_models_dir), which the Lemonade "
+                    "server cannot write to (" + reason + "). Grant the server write "
+                    "access to that directory, or delete the model there and pull it again "
+                    "to download it into the models directory.");
+            };
+            try {
+                ensure_create_directories(repo_cache);
+            } catch (const std::exception& e) {
+                refuse(e.what());
+            }
+            if (const std::error_code ec = utils::probe_directory_writable(repo_cache)) {
+                refuse(ec.message());
+            }
+            LOG(INFO, "ModelManager") << "Updating " << repo_id << " in place in extra_models_dir: "
+                                      << path_to_utf8(repo_cache) << std::endl;
+        }
         ensure_create_directories(repo_cache);
         const std::string previous_ref = artifacts().active_snapshot_ref(repo_cache);
         const std::string snapshot_id =
             listing.revision.id.empty() ? listing.download_revision : listing.revision.id;
-        fs::path snapshot = repo_cache / "snapshots" / snapshot_id;
-        ensure_create_directories(snapshot);
+        const auto snapshot = hf_hub_layout().directory({path_to_utf8(repo_cache), snapshot_id, ""});
+        if (snapshot.empty()) throw std::runtime_error("Invalid revision for " + repo_id);
+        if (provider && (!path_inside(path_from_utf8(snapshot), repo_cache) ||
+                         fs::is_symlink(path_from_utf8(snapshot)))) {
+            throw std::runtime_error("Unsafe repository revision directory: " + snapshot);
+        }
+        ensure_create_directories(path_from_utf8(snapshot));
 
         repo_cache_paths[repo_id] = repo_cache;
         repo_previous_refs[repo_id] = previous_ref;
-        repo_snapshot_paths[repo_id] = path_to_utf8(snapshot);
+        repo_snapshot_paths[repo_id] = snapshot;
         repo_snapshot_ids[repo_id] = snapshot_id;
-        repo_download_paths[repo_id] = path_to_utf8(snapshot);
+        repo_download_paths[repo_id] = snapshot;
     }
 
-    // Headers are the host's fact; the source carries it.
-    std::map<std::string, std::string> headers = repositories.at(main_repo_id)->auth_headers();
+    const auto& snapshot = repo_snapshot_paths.at(main_repo_id);
+    const fs::path target = path_from_utf8(snapshot);
+    const fs::path manifest_path = target / kDownloadManifest;
+    std::error_code ec;
+    const bool refreshing = provider && !info.resolved_path().empty() &&
+                            fs::equivalent(path_from_utf8(info.resolved_path()), target, ec);
+    if (provider) {
+        const auto& repository = *repositories.at(main_repo_id);
+        const RegistryPlanContext context{
+            repository, listings.at(main_repo_id), snapshot,
+            info.resolved_path(),
+            repo_cache_paths.at(main_repo_id) == cache_root / repository.cache_dir_name(main_repo_id),
+            cancel};
+        const auto reserve_target = [&](const DownloadFile& file) {
+            auto root = file.name.substr(0, file.name.find_first_of("/\\"));
+            std::transform(root.begin(), root.end(), root.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (root == kDownloadManifest || !seen.emplace(main_repo_id, file.name).second) {
+                throw std::runtime_error("Duplicate download target: " + file.name);
+            }
+        };
+        const auto metadata = provider->metadata(context);
+        for (const auto& file : metadata.files) reserve_target(file);
+        // A card and lock alone can make a revision discoverable when weights are cached.
+        if (!refreshing) {
+            const auto status = fs::symlink_status(manifest_path);
+            if (fs::exists(status) &&
+                (!fs::is_regular_file(status) || fs::hard_link_count(manifest_path) > 1)) {
+                throw std::runtime_error("Unsafe download manifest: " + path_to_utf8(manifest_path));
+            }
+            if (!fs::exists(status)) {
+                save_json_atomic(path_to_utf8(manifest_path), {{"model_name", info.model_name}});
+            }
+        }
+        ArtifactTransfer::with_default_transfers().execute(metadata, headers, nullptr, cancel);
+        const auto payload = provider->payload(context);
+        for (const auto& file : payload.files) {
+            reserve_target(file);
+            selected.push_back({main_repo_id, file});
+        }
+    }
+
+    const int total_files = static_cast<int>(selected.size());
+    LOG(INFO, "ModelManager") << "Identified files to download:" << std::endl;
+    for (const auto& planned : selected) {
+        LOG(INFO, "ModelManager") << "  - " << source_name << ':' << planned.repo_id
+                                  << ':' << planned.file.name << std::endl;
+    }
 
     // Unchanged artifacts keep refs/main on the previous snapshot; ModelScope has no
     // commit pin, so its snapshots advance with the tree.
     std::set<std::string> repos_reusing_previous_snapshot;
-    if (source == models::huggingface_descriptor().id) {
+    // refs/main still names the previous snapshot, so nothing reads these links
+    // yet; left behind by a failed pull they would outlive a delete of the
+    // model. The next pull links them again.
+    std::vector<fs::path> linked_this_run;
+    struct RemoveLinksUnlessFetched {
+        std::vector<fs::path>& links;
+        bool fetched = false;
+        ~RemoveLinksUnlessFetched() {
+            if (fetched) return;
+            for (const auto& link : links) {
+                std::error_code ec;
+                fs::remove(link, ec);
+            }
+        }
+    } link_cleanup{linked_this_run};
+    // A repository comparison cannot account for dependencies pinned by a manifest.
+    if (!provider && source == models::huggingface_descriptor().id) {
         for (const auto& repo_id : repo_ids) {
             const std::string current_ref = repo_snapshot_ids.at(repo_id);
             const std::string previous_ref = repo_previous_refs.at(repo_id);
@@ -348,39 +522,38 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
             for (const auto& planned : selected) {
                 if (planned.repo_id == repo_id) comparison_files.push_back(planned.file.name);
             }
+            RepoListing previous_listing;
+            try {
+                previous_listing = repositories.at(repo_id)->list(repo_id, previous_ref);
+            } catch (const std::exception& e) {
+                LOG(DEBUG, "ModelManager")
+                    << "Could not list " << repo_id << " at " << previous_ref
+                    << ", re-downloading: " << e.what() << std::endl;
+                continue;
+            } catch (...) {
+                LOG(DEBUG, "ModelManager")
+                    << "Could not list " << repo_id << " at " << previous_ref
+                    << ", re-downloading" << std::endl;
+                continue;
+            }
             if (repo_id == main_repo_id) {
-                try {
-                    const RepoListing previous_listing =
-                        repositories.at(repo_id)->list(repo_id, previous_ref);
-                    std::vector<std::string> previous_repo_files;
-                    for (const auto& file : previous_listing.files) {
-                        if (!file.directory) previous_repo_files.push_back(file.path);
-                    }
-                    std::vector<std::string> main_repo_files;
-                    for (const auto& file : listings.at(repo_id).files) {
-                        if (!file.directory) main_repo_files.push_back(file.path);
-                    }
-                    comparison_files = registry_files::merge_reuse_comparison_files(
-                        comparison_files, repo_id, main_variant, previous_repo_files,
-                        main_repo_files);
-                } catch (const std::exception& e) {
-                    LOG(DEBUG, "ModelManager")
-                        << "Could not confirm no files were removed from " << repo_id
-                        << " since " << previous_ref << ", re-downloading: " << e.what()
-                        << std::endl;
-                    continue;
-                } catch (...) {
-                    LOG(DEBUG, "ModelManager")
-                        << "Could not confirm no files were removed from " << repo_id
-                        << " since " << previous_ref << ", re-downloading" << std::endl;
-                    continue;
+                std::vector<std::string> previous_repo_files;
+                for (const auto& file : previous_listing.files) {
+                    if (!file.directory) previous_repo_files.push_back(file.path);
                 }
+                std::vector<std::string> main_repo_files;
+                for (const auto& file : listings.at(repo_id).files) {
+                    if (!file.directory) main_repo_files.push_back(file.path);
+                }
+                comparison_files = registry_files::merge_reuse_comparison_files(
+                    comparison_files, repo_id, main_variant, previous_repo_files,
+                    main_repo_files);
             }
 
-            const auto current_metadata = registry_files::fetch_file_metadata_for_ref(
-                repo_id, current_ref, comparison_files, headers, nullptr);
-            const auto previous_metadata = registry_files::fetch_file_metadata_for_ref(
-                repo_id, previous_ref, comparison_files, headers, nullptr);
+            const auto current_metadata =
+                listed_file_metadata(repo_id, listings.at(repo_id).files, comparison_files);
+            const auto previous_metadata =
+                listed_file_metadata(repo_id, previous_listing.files, comparison_files);
             const fs::path previous_snapshot =
                 repo_cache_paths.at(repo_id) / "snapshots" / previous_ref;
             if (registry_files::can_reuse_previous_hf_snapshot(
@@ -391,6 +564,24 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
                 LOG(INFO, "ModelManager") << "Keeping active Hugging Face snapshot for "
                     << repo_id << " at " << previous_ref
                     << " because selected artifacts are unchanged in " << current_ref
+                    << std::endl;
+                continue;
+            }
+
+            // Some files changed. Carry the unchanged ones over so the update
+            // fetches only the difference instead of the whole model again.
+            std::vector<std::string> planned_files;
+            for (const auto& planned : selected) {
+                if (planned.repo_id == repo_id) planned_files.push_back(planned.file.name);
+            }
+            const std::vector<std::string> unchanged = registry_files::unchanged_previous_hf_files(
+                repo_id, planned_files, previous_snapshot, current_metadata, previous_metadata);
+            if (!unchanged.empty()) {
+                const std::size_t linked = registry_files::link_previous_hf_files(
+                    previous_snapshot, path_from_utf8(repo_snapshot_paths.at(repo_id)), unchanged,
+                    &linked_this_run);
+                LOG(INFO, "ModelManager") << "Reusing " << linked << " of " << planned_files.size()
+                    << " files of " << repo_id << " unchanged since " << previous_ref
                     << std::endl;
             }
         }
@@ -423,12 +614,18 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         manifest["files"].push_back(std::move(entry));
     }
 
-    const fs::path manifest_path =
-        path_from_utf8(repo_snapshot_paths.at(main_repo_id)) / ".download_manifest.json";
-    JsonUtils::save_to_file(manifest, path_to_utf8(manifest_path));
+    if (!refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
     download_from_manifest(manifest, headers, progress_callback, cancel);
-    std::error_code manifest_ec;
-    fs::remove(manifest_path, manifest_ec);
+    if (provider) {
+        try {
+            provider->verify(snapshot, cancel);
+        } catch (const ArtifactIntegrityError&) {
+            if (refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
+            throw;
+        }
+        if (cancel.cancelled()) throw TransferError("Download cancelled", true);
+    }
+    link_cleanup.fetched = true;
 
     for (const auto& [repo_id, snapshot_id] : repo_snapshot_ids) {
         const fs::path& cache_path = repo_cache_paths.at(repo_id);
@@ -439,10 +636,14 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
             : snapshot_id;
 
         artifacts().write_active_snapshot(cache_path, active_snapshot_id);
+        if (repo_id == main_repo_id && !refreshing) fs::remove(manifest_path);
         if (reusing_previous_snapshot) {
             artifacts().remove_unused_snapshot(
                 cache_path, repo_snapshot_paths.at(repo_id), active_snapshot_id);
         }
+
+        // For self-managed bundles the active snapshot already identifies the processed revision.
+        if (provider) continue;
 
         const RepoListing& listing = listings.at(repo_id);
         std::string checkpoint_type = "main";
@@ -461,6 +662,42 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
             active_snapshot_id,
             snapshot_id,
         }, checkpoint_type);
+    }
+
+    std::vector<fs::path> replaced;
+    for (const auto& [repo_id, snapshot_id] : repo_snapshot_ids) {
+        const std::string& previous_ref = repo_previous_refs.at(repo_id);
+        if (repos_reusing_previous_snapshot.count(repo_id) || previous_ref.empty() ||
+            previous_ref == snapshot_id) {
+            continue;
+        }
+        const fs::path previous_snapshot = repo_cache_paths.at(repo_id) / "snapshots" / previous_ref;
+        for (const auto& planned : selected) {
+            if (planned.repo_id == repo_id) {
+                replaced.push_back(previous_snapshot / path_from_utf8(planned.file.name));
+            }
+        }
+    }
+    for (const auto& [type, path] : info.resolved_paths) {
+        (void)type;
+        if (!path.empty()) replaced.push_back(path_from_utf8(path));
+    }
+    // Self-managed bundles own their old snapshots, including files outside the listing.
+    if (!provider && !replaced.empty()) {
+        const auto published = deps_.store->read();
+        KnownModels known = published->models;
+        if (published->reasons) {
+            known.insert(published->reasons->hidden.begin(), published->reasons->hidden.end());
+        }
+        const SupersededReport removed = artifacts().remove_superseded_files(replaced, known);
+        if (removed.removed > 0 || removed.failed > 0) {
+            LOG(INFO, "ModelManager")
+                << "Removed " << removed.removed << " file(s) ("
+                << (removed.bytes / (1024 * 1024)) << " MB) of the previous version of "
+                << info.model_name << "; kept " << removed.kept_in_use
+                << " still used by other models; " << removed.failed << " could not be removed"
+                << std::endl;
+        }
     }
 
     if (progress_callback) {
@@ -491,20 +728,21 @@ void ModelIngest::download_from_manifest(const json& manifest,
 void ModelIngest::register_model(const std::string& model_name,
                                  const json& model_data,
                                  bool allow_missing_checkpoint,
-                                 bool replace_existing) {
+                                 bool replace_existing, bool allow_backend_args) {
     std::set<std::string> visited;
     pull(model_name, model_data, true, nullptr, visited,
-         true, allow_missing_checkpoint, replace_existing);
+         true, allow_missing_checkpoint, replace_existing, utils::CancelToken(),
+         allow_backend_args);
 }
 
 void ModelIngest::pull(const std::string& model_name,
                                  const json& model_data,
                                  bool do_not_upgrade,
                                  DownloadProgressCallback progress_callback,
-                                 const utils::CancelToken& cancel) {
+                                 const utils::CancelToken& cancel, bool allow_backend_args) {
     std::set<std::string> visited;
     pull(model_name, model_data, do_not_upgrade, progress_callback, visited,
-         false, false, false, cancel);
+         false, false, false, cancel, allow_backend_args);
 }
 
 void ModelIngest::pull(const std::string& model_name,
@@ -515,7 +753,7 @@ void ModelIngest::pull(const std::string& model_name,
                                  bool register_only,
                                  bool allow_missing_checkpoint,
                                  bool replace_existing,
-                                 const utils::CancelToken& cancel) {
+                                 const utils::CancelToken& cancel, bool allow_backend_args) {
     // Keep a mutable registration payload so legacy re-pulls that omit the
     // registry retain the source recorded on the existing model. The original
     // request remains untouched for validation and download semantics.
@@ -534,6 +772,18 @@ void ModelIngest::pull(const std::string& model_name,
     }
 
     std::string actual_recipe = model_data.value("recipe", "");
+
+    // The resolver already reads an untagged path that exists as a local file, but
+    // the store resolves a checkpoint by its source, so record what the path is.
+    if (!model_data.contains("source") && !model_data.contains("registry_source") &&
+        !is_model_collection_recipe(actual_recipe) &&
+        actual_checkpoint.find("://") == std::string::npos) {
+        const fs::path path = path_from_utf8(actual_checkpoint);
+        std::error_code ec;
+        if (!actual_checkpoint.empty() && path.has_root_directory() && fs::exists(path, ec)) {
+            registration_data["source"] = local_origin::path;
+        }
+    }
 
     // Either field means the caller is defining an entry, which needs the namespace.
     if (!actual_checkpoint.empty() || !actual_recipe.empty()) {
@@ -669,12 +919,19 @@ void ModelIngest::pull(const std::string& model_name,
         variant = actual_checkpoint.substr(colon_pos + 1);
     }
 
-    // Register collections early - the fan-out below looks the entry up.
-    // Track that this call created the registration so component-resolution
-    // failures can roll it back instead of leaving a broken entry behind.
+    const bool inline_collection = is_model_collection_recipe(actual_recipe) &&
+        model_data.contains("models") && model_data["models"].is_array() &&
+        model_data.contains("components") && model_data["components"].is_array();
+    std::vector<std::string> inline_components;
     bool collection_registered_this_call = false;
-    if (is_model_collection_recipe(actual_recipe) && is_user_model_name(model_name) && !model_registered) {
-        register_user_model(model_name, registration_data);
+    if (inline_collection) {
+        inline_components = collections_->register_components(model_data["components"], model_data["models"],
+            requested_registry_source(registration_data), allow_backend_args,
+            model_name, registration_data);
+        model_registered = true;
+    } else if (is_model_collection_recipe(actual_recipe) &&
+               is_user_model_name(model_name) && !model_registered) {
+        register_user_model(model_name, registration_data, "", allow_backend_args);
         model_registered = true;
         collection_registered_this_call = true;
     }
@@ -700,24 +957,37 @@ void ModelIngest::pull(const std::string& model_name,
                 ModelInfo original;
                 parse_model_source_fields(original, authored);
                 parse_checkpoints(original, authored);
+                // model_info carries the checkpoints its row implies, so the
+                // authored row must too, or the two never compare equal.
+                original.recipe = model_info.recipe;
+                original.labels = model_info.labels;
+                backends::ops_for(original.recipe)->add_implied_checkpoints(original);
                 if (original.source.empty() && original.registry_source.empty() &&
                     original.checkpoints == model_info.checkpoints &&
                     authored.value("recipe", "") == model_info.recipe) {
                     const auto* runtime_config = RuntimeConfig::global();
                     defer_default_source = download_source.empty() && !is_model_collection_recipe(model_info.recipe) &&
                                            runtime_config && runtime_config->offline();
-                    const std::string default_source =
-                        remote_registry_source_name(download_source_for(ModelInfo{}));
-                    const std::string selected = download_source.empty() ? default_source : download_source;
+                    const bool automatic = deps_.automatic_model_source && deps_.automatic_model_source();
+                    const bool keep_downloaded = (automatic || (!is_model_collection_recipe(model_info.recipe) &&
+                        !model_info.extra<bool>("hf_load", false))) && download_source.empty() &&
+                        !model_info.registry_source.empty() && model_info.downloaded &&
+                        (is_model_collection_recipe(model_info.recipe) || artifacts().complete(model_info));
+                    const std::string default_source = (automatic && !download_source.empty()) || keep_downloaded
+                        ? "" : remote_registry_source_name(download_source_for(ModelInfo{}));
+                    const std::string selected = !download_source.empty() ? download_source
+                        : keep_downloaded ? model_info.registry_source : default_source;
+                    const std::string source_policy = automatic ? "auto"
+                        : download_source.empty() ? "" : default_source;
                     if (!defer_default_source && (model_info.registry_source != selected ||
-                        (download_source.empty() && !model_info.pull_source_default.empty()))) {
+                        model_info.pull_source_default != source_policy)) {
                         {
                             ModelStore::Write write(*deps_.store);
                             if (auto it = write.draft().find(model_info.model_name);
                                 it != write.draft().end() && it->second.recipe == model_info.recipe &&
                                 it->second.checkpoints == model_info.checkpoints) {
                                 it->second.registry_source = selected;
-                                it->second.pull_source_default = download_source.empty() ? "" : default_source;
+                                it->second.pull_source_default = source_policy;
                                 write.invalidate_cache();
                             }
                         }
@@ -760,37 +1030,18 @@ void ModelIngest::pull(const std::string& model_name,
         }
 
         auto info = requested_info ? *requested_info : require_info(model_name);
-        std::vector<std::string> components = info.components;
+        std::vector<std::string> components = inline_collection ? inline_components : info.components;
 
         try {
-            if (model_data.contains("models") && model_data["models"].is_array() &&
-                model_data.contains("components") && model_data["components"].is_array()) {
-                // Exported-collection format: `models` carries what `components` names.
-                components = collections_->register_components(model_data["components"], model_data["models"],
-                                                registry_source_of(info));
-
-                // Rewrite with canonical names; the bulky payload is dropped.
-                if (is_user_model_name(model_name) && !components.empty()) {
-                    json reg = registration_data;
-                    reg["components"] = components;
-                    register_user_model(model_name, reg);
-                }
-            } else if (!repo_id.empty() && (components.empty() || !do_not_upgrade)) {
-                // A non-empty checkpoint marks a registry-backed collection: the list
-                // lives in the registry, so fetch it. An explicit pull refreshes so a
-                // member added upstream since the last pull is picked up.
+            if (!inline_collection && !repo_id.empty() &&
+                (components.empty() || !do_not_upgrade)) {
                 components = collections_->resolve_from_manifest(
                     repo_id, registry_source_of(info), do_not_upgrade);
             }
-
             if (components.empty()) {
                 throw std::runtime_error("Collection '" + model_name + "' has no components defined");
             }
         } catch (...) {
-            // Roll back the early registration when component resolution fails,
-            // so a failed import does not persist a collection entry whose
-            // components were never resolved. Downloads below are not rolled
-            // back - a mid-download failure leaves a valid, re-pullable entry.
             if (collection_registered_this_call) {
                 LOG(WARNING, "ModelManager") << "Component resolution failed; unregistering "
                     << "collection: " << model_name << std::endl;
@@ -832,7 +1083,7 @@ void ModelIngest::pull(const std::string& model_name,
             LOG(INFO, "ModelManager") << "Downloading component: " << component << std::endl;
             json comp_data = json::object();
             pull(component, comp_data, do_not_upgrade, forward, visited, false, false, false,
-                 cancel);
+                 cancel, allow_backend_args);
         }
 
         // A startup build saw no manifest and published an empty list with no
@@ -884,7 +1135,7 @@ void ModelIngest::pull(const std::string& model_name,
     // otherwise an import that reports success would silently leave the old
     // checkpoints/options in place.
     if (is_user_model_name(model_name) && !model_registered) {
-        register_user_model(model_name, registration_data);
+        register_user_model(model_name, registration_data, "", allow_backend_args);
     }
 
     auto model_info = requested_info ? *requested_info : require_info(model_name);
@@ -902,18 +1153,20 @@ void ModelIngest::pull(const std::string& model_name,
             merged[key] = value;
         }
         model_info.recipe_options = RecipeOptions(model_info.recipe, merged);
-        deps_.save_options(model_info);
+        deps_.save_options(model_info, allow_backend_args);
     }
 
     if (register_only) {
         return;
     }
 
-    LOG(INFO, "ModelManager") << "Downloading model: " << repo_id;
-    if (!variant.empty()) {
-        LOG(INFO, "ModelManager") << " (variant: " << variant << ")";
+    if (deps_.resolver == nullptr || !all_checkpoints_local(*deps_.resolver, model_info)) {
+        LOG(INFO, "ModelManager") << "Downloading model: " << repo_id;
+        if (!variant.empty()) {
+            LOG(INFO, "ModelManager") << " (variant: " << variant << ")";
+        }
+        LOG(INFO, "ModelManager") << std::endl;
     }
-    LOG(INFO, "ModelManager") << std::endl;
 
     // Check if offline mode
     if (auto* cfg = RuntimeConfig::global()) {
@@ -954,7 +1207,28 @@ void ModelIngest::pull(const std::string& model_name,
 
 void ModelIngest::fetch_model(const ModelInfo& info, bool do_not_upgrade,
                                  DownloadProgressCallback progress_callback,
-                                 const utils::CancelToken& cancel) {
+                                 const utils::CancelToken& cancel,
+                                 RegistryPlanProvider* provider) {
+    // The registry download reads every checkpoint as `repo:file`, so a path on
+    // this machine would become a repository named after its drive or folder.
+    if (deps_.resolver != nullptr && all_checkpoints_local(*deps_.resolver, info)) {
+        for (const auto& [type, checkpoint] : info.checkpoints) {
+            (void)checkpoint;
+            if (backends::ops_for(info.recipe)->acquires_lazily(type)) continue;
+            const Presence presence = deps_.resolver->source_for(info, type)->present();
+            if (!presence.complete) {
+                throw MissingCheckpointError("model '" + info.model_name + "' uses files on this "
+                                             "machine, and its '" + type + "' file is unusable: " +
+                                             presence.reason,
+                                             type);
+            }
+        }
+        LOG(INFO, "ModelManager") << "Model " << info.model_name
+                                  << " uses files on this machine; nothing to download" << std::endl;
+        deps_.store->patch_download(*deps_.artifacts, info.model_name, true, &info);
+        return;
+    }
+
     // Serialize downloads per checkpoint repo. A second request for the same
     // repo (e.g. a client that timed out and retried /pull while the first
     // download is still running) must wait for the in-flight download instead
@@ -969,7 +1243,17 @@ void ModelIngest::fetch_model(const ModelInfo& info, bool do_not_upgrade,
         if (!slot) slot = std::make_shared<std::mutex>();
         repo_lock = slot;
     }
-    std::lock_guard<std::mutex> download_lock(*repo_lock);
+    // A canceled job must not sit behind another request's download of the same repo.
+    std::unique_lock<std::mutex> download_lock(*repo_lock, std::defer_lock);
+    while (!download_lock.try_lock()) {
+        if (cancel.cancelled()) {
+            throw TransferError("Download cancelled", true);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (cancel.cancelled()) {
+        throw TransferError("Download cancelled", true);
+    }
 
     // The backend's ops own the download (shared registry engine by default; flm pulls
     // via the flm CLI; cloud is a no-op).
@@ -991,7 +1275,11 @@ void ModelIngest::fetch_model(const ModelInfo& info, bool do_not_upgrade,
             return progress_callback(progress);
         };
     }
-    backends::ops_for(info.recipe)->download_model(info, do_not_upgrade, forward, octx);
+    if (provider) {
+        fetch_registry_artifacts(info, forward, cancel, provider);
+    } else {
+        backends::ops_for(info.recipe)->download_model(info, do_not_upgrade, forward, octx);
+    }
 
     // Update cache after successful download
     deps_.store->patch_download(*deps_.artifacts, info.model_name, true, &info);
@@ -1013,12 +1301,16 @@ void ModelIngest::fetch_model(const ModelInfo& info, bool do_not_upgrade,
 }
 
 
-static const std::vector<std::string> USER_DEFINED_MODEL_PROPS = std::vector<std::string>{
-    "checkpoints", "checkpoint", "recipe", "mmproj", "size",
-    "components", "recipe_options",
-    "routing", "system_prompt", "version", "source", "registry_source",
-    "auto_update"
-};
+static const std::vector<std::string> USER_DEFINED_MODEL_PROPS = [] {
+    std::vector<std::string> props{
+        "checkpoints", "checkpoint", "recipe", "mmproj", "size",
+        "components", "recipe_options",
+        "routing", "system_prompt", "version", "source", "registry_source",
+        "auto_update"
+    };
+    props.insert(props.end(), kCostMetadataKeys.begin(), kCostMetadataKeys.end());
+    return props;
+}();
 
 static bool user_entry_is_router_collection(const json& user_models,
                                             const std::string& key) {
@@ -1031,7 +1323,13 @@ static bool user_entry_is_router_collection(const json& user_models,
 
 void ModelIngest::register_user_model(const std::string& model_name,
                                       const json& model_data,
-                                      const std::string& source) {
+                                      const std::string& source, bool allow_backend_args) {
+    register_user_models({{model_name, model_data}}, source, allow_backend_args);
+}
+
+static std::pair<std::string, json> user_model_entry(const std::string& model_name,
+                                                    const json& model_data,
+                                                    const std::string& source) {
     const std::string recipe = model_data.value("recipe", std::string());
 
     // Remove "user." prefix if present
@@ -1066,6 +1364,17 @@ void ModelIngest::register_user_model(const std::string& model_name,
         throw InvalidModelDefinitionError(describe_illegal_labels(model_name, illegal));
     }
 
+    // Unusable values are saved as given and only dropped when read, which
+    // would otherwise go unnoticed.
+    for (const std::string& key : unusable_cost_metadata(model_entry)) {
+        LOG(WARNING, "ModelManager") << "Model '" << model_name << "': " << key << " = "
+                                     << model_entry[key].dump()
+                                     << " is ignored by routing (expected "
+                                     << (key == kCostTierKey ? "free, low, medium or high"
+                                                             : "a non-negative number")
+                                     << ")" << std::endl;
+    }
+
     model_entry["labels"] = labels;
     model_entry["suggested"] = true; // Always set suggested=true for user models
 
@@ -1086,16 +1395,37 @@ void ModelIngest::register_user_model(const std::string& model_name,
         }
     }
 
-    // update_user re-reads the file, so a concurrent pull's entry survives this
-    // one — a lost registration is a hard "Model not found" on the next
-    // auto-load. The store write keeps save and invalidation one step.
-    bool overwrote_router_collection = false;
+    return {clean_name, model_entry};
+}
+
+void ModelIngest::register_user_models(
+    const std::vector<std::pair<std::string, json>>& models,
+    const std::string& source, bool allow_backend_args) {
+    if (models.empty()) return;
+    std::vector<std::pair<std::string, json>> entries;
+    for (const auto& [name, data] : models) {
+        entries.push_back(user_model_entry(name, data, source));
+    }
+    bool router_changed = false;
     {
         ModelStore::Write store_write(*deps_.store);
         deps_.registries->update_user([&](json& user_models) {
-            overwrote_router_collection =
-                user_entry_is_router_collection(user_models, clean_name);
-            user_models[clean_name] = model_entry;
+            for (const auto& [clean_name, model_entry] : entries) {
+                const json previous = user_models.contains(clean_name)
+                    ? row_recipe_options(user_models[clean_name]) : json::object();
+                if (!allow_backend_args &&
+                    utils::backend_arg_options(previous) !=
+                        utils::backend_arg_options(row_recipe_options(model_entry))) {
+                    throw BackendArgsAuthorizationError(
+                        "Admin authorization is required to change registered backend arguments");
+                }
+            }
+            for (const auto& [clean_name, model_entry] : entries) {
+                router_changed = router_changed ||
+                    user_entry_is_router_collection(user_models, clean_name) ||
+                    is_router_collection_recipe(model_entry.value("recipe", std::string()));
+                user_models[clean_name] = model_entry;
+            }
             return true;
         });
         store_write.invalidate_cache();
@@ -1104,7 +1434,7 @@ void ModelIngest::register_user_model(const std::string& model_name,
     // A router collection's policy also retires when a plain recipe replaces it, and
     // only a reconcile notices that. An ordinary model — the collection's own component
     // included — must not trigger one.
-    if (is_router_collection_recipe(recipe) || overwrote_router_collection) {
+    if (router_changed) {
         deps_.notifier->models_changed(deps_.store->current()->generation);
     }
 }

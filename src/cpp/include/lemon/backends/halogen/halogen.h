@@ -7,9 +7,9 @@ namespace backends {
 namespace halogen {
 
 // Halogen is Peonist's inference engine with hand-written gfx1151
-// kernels. It serves one model family, Qwen3.8-Flash-Next, as an HGN checkpoint
-// beside its lookup table, from its own image, and takes its settings as
-// HALOGEN_* environment variables rather than a command line.
+// kernels. It serves each model as an HGN checkpoint beside its lookup table,
+// from one image that picks the engine from the checkpoint, and takes its
+// settings as HALOGEN_* environment variables rather than a command line.
 inline const BackendDescriptor descriptor = {
     /*recipe*/          "halogen",
     /*display_name*/    "Halogen",
@@ -34,6 +34,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"chat"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {"lookup_table", "draft", "vision_tower", "chat_template", "generation_config", "merges", "tokenizer", "tokenizer_config", "vocab"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "Halogen",
     /*rocm_channels*/   {},

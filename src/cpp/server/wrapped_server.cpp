@@ -1,4 +1,7 @@
 #include <lemon/wrapped_server.h>
+#include <lemon/runtime_config.h>
+#include <lemon/backends/backend_utils.h>
+#include <lemon/utils/container_manager.h>
 #include <lemon/utils/process_manager.h>
 #include <lemon/utils/url_utils.h>
 #include <lemon/utils/http_client.h>
@@ -14,6 +17,18 @@
 #include <lemon/utils/aixlog.hpp>
 
 namespace lemon {
+
+json WrappedServer::read_reasoning_metadata(const std::string& path) const {
+    try {
+        const auto response = utils::HttpClient::get(
+            get_base_url() + path, {}, 2, utils::HttpSecurityPolicy::TrustedLoopback,
+            2 * 1024 * 1024, {}, false);
+        if (response.status_code == 200) return json::parse(response.body, nullptr, false);
+    } catch (const std::exception& error) {
+        LOG(DEBUG, "WrappedServer") << "Reasoning metadata unavailable: " << error.what() << std::endl;
+    }
+    return json();
+}
 
 static thread_local utils::RequestCancelToken t_request_cancel_ctx{};
 
@@ -37,6 +52,9 @@ utils::RequestCancelToken WrappedServer::current_request_cancel_context() {
 }
 
 namespace {
+
+// Each diagnostic container lookup delays the next readiness probe.
+constexpr int kContainerDiagnosticTimeoutSeconds = 5;
 
 std::string lower_copy(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
@@ -201,7 +219,7 @@ WrappedServer::ProcessInfo WrappedServer::get_process_info() const {
     if (!process_) {
         return {};
     }
-    return {process_->handle().pid, process_->command_line()};
+    return {process_->handle().pid, process_->command_line(), process_->in_container()};
 }
 
 int WrappedServer::get_backend_port() const {
@@ -407,7 +425,16 @@ bool WrappedServer::has_backend_process_exited() const {
 
 void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
                                  const ServerCommand& command, long timeout_seconds) {
-    const std::string host = process->start(command);
+    ServerCommand launch = command;
+    if (descriptor_ && descriptor_->common_gpu_visibility) {
+        const std::string& recipe = descriptor_->recipe;
+        const std::string backend = recipe_options_.get_option(recipe + "_backend");
+        const std::string device = recipe_options_.get_option(recipe + "_device");
+        const std::string runtime = backend.rfind("cuda", 0) == 0 ? "cuda" : backend;
+        backends::BackendUtils::apply_accelerator_device_env_vars(
+            launch.env, server_name_, runtime, device);
+    }
+    const std::string host = process->start(launch);
     std::unique_ptr<ServerProcess> previous;
     {
         std::lock_guard<std::mutex> lock(process_mutex_);
@@ -428,7 +455,13 @@ void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
 }
 
 void WrappedServer::stop_server() {
+    // Concurrent recovery callers must wait for both the watchdog join and
+    // process termination, not merely for the process handle to be moved out.
+    std::lock_guard<std::mutex> stop_lock(stop_server_mutex_);
     stop_backend_watchdog();
+    // The watchdog may itself need process_stop_mutex_. Only acquire it after
+    // joining, and keep it until the detached process is fully stopped.
+    std::lock_guard<std::mutex> process_stop_lock(process_stop_mutex_);
     if (auto process = take_process()) {
         process->stop();
     }
@@ -444,6 +477,8 @@ void WrappedServer::request_backend_reset_from_watchdog(const std::string& reaso
         watchdog_reset_reason_ = reason;
     }
 
+    // Also serialize resets initiated by request threads with stop_server().
+    std::lock_guard<std::mutex> process_stop_lock(process_stop_mutex_);
     // take_process() moves the process out under process_mutex_, so a
     // concurrent unload() cannot stop it a second time, and /health stops
     // reporting its PID and port before the stop below finishes.
@@ -573,17 +608,41 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
     const std::string normalized_endpoint = normalize_endpoint(endpoint);
     std::string health_url = get_base_url() + normalized_endpoint;
 
-    // Use global default if not specified
-    if (timeout_seconds == 0) {
-        timeout_seconds = utils::HttpClient::get_default_timeout();
+    // Startup has a separate deadline, not an inference deadline.
+    if (timeout_seconds <= 0) {
+        timeout_seconds = kDefaultStartupTimeoutSeconds;
+    }
+    // The automatic policy preserves larger legacy values; an explicit
+    // backend_startup_timeout_seconds takes precedence.
+    if (auto* config = RuntimeConfig::global()) {
+        timeout_seconds = config->backend_startup_timeout_seconds(timeout_seconds);
     }
 
-    std::cout << "Waiting for " + server_name_ + " to be ready (timeout: " << timeout_seconds << "s)..." << std::endl;
-    LOG(DEBUG, "WrappedServer") << "Waiting for " + server_name_ + " to be ready..." << std::endl;
+    std::cout << "Waiting for " + server_name_ + " to be ready at " << health_url
+              << " (timeout: " << timeout_seconds << "s)..." << std::endl;
+    LOG(DEBUG, "WrappedServer") << "Waiting for " + server_name_ + " to be ready at " << health_url
+                                << "..." << std::endl;
 
-    const long max_attempts = (timeout_seconds * 1000) / poll_interval_ms;
+    std::string container_name;
+    bool track_address = false;
+    {
+        std::lock_guard<std::mutex> lock(process_mutex_);
+        if (const auto* container = dynamic_cast<const ContainerProcess*>(process_.get())) {
+            container_name = container->name();
+            // Rootless Podman is probed through a port published on 127.0.0.1,
+            // where the container's own address says nothing about the probe.
+            track_address = is_debug() && host_ != "127.0.0.1";
+        }
+    }
+    std::string last_probe;
 
-    for (long i = 0; i < max_attempts; i++) {
+    // Compare elapsed seconds rather than adding a potentially large legacy
+    // timeout to a steady_clock time point (which can overflow).
+    const auto started = std::chrono::steady_clock::now();
+    auto last_log = started;
+
+    while (std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::steady_clock::now() - started).count() < timeout_seconds) {
         if (load_cancel_ && load_cancel_->load()) {
             LOG(WARNING, "WrappedServer") << server_name_ << " load cancelled" << std::endl;
             return false;
@@ -600,25 +659,59 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
 
         // Try health endpoint
         if (utils::HttpClient::is_reachable(
-                health_url, 1, utils::HttpSecurityPolicy::TrustedLoopback)) {
+                health_url, 1, utils::HttpSecurityPolicy::TrustedLoopback, false, last_probe)) {
             LOG(INFO, "WrappedServer") << server_name_ << " is ready at " << get_base_url() << std::endl;
             return true;
         }
 
         std::this_thread::sleep_for(std::chrono::milliseconds(poll_interval_ms));
 
-        // Print progress every 10 seconds
-        if (i % 100 == 0 && i > 0) {
-            LOG(DEBUG, "WrappedServer") << "Still waiting for " + server_name_ + "..." << std::endl;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_log >= std::chrono::seconds(10)) {
+            std::string container_note;
+            if (track_address) {
+                try {
+                    container_note = "; " + container_name + " network address now: " +
+                                     utils::ContainerManager::global().describe_address(
+                                         container_name, kContainerDiagnosticTimeoutSeconds);
+                } catch (const std::exception& e) {
+                    container_note = "; " + container_name + " address lookup failed: " + e.what();
+                }
+            }
+            LOG(DEBUG, "WrappedServer") << "Still waiting for " + server_name_ + "... last probe of "
+                                        << health_url << ": " << last_probe << container_note
+                                        << std::endl;
+            last_log = now;
         }
     }
 
     LOG(ERROR, "WrappedServer") << server_name_ + " failed to start within timeout" << std::endl;
+    // start_server() stops the container next, which removes it.
+    if (!container_name.empty()) {
+        std::string state;
+        try {
+            state = utils::ContainerManager::global().describe(container_name,
+                                                               kContainerDiagnosticTimeoutSeconds);
+        } catch (const std::exception& e) {
+            state = std::string("lookup failed: ") + e.what();
+        }
+        LOG(ERROR, "WrappedServer") << container_name << " at timeout: " << state << std::endl;
+    }
     return false;
 }
 
+json WrappedServer::read_context_metadata(const std::string& endpoint) const {
+    try {
+        const auto response = utils::HttpClient::get(
+            get_base_url() + endpoint, {}, 5, utils::HttpSecurityPolicy::TrustedLoopback);
+        if (response.status_code == 200) return json::parse(response.body, nullptr, false);
+    } catch (const std::exception&) {
+        LOG(DEBUG, "WrappedServer") << "Optional context metadata unavailable" << std::endl;
+    }
+    return json();
+}
+
 json WrappedServer::forward_get_request(const std::string& endpoint, long timeout_seconds) {
-    (void)timeout_seconds;
     if (!is_backend_alive()) {
         if (was_watchdog_triggered() || has_backend_process_exited()) {
             if (!was_watchdog_triggered()) {
@@ -635,7 +728,7 @@ json WrappedServer::forward_get_request(const std::string& endpoint, long timeou
     std::map<std::string, std::string> headers;
 
     try {
-        auto response = utils::HttpClient::get(url, headers, 0,
+        auto response = utils::HttpClient::get(url, headers, timeout_seconds,
                                                utils::HttpSecurityPolicy::TrustedLoopback);
         note_backend_activity();
 
@@ -850,10 +943,11 @@ void WrappedServer::forward_streaming_request(const std::string& endpoint,
         note_backend_activity();
     };
 
+    const auto cancel = current_request_cancel_context();
     try {
         if (sse) {
             // Use StreamingProxy to forward the SSE stream with telemetry callback
-            // Use INFERENCE_TIMEOUT_SECONDS (0 = infinite) as chat completions can take a long time
+            // Inference has no fixed total deadline; cancellation remains active.
             StreamingProxy::forward_sse_stream(url, request_body, sink,
                 [telemetry_callback](const StreamingProxy::TelemetryData& telemetry) {
                     if (telemetry_callback) {
@@ -861,11 +955,14 @@ void WrappedServer::forward_streaming_request(const std::string& endpoint,
                     }
                 },
                 timeout_seconds,
-                mark_stream_progress
+                mark_stream_progress,
+                1000,
+                cancel
             );
         } else {
             StreamingProxy::forward_byte_stream(url, request_body, sink, timeout_seconds,
-                mark_stream_progress
+                mark_stream_progress,
+                cancel
             );
         }
     } catch (const std::exception& e) {

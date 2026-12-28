@@ -18,6 +18,11 @@ public:
     RequestMiddleware(RuntimeConfig* config, const RouteRegistry* registry);
 
     void install(httplib::Server& server);
+    // These routes leave out only the RouteRegistry's paths, so every POST, PUT, PATCH and
+    // DELETE route must be added to the registry, and before this is called.
+    void install_not_found_routes(httplib::Server& server);
+
+    bool is_admin_request(const httplib::Request& req) const;
 
     bool api_key_set() const { return !api_key_.empty(); }
     bool admin_api_key_set() const { return !admin_api_key_.empty(); }

@@ -111,6 +111,15 @@ new Function('exports', 'module', detectorCompiled.outputText)(
   detectorModule.exports, detectorModule,
 );
 
+const thinkingPath = path.join(root, 'src/features/chat/thinkingMode.ts');
+const thinkingCompiled = ts.transpileModule(fs.readFileSync(thinkingPath, 'utf8'), {
+  fileName: thinkingPath,
+  compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+});
+const thinkingModule = { exports: {} };
+new Function('module', 'exports', thinkingCompiled.outputText)(
+  thinkingModule, thinkingModule.exports,
+);
 // Exercise the real direct image follow-up helper in this streaming harness.
 const directAnalysisPath = path.join(root, 'src/features/images/directImageAnalysis.ts');
 const directAnalysisCompiled = ts.transpileModule(fs.readFileSync(directAnalysisPath, 'utf8'), {
@@ -144,6 +153,7 @@ new Function('exports', 'require', 'module', '__filename', '__dirname', compiled
     if (request === '../api') return apiStub;
     if (request === './toolLoopDetector') return detectorModule.exports;
     if (request === '../features/images/directImageAnalysis') return directAnalysisModule.exports;
+    if (request === '../features/chat/thinkingMode') return thinkingModule.exports;
     throw new Error(`Unexpected dependency while loading useChatStreaming: ${request}`);
   },
   hookModule,

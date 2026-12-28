@@ -81,11 +81,23 @@ std::vector<ArtifactRef> ArtifactSourceResolver::refs_for(const ModelInfo& info)
 
     std::vector<ArtifactRef> refs;
 
+    // Registration strips a scheme; a row that kept one would download from a
+    // repository named after the scheme, so it is refused in words instead.
+    for (const auto& [type, checkpoint] : info.checkpoints) {
+        RegistryId scheme_host;
+        if (host_of_scheme_prefix(checkpoint, scheme_host) != nullptr) {
+            throw RegistrationError("the '" + type + "' checkpoint '" + checkpoint +
+                                    "' keeps its registry scheme; register it as "
+                                    "'org/repo:file' with that registry as its source");
+        }
+    }
+
     ArtifactRef main_ref;
     main_ref.registry = source;
     main_ref.checkpoint_type = "main";
     main_ref.repo_id = repo_id_from_checkpoint(info.checkpoint("main"));
     main_ref.variant = variant_from_checkpoint(info.checkpoint("main"));
+    main_ref.revision = ops->checkpoint_revision(info, "main");
     if (main_ref.repo_id.empty()) {
         throw RegistrationError("model checkpoint does not contain a repository id");
     }
@@ -101,6 +113,7 @@ std::vector<ArtifactRef> ArtifactSourceResolver::refs_for(const ModelInfo& info)
         ref.checkpoint_type = type;
         ref.repo_id = repo_id_from_checkpoint(checkpoint);
         ref.variant = variant_from_checkpoint(checkpoint);
+        ref.revision = ops->checkpoint_revision(info, type);
         if (ref.repo_id.empty() || ref.variant.empty()) {
             throw RegistrationError("Additional checkpoints must contain an exact repository variant");
         }

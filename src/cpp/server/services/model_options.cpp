@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 
 #include <lemon/utils/aixlog.hpp>
 
 #include "lemon/auto_tune.h"
+#include "lemon/backends/backend_descriptor_registry.h"
+#include "lemon/backends/llamacpp/llamacpp_rulehead.h"
 #include "lemon/backends/llamacpp/llamacpp_systemone.h"
 #include "lemon/model_manager.h"
 #include "lemon/router.h"
@@ -90,16 +93,42 @@ void respond_with_model_options(ServerContext& ctx, const std::string& id,
         effective_json["model_name"] = model_id;
         defaults_json["model_name"] = model_id;
 
-        const int64_t auto_ctx = resolve_auto_ctx_size(effective, info);
-        const json effective_ctx = effective.get_option("ctx_size");
-        int64_t resolved_ctx = auto_ctx != -2 ? auto_ctx
-            : (effective_ctx.is_number() ? effective_ctx.get<int64_t>() : -1);
+        const auto* desc = backends::descriptor_for(info.recipe);
+        int64_t resolved_ctx = -1;
+        if (desc != nullptr && !desc->uses_ctx_size) {
+            resolved_ctx = info.max_context_window > 0 ? info.max_context_window : -1;
+        } else {
+            int64_t auto_ctx = -1;
+            try {
+                auto_ctx = per_request_auto_ctx_size(effective, info);
+            } catch (const std::invalid_argument&) {
+                // The load reports why; the options view shows the context as unresolved.
+            }
+            // The estimate counts the running model's memory as taken; a reload frees it.
+            if (auto_ctx != -2) {
+                if (const auto running = ctx.router->running_auto_context(model_key, effective)) {
+                    if (running->kept) {
+                        auto_ctx = running->tokens;
+                    } else if (const auto limit = backends::ops_for(info.recipe)->auto_context_tokens(
+                                   info, effective, 0.0, 0.0)) {
+                        auto_ctx = std::max(auto_ctx, std::min(*limit, running->tokens));
+                    }
+                }
+            }
+            const json effective_ctx = effective.get_option("ctx_size");
+            resolved_ctx = auto_ctx != -2 ? auto_ctx
+                : (effective_ctx.is_number() ? effective_ctx.get<int64_t>() : -1);
+        }
         // LlamaCppServer::load caps it there; the Router cannot, because the
         // stored options must keep matching later requests or every load reloads.
         if (is_encoder_decision_model(info)) {
             resolved_ctx = backends::llamacpp::encoder_decision_ctx_size(
                 static_cast<int>(std::min<int64_t>(resolved_ctx, std::numeric_limits<int>::max())),
                 info.max_context_window);
+        }
+        if (is_rule_head_router_model(info)) {
+            resolved_ctx = backends::llamacpp::rule_head_ctx_size(
+                static_cast<int>(std::min<int64_t>(resolved_ctx, std::numeric_limits<int>::max())));
         }
 
         json response = {
@@ -111,6 +140,8 @@ void respond_with_model_options(ServerContext& ctx, const std::string& id,
             {"resolved_ctx_size", resolved_ctx}
         };
         res.set_content(response.dump(), "application/json");
+    } catch (const BackendArgsAuthorizationError& e) {
+        write_plain_error(res, kBackendArgsAdminRequired, e.what());
     } catch (const std::exception& e) {
         LOG(ERROR, "Server") << "Failed to handle options for '" << model_id
                              << "': " << e.what() << std::endl;

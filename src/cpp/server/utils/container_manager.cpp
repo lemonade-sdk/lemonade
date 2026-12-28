@@ -19,8 +19,8 @@
 #include <lemon/utils/aixlog.hpp>
 
 #ifndef _WIN32
-#include <grp.h>
 #include <pwd.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -46,6 +46,18 @@ std::string trim(const std::string& value) {
     return value.substr(first, last - first + 1);
 }
 
+// The process runner answers -1 for a command it killed at the timeout and,
+// on Linux, for one a signal ended.
+std::string inspect_failure(const CommandResult& result, int timeout_seconds) {
+    if (result.exit_code == -1) {
+        return "inspect did not finish within " + std::to_string(timeout_seconds) +
+               " s or was killed";
+    }
+    const std::string output = trim(result.output);
+    return "inspect exited with " + std::to_string(result.exit_code) +
+           (output.empty() ? "" : ": " + output);
+}
+
 std::vector<std::string> lines_of(const std::string& text) {
     std::vector<std::string> lines;
     std::istringstream stream(text);
@@ -56,23 +68,7 @@ std::vector<std::string> lines_of(const std::string& text) {
     return lines;
 }
 
-const char* tool_name(ContainerTool tool) {
-    return tool == ContainerTool::Podman ? "podman" : "docker";
-}
-
 #ifndef _WIN32
-// The group's ID, or nullopt when the host defines no such group. getgrnam_r,
-// since setup checks run on concurrent request threads.
-std::optional<gid_t> lookup_group(const std::string& group) {
-    struct group entry = {};
-    struct group* found = nullptr;
-    std::vector<char> buffer(16384);
-    if (::getgrnam_r(group.c_str(), &entry, buffer.data(), buffer.size(), &found) != 0 || !found) {
-        return std::nullopt;
-    }
-    return found->gr_gid;
-}
-
 // Desktop distros often grant the logged-in account device access through
 // ACLs rather than render membership, so this tests access itself.
 bool account_opens_gpu_devices() {
@@ -99,9 +95,26 @@ std::string process_account() {
     return found->pw_name;
 }
 
-std::string host_group_id(const std::string& group) {
-    const std::optional<gid_t> found = lookup_group(group);
-    return found ? std::to_string(static_cast<unsigned long>(*found)) : "";
+std::vector<std::string> host_device_group_ids(const std::vector<std::string>& paths) {
+    std::set<gid_t> gids;
+    const auto add = [&gids](const fs::path& node) {
+        struct stat info = {};
+        // Group 0 would hand the container root's group for nothing a device needs.
+        if (::stat(node.c_str(), &info) == 0 && S_ISCHR(info.st_mode) && info.st_gid != 0) {
+            gids.insert(info.st_gid);
+        }
+    };
+    for (const auto& path : paths) {
+        std::error_code ec;
+        if (fs::is_directory(path, ec)) {
+            for (const auto& entry : fs::directory_iterator(path, ec)) add(entry.path());
+        } else {
+            add(path);
+        }
+    }
+    std::vector<std::string> ids;
+    for (const gid_t gid : gids) ids.push_back(std::to_string(static_cast<unsigned long>(gid)));
+    return ids;
 }
 #endif
 
@@ -158,11 +171,13 @@ ContainerHost ContainerHost::real() {
 #ifdef _WIN32
     host.gpu_devices_accessible = []() { return false; };
     host.account = []() { return std::string(); };
-    host.group_id = [](const std::string&) { return std::string(); };
+    host.device_group_ids = [](const std::vector<std::string>&) {
+        return std::vector<std::string>();
+    };
 #else
     host.gpu_devices_accessible = account_opens_gpu_devices;
     host.account = process_account;
-    host.group_id = host_group_id;
+    host.device_group_ids = host_device_group_ids;
 #endif
     host.env = [](const std::string& name) {
         const char* value = std::getenv(name.c_str());
@@ -187,8 +202,17 @@ ContainerManager& ContainerManager::global() {
 
 std::optional<ContainerTool> ContainerManager::tool() const {
     if (host_.on_path("podman")) return ContainerTool::Podman;
+    // A client-only installation must not try to start a local engine.
+    if (!host_.env("CONTAINER_HOST").empty() && host_.on_path("podman-remote")) {
+        return ContainerTool::Podman;
+    }
     if (host_.on_path("docker")) return ContainerTool::Docker;
     return std::nullopt;
+}
+
+const char* ContainerManager::tool_name(ContainerTool tool) const {
+    if (tool == ContainerTool::Docker) return "docker";
+    return host_.on_path("podman") ? "podman" : "podman-remote";
 }
 
 std::optional<bool> ContainerManager::podman_info_rootless() const {
@@ -197,7 +221,7 @@ std::optional<bool> ContainerManager::podman_info_rootless() const {
         if (podman_rootless_) return podman_rootless_;
     }
     const CommandResult info = host_.run(
-        {"podman", "info", "--format",
+        {tool_name(ContainerTool::Podman), "info", "--format",
          "{{.Host.Security.Rootless}} {{.Host.NetworkBackend}} {{.Host.OCIRuntime.Name}}"},
         kCommandTimeoutSeconds, /*capture_stderr=*/false);
     if (info.exit_code != 0) return std::nullopt;
@@ -241,6 +265,10 @@ bool ContainerManager::own_podman_socket() const {
            host_.env("CONTAINER_HOST").rfind("unix://" + runtime_dir + "/", 0) == 0;
 }
 
+bool ContainerManager::local_podman_account() const {
+    return host_.env("CONTAINER_HOST").empty() || own_podman_socket();
+}
+
 std::vector<SetupFailure> ContainerManager::check_host() const {
     std::vector<SetupFailure> failures;
     const bool service = host_.account() == kServiceAccount;
@@ -270,10 +298,15 @@ std::vector<SetupFailure> ContainerManager::check_host() const {
     // With neither tool, the user is told to install Podman, so its group
     // check applies as well.
     if (!chosen) {
+        if (host_.on_path("podman-remote")) {
+            failures.push_back({"container_tool", "Podman remote endpoint is not configured",
+                                {"Set CONTAINER_HOST to the host Podman socket"}, ""});
+            return failures;
+        }
         failures.push_back({"container_tool", "podman is not on PATH",
                             {install_command(host_.read_file("/etc/os-release"), "podman", "Podman")}, ""});
     }
-    if (expect_rootless() && !host_.gpu_devices_accessible()) {
+    if (local_podman_account() && expect_rootless() && !host_.gpu_devices_accessible()) {
         failures.push_back({"device_groups", "Account cannot open the GPU devices",
                             {"sudo usermod -aG render " + member}, apply});
     }
@@ -282,9 +315,10 @@ std::vector<SetupFailure> ContainerManager::check_host() const {
 
 std::optional<SetupFailure> ContainerManager::check_podman() const {
     if (tool() != ContainerTool::Podman) return std::nullopt;
-    // Only local rootless Podman maps container IDs onto lemonade's own ranges;
-    // a root or remote Podman behind CONTAINER_HOST uses its own.
-    if (host_.account() == kServiceAccount && expect_rootless() && host_.on_path("getsubids")) {
+    // A foreign Podman socket uses the daemon account's groups and ID mappings,
+    // not the client's. The account's own socket still uses its local ranges.
+    if (local_podman_account() && host_.account() == kServiceAccount &&
+        expect_rootless() && host_.on_path("getsubids")) {
         const auto has_range = [this](const std::vector<std::string>& argv) {
             const CommandResult result =
                 host_.run(argv, kCommandTimeoutSeconds, /*capture_stderr=*/false);
@@ -301,17 +335,17 @@ std::optional<SetupFailure> ContainerManager::check_podman() const {
     }
     const std::optional<bool> rootless = podman_info_rootless();
     if (!rootless) {
-        // A shell's `podman info` reaches local Podman, not the CONTAINER_HOST
-        // lemond was given.
+        // A shell may not have the same CONTAINER_HOST as lemond.
         const std::string container_host = host_.env("CONTAINER_HOST");
-        std::string step = "Run `podman info` and fix the error it prints";
+        const std::string command = std::string(tool_name(ContainerTool::Podman)) + " info";
+        std::string step = "Run `" + command + "` and fix the error it prints";
         if (own_podman_socket()) {
             step = "systemctl --user enable --now podman.socket";
         } else if (!container_host.empty()) {
-            step = "Run `podman info` with CONTAINER_HOST=" + container_host +
+            step = "Run `" + command + "` with CONTAINER_HOST=" + container_host +
                    " and fix the error it prints";
         }
-        return SetupFailure{"podman_info", "`podman info` fails", {step}, ""};
+        return SetupFailure{"podman_info", "`" + command + "` fails", {step}, ""};
     }
     std::string runtime;
     {
@@ -324,7 +358,9 @@ std::optional<SetupFailure> ContainerManager::check_podman() const {
         return SetupFailure{
             "oci_runtime",
             "Rootless Podman runs containers with " + runtime + ", which cannot give them the GPU",
-            {install_command(host_.read_file("/etc/os-release"), "crun", "crun")}, ""};
+            {local_podman_account()
+                 ? install_command(host_.read_file("/etc/os-release"), "crun", "crun")
+                 : "Install crun on the Podman host and configure Podman to use it"}, ""};
     }
     // Podman 4's CNI backend gives an internal network no gateway on the host,
     // so rootful lemond cannot reach the container's address (see run_command).
@@ -337,7 +373,14 @@ std::optional<SetupFailure> ContainerManager::check_podman() const {
         const bool service = host_.account() == kServiceAccount;
         std::string step = "Run lemond as a regular account to use rootless Podman";
         std::string apply;
-        if (!host_.env("CONTAINER_HOST").empty()) {
+        if (!host_.on_path("podman")) {
+            step = "Set CONTAINER_HOST to a rootless Podman socket on the host";
+            if (service) {
+                step += " (in /etc/default/lemond for lemond.service)";
+            }
+            apply = "Restart lemond with the updated environment (sudo systemctl restart lemond "
+                    "for lemond.service, or recreate the Docker container if applicable)";
+        } else if (!host_.env("CONTAINER_HOST").empty()) {
             step = service ? "Remove CONTAINER_HOST from /etc/default/lemond to use rootless Podman"
                            : "Unset CONTAINER_HOST to use rootless Podman";
             if (service) apply = "sudo systemctl restart lemond";
@@ -440,13 +483,23 @@ std::vector<std::string> ContainerManager::run_command(const ContainerRunSpec& s
             argv.push_back("run.oci.keep_original_groups=1");
         } else {
             // Docker resolves a group name in the image's /etc/group, where it
-            // may be missing or numbered differently from the device nodes.
-            const std::string gid = host_.group_id("render");
-            if (!gid.empty()) {
+            // may be missing or numbered differently from the device nodes. An
+            // image that runs as root opens them as their owner; one that does
+            // not needs every group that owns one, such as video for a /dev/kfd
+            // that is not render's.
+            for (const auto& gid : host_.device_group_ids(spec.devices)) {
                 argv.push_back("--group-add");
                 argv.push_back(gid);
             }
         }
+    }
+    if (rootless && spec.user) {
+        // Container root is the account itself, so a root image reads the
+        // model files as their owner. An image with its own user would read
+        // them as an unmapped subordinate ID; keep-id maps the account onto
+        // that user instead.
+        argv.push_back("--userns=keep-id:uid=" + std::to_string(spec.user->uid) +
+                       ",gid=" + std::to_string(spec.user->gid));
     }
     for (const auto& capability : spec.cap_add) {
         argv.push_back("--cap-add");
@@ -570,10 +623,16 @@ void ContainerManager::pull(const std::string& image,
 void ContainerManager::remove_image(const std::string& image) const {
     if (!tool()) return;
     const CommandResult result = invoke({"rmi", image}, kCommandTimeoutSeconds);
-    if (result.exit_code != 0) {
-        LOG(WARNING, "Container") << "Could not remove image " << image << ": "
-                                  << trim(result.output) << std::endl;
+    if (result.exit_code == 0) return;
+    std::string output = result.output;
+    std::transform(output.begin(), output.end(), output.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (output.find("image not known") != std::string::npos ||
+        output.find("no such image") != std::string::npos) {
+        return;
     }
+    LOG(WARNING, "Container") << "Could not remove image " << image << ": "
+                              << trim(result.output) << std::endl;
 }
 
 void ContainerManager::create_network(const std::string& name) const {
@@ -637,6 +696,28 @@ std::string ContainerManager::address(const std::string& name) const {
     return result.exit_code == 0 ? trim(result.output) : "";
 }
 
+std::string ContainerManager::describe_address(const std::string& name,
+                                               int timeout_seconds) const {
+    if (!tool()) return "neither podman nor docker is on PATH";
+    const CommandResult result = invoke(
+        {"inspect", "--type", "container", "--format",
+         "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name},
+        timeout_seconds, /*capture_stderr=*/false);
+    if (result.exit_code != 0) return inspect_failure(result, timeout_seconds);
+    const std::string address = trim(result.output);
+    return address.empty() ? "none" : address;
+}
+
+std::string ContainerManager::describe(const std::string& name, int timeout_seconds) const {
+    if (!tool()) return "neither podman nor docker is on PATH";
+    const CommandResult result = invoke(
+        {"inspect", "--type", "container", "--format",
+         "State={{json .State}} Networks={{json .NetworkSettings.Networks}}", name},
+        timeout_seconds);
+    if (result.exit_code != 0) return inspect_failure(result, timeout_seconds);
+    return trim(result.output);
+}
+
 std::string ContainerManager::container_name(int instance, const std::string& recipe,
                                              const std::string& backend,
                                              const std::string& model) {
@@ -676,7 +757,7 @@ std::string ContainerManager::install_command(const std::string& os_release,
 }
 
 bool ContainerManager::allowed_image(const std::string& image) {
-    for (const std::string prefix : {"docker.io/kyuz0/", "ghcr.io/peonist-ai/"}) {
+    for (const std::string prefix : {"docker.io/kyuz0/", "ghcr.io/peonist-ai/", "ghcr.io/gufo-org/"}) {
         if (image.size() > prefix.size() && image.compare(0, prefix.size(), prefix) == 0) {
             return true;
         }
@@ -691,8 +772,13 @@ std::vector<ContainerMount> ContainerManager::model_mounts(const std::string& ho
     if (ec) {
         throw std::runtime_error("Model file '" + host_path + "' does not exist");
     }
-    if (!fs::is_directory(source, ec)) {
+    if (fs::is_regular_file(source, ec)) {
         return {{source.string(), destination}};
+    }
+    // A socket or FIFO would pass a channel, such as the container tool's own
+    // socket, into the backend; a read-only mount does not stop connect().
+    if (!fs::is_directory(source, ec)) {
+        throw std::runtime_error("Model file '" + host_path + "' is not a regular file");
     }
     std::vector<ContainerMount> mounts;
     const fs::path named = fs::path(host_path).lexically_normal();

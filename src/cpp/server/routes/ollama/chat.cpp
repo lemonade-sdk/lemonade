@@ -3,6 +3,7 @@
 
 #include <lemon/utils/aixlog.hpp>
 
+#include "lemon/model_manager.h"
 #include "lemon/router.h"
 #include "lemon/server/api_route.h"
 #include "lemon/server/gateway_conversion.h"
@@ -81,10 +82,6 @@ const RouteArg kOptions{"options", ArgIn::JsonBody, {{"type", "object"}}, false,
                         "`frequency_penalty`. These keys are also accepted at the top level, where they win. "
                         "`num_ctx` sets the context size when this request loads the model, unless "
                         "`ctx_size` is sent. Other keys are ignored."};
-const RouteArg kFormat{"format", ArgIn::JsonBody, {{"type", json::array({"string", "object"})}}, false,
-                       Support::Partial,
-                       "`json` constrains the reply to a JSON object. A JSON schema is accepted but not "
-                       "applied."};
 const RouteArg kThink{"think", ArgIn::JsonBody,
                       {{"type", json::array({"boolean", "string"})},
                        {"enum", json::array({true, false, "low", "medium", "high", "max"})}},
@@ -92,6 +89,24 @@ const RouteArg kThink{"think", ArgIn::JsonBody,
                       "`true`, `false`, `low`, `medium`, `high` or `max`. Not applied: reasoning models "
                       "think regardless. Qwen3 models skip their reasoning when the prompt ends with "
                       "`/no_think`."};
+
+const RouteError kNotChatModel{400, "",
+                               "`model` is any model other than an LLM, such as an image, embedding "
+                               "or transcription model, which is checked before it loads"};
+
+bool require_chat_model(ModelManager& model_manager, const std::string& model,
+                        httplib::Response& res) {
+    auto output = ollama_registered_output(model_manager, model);
+    if (!output || *output == OllamaOutput::Text) {
+        return true;
+    }
+    std::string message = "\"" + model + "\" does not support chat";
+    if (*output == OllamaOutput::Image) {
+        message += "; use /api/generate to generate images";
+    }
+    write_plain_error(res, kNotChatModel, message);
+    return false;
+}
 
 json convert_ollama_to_openai_chat(ServerContext& ctx, const RouteRequest& req) {
     json openai_req;
@@ -160,9 +175,9 @@ json convert_ollama_to_openai_chat(ServerContext& ctx, const RouteRequest& req) 
         openai_req[generation::kTools.name] = req.arg(generation::kTools);
     }
 
-    if (req.has(kFormat) && req.arg(kFormat).is_string() &&
-        req.arg(kFormat).get<std::string>() == "json") {
-        openai_req[openai::chat::kResponseFormat.name] = {{"type", "json_object"}};
+    json response_format = ollama_response_format(req.arg(ollama::kFormat));
+    if (!response_format.is_null()) {
+        openai_req[openai::chat::kResponseFormat.name] = response_format;
     }
 
     if (req.has(kThink)) {
@@ -304,6 +319,7 @@ ordered_json chat_response_schema(bool line) {
         }
     })");
     if (line) {
+        schema["title"] = "Line";
         schema["description"] = "Each line carries the next message piece with `done: false`. When "
                                 "the message ends, a line with `done: true` and the real "
                                 "`done_reason` follows, then a last `done: true` line with the token "
@@ -338,7 +354,7 @@ public:
             "with two NDJSON lines: the whole message, then the final line.",
         };
         s.args = {
-            gateway::kModel, kMessages, ollama::kStream, kOptions, generation::kTools, kFormat,
+            gateway::kModel, kMessages, ollama::kStream, kOptions, generation::kTools, ollama::kFormat,
             kThink, ollama::kKeepAlive, model_loading::kCtxSize
         };
 
@@ -348,7 +364,8 @@ public:
 
         RouteResponse stream;
         stream.format = ResponseFormat::JsonLines;
-        stream.schema = chat_response_schema(true);
+        stream.schema = {{"description", "One JSON object per line."}, {"oneOf", ordered_json::array({
+            chat_response_schema(true), ollama_stream_error_schema()})}};
 
         s.responses = {full, stream};
 
@@ -371,7 +388,7 @@ public:
         })");
 
         s.examples = {full_example, stream_example};
-        s.errors = join_errors({{kBodyNotJson, kArgMissing, kArgInvalid}, gateway_load_errors(),
+        s.errors = join_errors({{kBodyNotJson, kArgMissing, kArgInvalid, kNotChatModel}, gateway_load_errors(),
                                 {kOllamaBackendError, ApiRoute::kUnexpectedException}});
         s.request_format = RequestFormat::Json;
         return s;
@@ -398,6 +415,10 @@ public:
                     {"done_reason", "unload"}
                 };
                 res.set_content(ollama_res.dump(), "application/json");
+                return;
+            }
+
+            if (!require_chat_model(*ctx_.model_manager, model, res)) {
                 return;
             }
 

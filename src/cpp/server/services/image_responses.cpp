@@ -24,6 +24,8 @@ const RouteError kImageBackendError{
     500, "",
     "The backend reports an error, for example when `model` cannot serve this route, an error "
     "whose `type` is `unsupported_operation`"};
+const RouteError kImageBackendOverloaded{
+    429, "", "The backend is overloaded and cannot accept the request"};
 
 ordered_json image_response_schema() {
     return ordered_json::parse(R"({
@@ -41,6 +43,15 @@ ordered_json image_response_schema() {
             "output_format": {"type": "string", "description": "File format of the images, such as `png`, when the backend reports it."}
         }
     })");
+}
+
+ordered_json image_generation_response_schema() {
+    auto schema = image_response_schema();
+    schema["properties"]["data"]["items"]["properties"]["generation_info"] = {
+        {"type", "object"},
+        {"description", "Optional generation parameters and model metadata reported by the image backend."}
+    };
+    return schema;
 }
 
 std::vector<RouteError> image_route_exception_errors() {
@@ -61,7 +72,9 @@ void write_image_route_exception(const std::exception& error, httplib::Response&
 void write_image_backend_response(const json& response, httplib::Response& res) {
     if (response.contains("error")) {
         LOG(ERROR, "Server") << "Image backend error: " << response.dump() << std::endl;
-        res.status = kImageBackendError.status;
+        const auto& error = response["error"];
+        res.status = error.is_object() && error.contains("status_code") && error["status_code"] == 429
+            ? kImageBackendOverloaded.status : kImageBackendError.status;
     }
     res.set_content(response.dump(), "application/json");
 }

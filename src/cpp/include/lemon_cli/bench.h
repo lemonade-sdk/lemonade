@@ -33,10 +33,13 @@ struct BenchScenario {
     int measurement_runs = 3;
 };
 
+inline constexpr int kBenchMetricsVersion = 2;
+
 struct BenchRunResult {
     double ttft_ms = 0.0;
     double pp_tps = 0.0;        // Prefill throughput (prompt tokens / TTFT)
     double tps = 0.0;
+    std::string ttft_method, pp_tps_method, tps_method;
     int input_tokens = 0;
     int output_tokens = 0;
     double total_time_ms = 0.0;
@@ -45,6 +48,8 @@ struct BenchRunResult {
     bool success = true;        // false if the run failed (exception, HTTP error, etc.)
     bool valid = false;         // set by parse_response when meaningful data was extracted
     std::string response_text;  // LLM response text (only populated if capture enabled)
+    std::string reasoning_text;
+    json tool_calls;
 };
 
 struct BenchScenarioResult {
@@ -68,6 +73,9 @@ struct BenchScenarioResult {
     double tps_max() const;
     double tps_p50() const;
     double tps_p95() const;
+    std::string metric_method(double BenchRunResult::*value,
+                              std::string BenchRunResult::*method) const;
+    size_t metric_samples(double BenchRunResult::*value) const;
     double vram_peak_gb() const;
     double memory_peak_gb() const;
     int input_tokens() const;    // From first run

@@ -53,6 +53,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `max_tokens` | No | Upper bound on generated tokens. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `max_completion_tokens` | No | OpenAI's name for `max_tokens`. Send one of the two: when both are sent, the backend picks, and llama.cpp uses `max_tokens` while vLLM uses `max_completion_tokens`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `enable_thinking` | No | Lemonade extension: `false` turns off reasoning on models that think. `thinking: false` does the same, and `enable_thinking` wins when both are sent. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `reasoning_effort` | No | Model-native reasoning effort. Use a value from the loaded model's `reasoning_effort_levels` in `/v1/health`, when available. Omit for model default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `route_trace` | No | Lemonade extension for `collection.router` models: `true` adds the per-condition `trace` to `x_lemonade_route`. Defaults to `false`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `ctx_size` | No | Lemonade extension: context size to load the model with, when this request loads it. Ignored when the model is already loaded. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
@@ -105,38 +106,47 @@ Both non-streaming and `stream: true` are supported. In streaming mode the media
 
 ```json
 {
-  "id": "chatcmpl-cJjl2vW81HgtjvknoAdqxCGKeEtNOG4u",
+  "id": "chatcmpl-e29HJzY3Mcu5lTqa8gO5ele1wNPhPQDA",
   "object": "chat.completion",
-  "created": 1793827645,
+  "created": 1797182243,
   "model": "Qwen3-0.6B-GGUF",
-  "system_fingerprint": "b12109-13ec8f614",
+  "system_fingerprint": "b13171-88405c1af",
   "choices": [
     {
       "index": 0,
       "message": {
         "role": "assistant",
-        "content": "The population of Paris, France, is approximately **1,215,000** as of the latest available data. This number reflects the city's significant size and historical importance as the capital of France.",
-        "reasoning_content": "Okay, so I need to find out the population of Paris. Let me think... I remember ... (1,176 characters)"
+        "content": "The population of Paris, France, is approximately **2.5 million**. This number is widely recognized and cited in official sources, including local government statistics and international demographic reports.",
+        "reasoning_content": "Okay, so I need to find out the population of Paris. Let me think. I remember that Paris is a city in France, right? And I think it's a big city with a lot of people. But how do I find the exact number?\n\nWait, maybe I should check some sources. I recall that the population of Paris is around 2.5 million people. But I'm not sure. Let me think. Oh right, I think it's approximately 2.5 million. But I'm not 100% sure. Maybe I should verify this. Alternatively, I remember that some sources mention around 2.5 million or 2.4 million. But I think the correct answer is 2.5 million. Yeah, I think that's it.\n"
       },
       "finish_reason": "stop"
     }
   ],
   "usage": {
     "prompt_tokens": 15,
-    "completion_tokens": 364,
-    "total_tokens": 379,
+    "completion_tokens": 201,
+    "total_tokens": 216,
     "prompt_tokens_details": {"cached_tokens": 0}
   },
   "timings": {
     "cache_n": 0,
-    "predicted_ms": 3151.928,
-    "predicted_n": 364,
-    "predicted_per_second": 115.16760535139127,
-    "predicted_per_token_ms": 8.682997245179063,
-    "prompt_ms": 220.395,
+    "predicted_ms": 654.259,
+    "predicted_n": 201,
+    "predicted_per_second": 305.68933709738803,
+    "predicted_per_token_ms": 3.2712950000000003,
+    "prompt_ms": 528.956,
     "prompt_n": 15,
-    "prompt_per_second": 68.05962022731913,
-    "prompt_per_token_ms": 14.693000000000001
+    "prompt_per_second": 28.357746201952523,
+    "prompt_per_token_ms": 35.263733333333334
+  },
+  "x_lemonade_context": {
+    "slot_id": 0,
+    "last_prompt_tokens": 15,
+    "evaluated_prompt_tokens": 15,
+    "cached_prompt_tokens": 0,
+    "uncached_prompt_tokens": 15,
+    "capacity_tokens": 40960,
+    "retained_context_tokens": 215
   }
 }
 ```
@@ -172,11 +182,11 @@ Both non-streaming and `stream: true` are supported. In streaming mode the media
 **Response:** `200 OK`
 
 ```text
-data: {"id": "chatcmpl-NoEWRv1s5czlHNYL4Vp5FhTw91Ou8XM1", "object": "chat.completion.chunk", "created": 1793827645, "model": "~/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12109-13ec8f614", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null}, "finish_reason": null}]}
-data: {"id": "chatcmpl-NoEWRv1s5czlHNYL4Vp5FhTw91Ou8XM1", "object": "chat.completion.chunk", "created": 1793827645, "model": "~/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12109-13ec8f614", "choices": [{"index": 0, "delta": {"reasoning_content": "Okay"}, "finish_reason": null}]}
-data: {"id": "chatcmpl-NoEWRv1s5czlHNYL4Vp5FhTw91Ou8XM1", "object": "chat.completion.chunk", "created": 1793827645, "model": "~/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12109-13ec8f614", "choices": [{"index": 0, "delta": {"reasoning_content": ","}, "finish_reason": null}]}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null}, "finish_reason": null}]}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"reasoning_content": "Okay"}, "finish_reason": null}]}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"reasoning_content": ","}, "finish_reason": null}]}
 ...
-data: {"id": "chatcmpl-NoEWRv1s5czlHNYL4Vp5FhTw91Ou8XM1", "object": "chat.completion.chunk", "created": 1793827647, "model": "~/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12109-13ec8f614", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "timings": {"cache_n": 14, "prompt_n": 1, "prompt_ms": 13.334, "prompt_per_token_ms": 13.334, "prompt_per_second": 74.99625018749063, "predicted_n": 179, "predicted_ms": 1827.578, "predicted_per_token_ms": 10.267292134831461, "predicted_per_second": 97.39666378124491}}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182244, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "x_lemonade_context": {"slot_id": 0, "last_prompt_tokens": 15, "evaluated_prompt_tokens": 1, "cached_prompt_tokens": 14, "uncached_prompt_tokens": 1, "capacity_tokens": 40960, "retained_context_tokens": 250}}
 data: [DONE]
 ```
 
@@ -240,38 +250,47 @@ Asks a vision model what `image.png` shows. A `messages[*].content` array mixes 
 
 ```json
 {
-  "id": "chatcmpl-bykV6FdzHGGdiC5ePf9PBFOxRu0AFTBi",
+  "id": "chatcmpl-QW7LABfRBGas22Frd0VEQn2p8pOcSi9I",
   "object": "chat.completion",
-  "created": 1793827657,
+  "created": 1797182265,
   "model": "Qwen3.5-0.8B-GGUF",
-  "system_fingerprint": "b12109-13ec8f614",
+  "system_fingerprint": "b13171-88405c1af",
   "choices": [
     {
       "index": 0,
       "message": {
         "role": "assistant",
-        "content": "This is a logo image featuring a solid red circle centered on a gradient background. The background transitions from a teal and green mix on the left to a grey on the right side.",
-        "reasoning_content": "The user wants me to identify the visual content of the provided image.\n\n1.  **A... (1,535 characters)"
+        "content": "Based on the visual content, this image shows a simple graphic design featuring a **red circle**.\n\nHere are the specific details:\n*   **The Circle:** A large, solid red circle is the main focus. It is positioned centrally on a gradient background.\n*   **The Background:** The gradient is a mix of blue on the left side and a greyish-blue/greenish tone on the right. This looks like the common background used for social media posts or cards (like Instagram or Twitter).",
+        "reasoning_content": "The user wants me to identify the content of the provided image.\n\n1.  **Analyze ... (1,814 characters)"
       },
       "finish_reason": "stop"
     }
   ],
   "usage": {
     "prompt_tokens": 82,
-    "completion_tokens": 405,
-    "total_tokens": 487,
+    "completion_tokens": 540,
+    "total_tokens": 622,
     "prompt_tokens_details": {"cached_tokens": 0}
   },
   "timings": {
     "cache_n": 0,
-    "predicted_ms": 1989.104,
-    "predicted_n": 405,
-    "predicted_per_second": 203.10652434462952,
-    "predicted_per_token_ms": 4.923524752475248,
-    "prompt_ms": 465.51,
+    "predicted_ms": 4867.6,
+    "predicted_n": 540,
+    "predicted_per_second": 110.7321883474402,
+    "predicted_per_token_ms": 9.030797773654918,
+    "prompt_ms": 8649.348,
     "prompt_n": 82,
-    "prompt_per_second": 176.15088827307684,
-    "prompt_per_token_ms": 5.676951219512195
+    "prompt_per_second": 9.480483384412327,
+    "prompt_per_token_ms": 105.47985365853658
+  },
+  "x_lemonade_context": {
+    "slot_id": 0,
+    "last_prompt_tokens": 82,
+    "evaluated_prompt_tokens": 82,
+    "cached_prompt_tokens": 0,
+    "uncached_prompt_tokens": 82,
+    "capacity_tokens": 262144,
+    "retained_context_tokens": 621
   }
 }
 ```
@@ -371,6 +390,14 @@ Runs the [server-side tools](#server-side-tools) loop on `LMX-Omni-5.5B-Lite`, w
   - `prompt_tokens_details` - Breakdown of the prompt tokens, such as `cached_tokens`, when the backend reports it.
 - `timings` - Prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.
 - `x_lemonade_route` - The routing decision, when `model` names a `collection.router` model. See [Routing](./router.md#routing-collectionrouter) for the decision object.
+- `x_lemonade_context` - Request-scoped context for single-choice chat completions. Only available fields are returned.
+  - `slot_id` - Actual backend slot ID, when reported.
+  - `last_prompt_tokens` - Total prepared prompt tokens, including cached tokens.
+  - `evaluated_prompt_tokens` - Newly processed prompt tokens, when directly reported by the backend.
+  - `cached_prompt_tokens` - Prompt tokens reused from cache, when reported.
+  - `uncached_prompt_tokens` - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.
+  - `capacity_tokens` - Loaded model context limit (per slot when applicable), not free shared KV capacity.
+  - `retained_context_tokens` - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.
 
 #### Event stream
 
@@ -396,6 +423,14 @@ A chunk of the assistant's message.
 - `usage` - Token counts for the request, on an extra last chunk with an empty `choices`. Sent when the request sets `stream_options.include_usage`, and always by vLLM models.
 - `timings` - Final chunk only: prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.
 - `x_lemonade_route` - The routing decision, when `model` names a `collection.router` model. See [Routing](./router.md#routing-collectionrouter) for the decision object.
+- `x_lemonade_context` - Final choice chunk only: Request-scoped context for single-choice chat completions. Only available fields are returned.
+  - `slot_id` - Actual backend slot ID, when reported.
+  - `last_prompt_tokens` - Total prepared prompt tokens, including cached tokens.
+  - `evaluated_prompt_tokens` - Newly processed prompt tokens, when directly reported by the backend.
+  - `cached_prompt_tokens` - Prompt tokens reused from cache, when reported.
+  - `uncached_prompt_tokens` - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.
+  - `capacity_tokens` - Loaded model context limit (per slot when applicable), not free shared KV capacity.
+  - `retained_context_tokens` - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.
 
 ##### Error event
 
@@ -736,7 +771,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 <!-- BEGIN GENERATED: openai.responses -->
 ## `POST /v1/responses`
-<sub>![Status](https://img.shields.io/badge/status-fully_available-green)</sub>
+<sub>![Status](https://img.shields.io/badge/status-partially_available-yellow)</sub>
 
 Generates a model response to an input, in OpenAI's Responses format, downloading and loading the model if it is not loaded.
 
@@ -749,6 +784,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `input` | Yes | The input, as a string or an array of input items. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `model` | Yes | The model to run; loaded on first use. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `max_output_tokens` | No | Upper bound on generated tokens. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `previous_response_id` | No | The response this one continues. llama.cpp rejects it. | <sub>![Status](https://img.shields.io/badge/partial-yellow)</sub> |
 | `temperature` | No | Sampling temperature. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `repeat_penalty` | No | From `1.0` to `2.0`: `1.0` applies no penalty, and higher values discourage repetition. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `top_k` | No | Number of top tokens to consider during sampling. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
@@ -758,6 +794,8 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `ctx_size` | No | Lemonade extension: context size to load the model with, when this request loads it. Ignored when the model is already loaded. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
 Naming a `collection.router` model routes the request to one of its candidates; see [Router API](./router.md).
+
+A request that continues earlier responses, through `previous_response_id`, `conversation` or an `item_reference` input, is rejected on a `collection.router` model, since the candidate picked for this turn may not be the one holding them. Resend the full `input`. If the candidate named in the earlier response's `x_lemonade_route.route_to` (on the first event of a streamed response) supports continuation, the request can also go to it directly; llama.cpp does not.
 
 ### Examples
 
@@ -793,23 +831,24 @@ Naming a `collection.router` model routes the request to one of its candidates; 
 
 ```json
 {
-  "id": "resp_Cxow6uUoxWRLPnhhXU7QEvXjMrKaBGYi",
+  "id": "resp_8VmjKGB3bniVxuaJjqiQKl4Tplru0leX",
   "object": "response",
-  "created_at": 1793827678,
-  "completed_at": 1793827678,
+  "created_at": 1797788934,
+  "completed_at": 1797788934,
   "model": "Llama-3.2-1B-Instruct-GGUF",
   "status": "completed",
+  "incomplete_details": null,
   "output": [
     {
       "content": [
         {
           "annotations": [],
           "logprobs": [],
-          "text": "As of the latest available data from the French National Institute for Statistics and Economic Studies (Institut National de la Statistique et des Études Économiques, INSEE), the population of Paris is approximately 2.1 million people within the city limits and over 12 million people in the metropolitan area, which includes the surrounding suburbs and regions.",
+          "text": "As of my cut-off knowledge date (01 March 2023), the estimated population of Paris, the capital city of France, is approximately 2.1 million. However, please note that population figures can change due to various factors like migration and urban development.\n\nHere's a rough breakdown:\n\n- As of 2020, the official population of Paris was around 1.76 million.\n- A 2021 report estimated that the Paris metropolitan area has a population of around 12.1 million.\n\nKeep in mind that these numbers might have changed slightly since my cut-off date. For the most up-to-date information, I recommend checking with a reliable source or a recent census report.",
           "type": "output_text"
         }
       ],
-      "id": "msg_zkaZoMfka6ivKETrMiMf7f8NzXFj7FCQ",
+      "id": "msg_d2cLhizl4rHvfAKzgrh8kkHZeD3VIvD2",
       "role": "assistant",
       "status": "completed",
       "type": "message"
@@ -817,8 +856,8 @@ Naming a `collection.router` model routes the request to one of its candidates; 
   ],
   "usage": {
     "input_tokens": 42,
-    "output_tokens": 73,
-    "total_tokens": 115,
+    "output_tokens": 140,
+    "total_tokens": 182,
     "input_tokens_details": {"cached_tokens": 0}
   }
 }
@@ -856,14 +895,14 @@ Naming a `collection.router` model routes the request to one of its candidates; 
 
 ```text
 event: response.created
-data: {"type": "response.created", "response": {"id": "resp_L7uzVj7alzqP0uYc4HYBpvdp60tAsd1Z", "object": "response", "status": "in_progress"}}
+data: {"type": "response.created", "response": {"id": "resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz", "object": "response", "status": "in_progress"}}
 event: response.in_progress
-data: {"type": "response.in_progress", "response": {"id": "resp_L7uzVj7alzqP0uYc4HYBpvdp60tAsd1Z", "object": "response", "status": "in_progress"}}
+data: {"type": "response.in_progress", "response": {"id": "resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz", "object": "response", "status": "in_progress"}}
 event: response.output_item.added
-data: {"type": "response.output_item.added", "item": {"content": [], "id": "msg_depHpGR0ZqLNdgRXk7wGBHbhXKjkiC0M", "role": "assistant", "status": "in_progress", "type": "message"}, "output_index": 0}
+data: {"type": "response.output_item.added", "item": {"content": [], "id": "msg_iKWR5VTla9gRnuflbrwvHEgrKzbeKY1G", "role": "assistant", "status": "in_progress", "type": "message"}, "output_index": 0}
 ...
 event: response.completed
-data: {"type": "response.completed", "response": {"id": "resp_L7uzVj7alzqP0uYc4HYBpvdp60tAsd1Z", "object": "response", "created_at": 1793827678, "status": "completed", "model": "~/.cache/huggingface/hub/models--unsloth--Llama-3.2-1B-Instruct-GGUF/snapshots/b69aef112e9f895e6f98d7ae0949f72ff09aa401/Llama-3.2-1B-Instruct-UD-Q4_K_XL.gguf", "output": [{"type": "message", "status": "completed", "id": "msg_depHpGR0ZqLNdgRXk7wGBHbhXKjkiC0M", "content": [{"type": "output_text", "annotations": [], "logprobs": [], "text": "As of my knowledge cutoff in December 2023, the population of Paris, France is approximately 2.1 million people within the city limits and 12.2 million people in the larger metropolitan area, according to official statistics from the French National Institute for Statistics and Economic Studies (INSEE)."}], "role": "assistant"}], "usage": {"input_tokens": 42, "output_tokens": 61, "total_tokens": 103, "input_tokens_details": {"cached_tokens": 41}}}, "timings": {"cache_n": 41, "prompt_n": 1, "prompt_ms": 16.128, "prompt_per_token_ms": 16.128, "prompt_per_second": 62.00396825396825, "predicted_n": 61, "predicted_ms": 375.356, "predicted_per_token_ms": 6.255933333333333, "predicted_per_second": 159.84825072730953}}
+data: {"type": "response.completed", "response": {"id": "resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz", "object": "response", "created_at": 1797788934, "completed_at": 1797788934, "status": "completed", "incomplete_details": null, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Llama-3.2-1B-Instruct-GGUF\\snapshots\\b69aef112e9f895e6f98d7ae0949f72ff09aa401\\Llama-3.2-1B-Instruct-UD-Q4_K_XL.gguf", "output": [{"type": "message", "status": "completed", "id": "msg_iKWR5VTla9gRnuflbrwvHEgrKzbeKY1G", "content": [{"type": "output_text", "annotations": [], "logprobs": [], "text": "The population of Paris is approximately 2.1 million people within its city limits and about 12.2 million in the metropolitan area, which includes the surrounding areas and suburbs."}], "role": "assistant"}], "usage": {"input_tokens": 42, "output_tokens": 37, "total_tokens": 79, "input_tokens_details": {"cached_tokens": 41}}}, "timings": {"cache_n": 41, "prompt_n": 1, "prompt_ms": 5.341, "prompt_per_token_ms": 5.341, "prompt_per_second": 187.23085564501028, "predicted_n": 37, "predicted_ms": 156.349, "predicted_per_token_ms": 4.3430277777777775, "predicted_per_second": 230.2541109952734}}
 data: [DONE]
 ```
 
@@ -877,6 +916,7 @@ data: [DONE]
 - `completed_at` - Unix timestamp of when the response completed, when the backend reports it.
 - `model` - The model that generated the response.
 - `status` - State of the response, such as `completed`.
+- `incomplete_details` - Details about why the response is incomplete, or `null` for a completed response.
 - `output` - Output items; a message item carries its text in `content[].text`.
 - `usage` - Token counts for the request.
   - `input_tokens` - Tokens in the input.
@@ -920,6 +960,7 @@ Sent in place of the rest of the stream when the backend fails after the stream 
 | `400` | `invalid_argument` | An argument or a value nested in it has the wrong JSON type, or a value its schema does not list |
 | `400` |  | The request does not stream and `model` is a FastFlowLM or cloud model, which has no Responses API |
 | `400` | `model_not_applicable` | The request does not stream and `model` is not an LLM |
+| `400` | `router_response_chain_unsupported` | The request continues earlier responses through `previous_response_id`, `conversation` or an `item_reference` input, and `model` is a `collection.router` model whose policy can pick a different candidate than the one holding that state |
 | `400` | `model_load_refused` | The backend refuses the requested model as it is registered, before it starts anything, such as a decision model whose GGUF type the bundled llama.cpp does not support |
 | `404` | `model_not_supported` | The requested model is filtered out on this system, such as an NPU model without an NPU |
 | `404` | `model_not_found` | The requested model is not in the registry |
@@ -1208,10 +1249,36 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 ```json
 {
-  "created": 1791943145,
+  "created": 1795370112,
   "data": [
     {
-      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAIAAAB7GkOtAAAEgnRFWHRwYXJhbWV0ZXJzAEEgc2VyZW5l... (886,104 characters)"
+      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAIAAAB7GkOtAAACwnRFWHRwYXJhbWV0ZXJzAEEgc2VyZW5l... (838,928 characters)",
+      "generation_info": {
+        "clip_skip": 2,
+        "height": 512,
+        "kind": "image",
+        "models": {"model": "sd_turbo.safetensors"},
+        "negative_prompt": "",
+        "prompt": "A serene mountain landscape at sunset ",
+        "sample_params": {
+          "eta": 1.0,
+          "guidance": {"distilled_guidance": 3.5, "txt_cfg": 1.0},
+          "sample_method": "euler_a",
+          "sample_steps": 4,
+          "scheduler": "discrete"
+        },
+        "schema": "sdcpp.generation/v1",
+        "seed": "7262",
+        "vae_tiling_params": {
+          "enabled": true,
+          "rel_size_h": 0.0,
+          "rel_size_w": 0.0,
+          "target_overlap": 0.5,
+          "tile_size_h": 0,
+          "tile_size_w": 0
+        },
+        "width": 512
+      }
     }
   ],
   "output_format": "png"
@@ -1223,6 +1290,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `created` - Unix timestamp of when the image was generated.
 - `data` - The generated images, one entry per image.
   - `b64_json` - Base64-encoded PNG.
+  - `generation_info` - Optional generation parameters and model metadata reported by the image backend.
 - `output_format` - File format of the images, such as `png`, when the backend reports it.
 
 ### Errors
@@ -1238,6 +1306,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `404` | `model_not_found` | The requested model is not in the registry |
 | `409` | `router_residency_conflict` | Loading the requested model would evict a model that a `collection.router` model needs resident on the same NPU |
 | `409` | `slots_pinned_error` | Every loaded model of the requested model's type is pinned, so none can be unloaded to make room |
+| `429` |  | The backend is overloaded and cannot accept the request |
 | `500` |  | The backend reports an error, for example when `model` cannot serve this route, an error whose `type` is `unsupported_operation` |
 | `500` |  | The request fails unexpectedly |
 | `500` | `model_load_error` | Loading the requested model fails for another reason, such as a failed download or a backend that does not start |
@@ -1320,10 +1389,41 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 ```json
 {
-  "created": 1791943169,
+  "created": 1795370150,
   "data": [
     {
-      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAIAAAB7GkOtAAAFR3RFWHRwYXJhbWV0ZXJzAEFkZCBhIHJl... (689,496 characters)"
+      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAIAAAB7GkOtAAADYHRFWHRwYXJhbWV0ZXJzAEFkZCBhIHJl... (776,060 characters)",
+      "generation_info": {
+        "clip_skip": 0,
+        "height": 512,
+        "kind": "image",
+        "models": {
+          "diffusion_model": "flux-2-klein-4b.safetensors",
+          "llm": "qwen_3_4b.safetensors",
+          "vae": "flux2-vae.safetensors"
+        },
+        "negative_prompt": "",
+        "prompt": "Add a red barn and mountains in the background, photorealistic ",
+        "sample_params": {
+          "eta": 0.0,
+          "flow_shift": 1.0,
+          "guidance": {"distilled_guidance": 3.5, "txt_cfg": 1.0},
+          "sample_method": "euler",
+          "sample_steps": 4,
+          "scheduler": "flux2"
+        },
+        "schema": "sdcpp.generation/v1",
+        "seed": "7282",
+        "vae_tiling_params": {
+          "enabled": true,
+          "rel_size_h": 0.0,
+          "rel_size_w": 0.0,
+          "target_overlap": 0.5,
+          "tile_size_h": 0,
+          "tile_size_w": 0
+        },
+        "width": 512
+      }
     }
   ],
   "output_format": "png"
@@ -1335,6 +1435,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `created` - Unix timestamp of when the image was generated.
 - `data` - The generated images, one entry per image.
   - `b64_json` - Base64-encoded PNG.
+  - `generation_info` - Optional generation parameters and model metadata reported by the image backend.
 - `output_format` - File format of the images, such as `png`, when the backend reports it.
 
 ### Errors
@@ -1351,6 +1452,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `404` | `model_not_found` | The requested model is not in the registry |
 | `409` | `router_residency_conflict` | Loading the requested model would evict a model that a `collection.router` model needs resident on the same NPU |
 | `409` | `slots_pinned_error` | Every loaded model of the requested model's type is pinned, so none can be unloaded to make room |
+| `429` |  | The backend is overloaded and cannot accept the request |
 | `500` |  | The backend reports an error, for example when `model` cannot serve this route, an error whose `type` is `unsupported_operation` |
 | `500` |  | The request fails unexpectedly |
 | `500` | `model_load_error` | Loading the requested model fails for another reason, such as a failed download or a backend that does not start |
@@ -1423,10 +1525,41 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 ```json
 {
-  "created": 1791943188,
+  "created": 1795370167,
   "data": [
     {
-      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAIAAAB7GkOtAAAE3XRFWHRwYXJhbWV0ZXJzAHZhcmlhdGlv... (204,076 characters)"
+      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAIAAAB7GkOtAAAC9nRFWHRwYXJhbWV0ZXJzAHZhcmlhdGlv... (272,020 characters)",
+      "generation_info": {
+        "clip_skip": 0,
+        "height": 512,
+        "kind": "image",
+        "models": {
+          "diffusion_model": "flux-2-klein-4b.safetensors",
+          "llm": "qwen_3_4b.safetensors",
+          "vae": "flux2-vae.safetensors"
+        },
+        "negative_prompt": "",
+        "prompt": "variation ",
+        "sample_params": {
+          "eta": 0.0,
+          "flow_shift": 1.0,
+          "guidance": {"distilled_guidance": 3.5, "txt_cfg": 1.0},
+          "sample_method": "euler",
+          "sample_steps": 4,
+          "scheduler": "flux2"
+        },
+        "schema": "sdcpp.generation/v1",
+        "seed": "7403",
+        "vae_tiling_params": {
+          "enabled": true,
+          "rel_size_h": 0.0,
+          "rel_size_w": 0.0,
+          "target_overlap": 0.5,
+          "tile_size_h": 0,
+          "tile_size_w": 0
+        },
+        "width": 512
+      }
     }
   ],
   "output_format": "png"
@@ -1438,6 +1571,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `created` - Unix timestamp of when the image was generated.
 - `data` - The generated images, one entry per image.
   - `b64_json` - Base64-encoded PNG.
+  - `generation_info` - Optional generation parameters and model metadata reported by the image backend.
 - `output_format` - File format of the images, such as `png`, when the backend reports it.
 
 ### Errors
@@ -1453,6 +1587,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `404` | `model_not_found` | The requested model is not in the registry |
 | `409` | `router_residency_conflict` | Loading the requested model would evict a model that a `collection.router` model needs resident on the same NPU |
 | `409` | `slots_pinned_error` | Every loaded model of the requested model's type is pinned, so none can be unloaded to make room |
+| `429` |  | The backend is overloaded and cannot accept the request |
 | `500` |  | The backend reports an error, for example when `model` cannot serve this route, an error whose `type` is `unsupported_operation` |
 | `500` |  | The request fails unexpectedly |
 | `500` | `model_load_error` | Loading the requested model fails for another reason, such as a failed download or a backend that does not start |
@@ -1554,7 +1689,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `input` | Yes | The text to speak. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `model` | Yes | The model to run; loaded on first use. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `speed` | No | Speaking speed. Defaults to `1.0`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
-| `voice` | No | For `kokoro-v1`, a voice name: OpenAI's voices (`alloy`, `ash`, ...) or Kokoro's own (`af_sky`, `am_echo`, ...), defaulting to `shimmer`. For OpenMOSS models, a free-text voice or style instruction, e.g. `a calm, deep male narrator voice`. | <sub>![Status](https://img.shields.io/badge/partial-yellow)</sub> |
+| `voice` | No | For `kokoro-v1`, a voice name: OpenAI's voices (`alloy`, `ash`, ...) or Kokoro's own (`af_sky`, `am_echo`, ...), defaulting to `shimmer`. For OpenMOSS models, a free-text voice or style instruction, e.g. `a calm, deep male narrator voice`. An empty `voice` is the same as leaving it out. | <sub>![Status](https://img.shields.io/badge/partial-yellow)</sub> |
 | `reference_wav_b64` | No | Lemonade extension (OpenMOSS voice cloning): base64-encoded WAV sample of the voice to clone. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `voice_design_description` | No | Lemonade extension (OpenMOSS voice design): a description of the voice to invent, e.g. `a warm low female voice with a British accent`. Lemonade renders a short sample in that voice and uses it as the reference, so the effect is the same as supplying `reference_wav_b64` yourself. Ignored when `reference_wav_b64` is also present. Only this field triggers design; `voice` never does. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `response_format` | No | Container for the returned audio. Defaults to `mp3` when buffered and `pcm` when streaming, or to the backend's first supported format when it cannot encode those. | <sub>![Status](https://img.shields.io/badge/partial-yellow)</sub> |
@@ -1705,6 +1840,7 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
       "downloaded": true,
       "update_available": false,
       "suggested": false,
+      "user_registered": false,
       "labels": ["classification"],
       "components": [],
       "checkpoints": {"main": "lemonade-sdk/phishing-email-detection-distilbert-ONNX"},
@@ -1730,6 +1866,7 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
   - `owned_by` - Always `"lemonade"`.
   - `checkpoint` - The main checkpoint in the model's registry; see `registry_source`.
   - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
+  - `supported_backends` - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.
   - `size` - Size in GB; omitted when unknown.
   - `max_context_window` - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.
   - `context_length` - Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known.
@@ -1738,6 +1875,7 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
   - `downloaded` - Whether the model is downloaded.
   - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.
   - `suggested` - Whether the model is recommended for general use.
+  - `user_registered` - Whether the model is a user registration, even when its public ID has no `user.` prefix.
   - `labels` - The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels).
   - `components` - The names of a collection's component models, in order; empty for other models.
   - `models` - Omni collections only: each component's full model object, in the order of `components`, so an exported collection can be imported elsewhere through [`/v1/pull`](./lemonade.md#post-v1pull).
@@ -1753,8 +1891,10 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
   - `registry_source` - Remote registry the checkpoint downloads from: `huggingface` or `modelscope`.
   - `recipe_options` - The model's own options: those its registry row authors, with what was saved in `recipe_options.json` on top.
   - `cloud_provider` - Cloud models only: the provider that serves the model.
-  - `cost_input_per_million` - Cloud models only: USD per million input tokens, when the provider reports it.
-  - `cost_output_per_million` - Cloud models only: USD per million output tokens, when the provider reports it.
+  - `cost_tier` - `free`, `low`, `medium` or `high`, when the model's entry sets it.
+  - `cost_input_per_million` - USD per million input tokens: the provider's price for a cloud model, or the model entry's own.
+  - `cost_output_per_million` - USD per million output tokens: the provider's price for a cloud model, or the model entry's own.
+  - `latency_ms_hint` - Expected latency in milliseconds, when the model's entry sets it.
   - `system_prompt` - Omni collections only: the collection's system prompt override.
   - `version` - Router collections only: the policy document's version.
   - `routing` - Router collections only: the routing policy.
@@ -1779,6 +1919,7 @@ labels that name different modes:
 | `audio-generation` | `/audio/generations` | Text-to-audio generation model (e.g. music, sound effects). |
 | `classification` | `/classify` | Text classification model. Also accepted as `classifier`. |
 | `3d` | `/3d/generations` | Text- or image-to-3D mesh generation model. |
+| `video` | `/videos` | Text-to-video generation model, run as an asynchronous job. |
 
 When a model declares no deployment label at all, it inherits its recipe's
 default: `chat` for `llamacpp`, `flm`, `ryzenai-llm`, `vllm` and `cloud`,
@@ -1825,7 +1966,7 @@ an error naming it; the file is left for you to correct.
 
 | Label | Description |
 |-------|-------------|
-| `mtp` | Enables llama.cpp MTP draft decoding defaults (`--spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.75`); users can override these with `llamacpp_args`. |
+| `mtp` | Enables llama.cpp MTP draft decoding defaults (`--spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.75`); users can override these with `llamacpp_args`. For SGLang it enables `--speculative-algorithm NEXTN` with two draft steps; see [SGLang](../guide/configuration/sglang.md#launch-settings). |
 
 **Execution labels:** control how a model is invoked:
 
@@ -1894,6 +2035,7 @@ Requires `LEMONADE_API_KEY` when it is set.
   "downloaded": true,
   "update_available": false,
   "suggested": true,
+  "user_registered": false,
   "labels": ["chat", "reasoning", "tool-calling"],
   "components": [],
   "checkpoints": {"main": "unsloth/Qwen3-0.6B-GGUF:Q4_0"},
@@ -1914,6 +2056,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `owned_by` - Always `"lemonade"`.
 - `checkpoint` - The main checkpoint in the model's registry; see `registry_source`.
 - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
+- `supported_backends` - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.
 - `size` - Size in GB; omitted when unknown.
 - `max_context_window` - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.
 - `context_length` - Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known.
@@ -1922,6 +2065,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `downloaded` - Whether the model is downloaded.
 - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.
 - `suggested` - Whether the model is recommended for general use.
+- `user_registered` - Whether the model is a user registration, even when its public ID has no `user.` prefix.
 - `labels` - The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels).
 - `components` - The names of a collection's component models, in order; empty for other models.
 - `models` - Omni collections only: each component's full model object, in the order of `components`, so an exported collection can be imported elsewhere through [`/v1/pull`](./lemonade.md#post-v1pull).
@@ -1937,8 +2081,10 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `registry_source` - Remote registry the checkpoint downloads from: `huggingface` or `modelscope`.
 - `recipe_options` - The model's own options: those its registry row authors, with what was saved in `recipe_options.json` on top.
 - `cloud_provider` - Cloud models only: the provider that serves the model.
-- `cost_input_per_million` - Cloud models only: USD per million input tokens, when the provider reports it.
-- `cost_output_per_million` - Cloud models only: USD per million output tokens, when the provider reports it.
+- `cost_tier` - `free`, `low`, `medium` or `high`, when the model's entry sets it.
+- `cost_input_per_million` - USD per million input tokens: the provider's price for a cloud model, or the model entry's own.
+- `cost_output_per_million` - USD per million output tokens: the provider's price for a cloud model, or the model entry's own.
+- `latency_ms_hint` - Expected latency in milliseconds, when the model's entry sets it.
 - `system_prompt` - Omni collections only: the collection's system prompt override.
 - `version` - Router collections only: the policy document's version.
 - `routing` - Router collections only: the routing policy.
@@ -2099,7 +2245,7 @@ Per-architecture defaults are chosen by the architecture in the model's GGUF met
 ## `POST /v1/models/{id}/options`
 <sub>![Status](https://img.shields.io/badge/status-fully_available-green)</sub>
 
-Saves recipe options for a model without loading it. The body is a flat object of the recipe options [`/v1/load`](./lemonade.md#post-v1load) accepts.
+Saves recipe options for a model without loading it. The body is a flat object of the recipe options [`/v1/load`](./lemonade.md#post-v1load) accepts. Sending `*_args` or `merge_args` requires [admin authorization](../guide/configuration/README.md#admin-api-key), including empty or `null` values.
 
 Requires `LEMONADE_API_KEY` when it is set.
 
@@ -2108,7 +2254,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | Parameter | Required | Description | Status |
 |-----------|----------|-------------|--------|
 | `id` (path) | Yes | Model id, as listed by [`GET /v1/models`](#get-v1models), or an alias. A trailing `:latest`, the tag Ollama clients append, names the bare id when nothing is registered under the tagged name. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
-| `ctx_size` | No | Context size: a positive whole number, or `-1` to size it automatically even when the server-wide `ctx_size` is a specific number. Only recipes that take a context size use it, such as `llamacpp`, `flm`, `ryzenai-llm` and `vllm`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `ctx_size` | No | Context size: a positive whole number, or `-1` to size it automatically even when the server-wide `ctx_size` is a specific number. Only recipes that take a context size use it, such as `llamacpp`, `flm`, `ryzenai-llm`, `vllm` and `sglang`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `dry_run` | No | `true` reports what the request would do without doing it. Defaults to `false`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `model_name` | No | Ignored; the URL names the model. Accepted so `effective` can be posted back as is. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
@@ -2198,6 +2344,7 @@ A running model keeps its current options until it is next loaded.
 | `400` |  | The body sets `pinned`, which belongs to `/v1/load` and `/internal/pin` |
 | `400` |  | A field not listed above has the wrong JSON type |
 | `400` |  | `ctx_size` is not a positive whole number or `-1`, or a whole-number option has a fractional value |
+| `403` | `admin_required` | The request changes backend arguments or a collection manifest source without admin authorization |
 | `404` | `model_not_supported` | The requested model is filtered out on this system, such as an NPU model without an NPU |
 | `404` | `model_not_found` | The requested model is not in the registry |
 | `500` | `internal_error` | Reading or saving the model's options fails, for example on an unwritable options file |
@@ -2207,7 +2354,7 @@ A running model keeps its current options until it is next loaded.
 ## `DELETE /v1/models/{id}/options`
 <sub>![Status](https://img.shields.io/badge/status-fully_available-green)</sub>
 
-Resets a model to its defaults by erasing its `recipe_options.json` entry. Defaults from its registry entry and the server's configuration still apply.
+Resets a model to its defaults by erasing its `recipe_options.json` entry. Defaults from its registry entry and the server's configuration still apply. Clearing saved backend arguments requires [admin authorization](../guide/configuration/README.md#admin-api-key).
 
 Requires `LEMONADE_API_KEY` when it is set.
 
@@ -2283,6 +2430,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 | Status | Code | When |
 |--------|------|------|
+| `403` | `admin_required` | The request changes backend arguments or a collection manifest source without admin authorization |
 | `404` | `model_not_supported` | The requested model is filtered out on this system, such as an NPU model without an NPU |
 | `404` | `model_not_found` | The requested model is not in the registry |
 | `500` | `internal_error` | Reading or saving the model's options fails, for example on an unwritable options file |

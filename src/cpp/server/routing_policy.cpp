@@ -7,9 +7,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <iomanip>
+#include <locale>
 #include <mutex>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -22,6 +26,28 @@ Score failed_score() {
     Score score;
     score.ok = false;
     return score;
+}
+
+// Best-effort cost lookups (CostServices::cost_of is caller-injected) must
+// never spam logs when one candidate persistently fails — emit at most one
+// WARNING per candidate per process. Shared by attach_estimated_cost() and
+// the "cost" classifier, both of which treat a throwing cost_of the same way:
+// log once, then treat the candidate as having no cost data.
+void log_cost_of_failure_once(const std::string& candidate, const char* detail) {
+    static std::mutex logged_mu;
+    static std::set<std::string> logged_candidates;
+    bool should_log = false;
+    {
+        std::lock_guard<std::mutex> lock(logged_mu);
+        should_log = logged_candidates.insert(candidate).second;
+    }
+    if (!should_log) {
+        return;
+    }
+    LOG(WARNING, "Routing") << "CostServices::cost_of threw for candidate '"
+                            << candidate << "': " << detail
+                            << " (further throws for this candidate suppressed)"
+                            << std::endl;
 }
 
 constexpr size_t kMaxErrorChars = 256;
@@ -274,7 +300,8 @@ private:
         auto [it, inserted] = ctx.memo.try_emplace(classifier_->id());
         if (inserted) {
             try {
-                it->second = classifier_->evaluate(ClassifierContext{ctx.request, ctx.services});
+                it->second = classifier_->evaluate(
+                    ClassifierContext{ctx.request, ctx.services, ctx.cost_services});
             } catch (const RouterResidencyConflictException&) {
                 // Deliberately not converted to on_error: a residency conflict
                 // says the classifier model cannot run on this hardware
@@ -753,6 +780,125 @@ private:
     bool expose_request_features_;
 };
 
+// Ranking metric for the "cost" classifier: sum of the two per-million
+// prices, or 0.0 for cost_tier: "free" — checked first, so a free candidate
+// wins regardless of (or absent) per-million fields. A non-free candidate
+// must resolve BOTH per-million fields to score (partial resolution is "no
+// data"); a model's two prices are set or unset together in practice. A
+// negative, NaN, infinite, overflowing (input+output), or implausibly tiny
+// positive price (cloud pricing is caller-reported, so a near-zero value
+// must not always win) is likewise "no data" rather than spuriously
+// cheapest — exact 0.0 is unaffected; use cost_tier: "free" for an
+// explicit free price instead of relying on a bare 0.
+std::optional<double> compute_cost_score(const CostInfo& info) {
+    if (info.cost_tier && *info.cost_tier == "free") {
+        return 0.0;
+    }
+    if (!info.cost_input_per_million || !info.cost_output_per_million) {
+        return std::nullopt;
+    }
+    constexpr double kMinPlausiblePricePerMillion = 1e-6;
+    const double input = *info.cost_input_per_million;
+    const double output = *info.cost_output_per_million;
+    const double sum = input + output;
+    if (!std::isfinite(input) || input < 0.0 || !std::isfinite(output) || output < 0.0 ||
+        !std::isfinite(sum)) {
+        return std::nullopt;
+    }
+    if ((input > 0.0 && input < kMinPlausiblePricePerMillion) ||
+        (output > 0.0 && output < kMinPlausiblePricePerMillion)) {
+        return std::nullopt;
+    }
+    return sum;
+}
+
+// Locale-independent, fixed-precision rendering of a per-million cost figure
+// for the classifier's trace rationale. std::to_string(double) emits a fixed
+// 6 decimals and follows the global locale (e.g. "0,300000" under a
+// comma-decimal locale), neither of which is desired in a machine-oriented
+// trace field.
+std::string format_cost(double value) {
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss << std::fixed << std::setprecision(4) << value;
+    return oss.str();
+}
+
+// The deterministic cost classifier backing `router.type: "cost_select"`
+// (see routing_policy_parser.cpp for how it's desugared alongside `llm`).
+// Scores each candidate via CostServices::cost_of and reports the cheapest
+// (argmin) as the sole winning label. Re-ranks on every evaluate() call, but
+// cheaply: cost_of is backed by a cache that only misses on a genuine
+// registry change, not per request.
+//
+// A candidate with no usable cost data is excluded from ranking rather than
+// failing the classifier; if none has cost data the classifier reports an
+// empty Score so the engine falls open to default_model. Only a wholly unset
+// cost_services.cost_of is a classifier-level failure.
+class CostClassifier final : public Classifier {
+public:
+    CostClassifier(std::string id, std::string type, OnError on_error,
+                   std::vector<std::string> labels,
+                   std::optional<std::string> default_label)
+        : Classifier(std::move(id), std::move(type), on_error,
+                     /*model_name=*/std::string(), std::move(labels),
+                     std::move(default_label)) {
+        if (this->labels().empty()) {
+            throw std::invalid_argument("cost classifier requires at least one label (candidate)");
+        }
+    }
+
+    Score evaluate(const ClassifierContext& ctx) const override {
+        if (!ctx.cost_services.cost_of) {
+            return failed_score();
+        }
+
+        const auto& candidates = labels();
+        std::size_t best_index = 0;
+        std::optional<double> best_score;
+        bool best_is_free_tier = false;
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            CostInfo info;
+            std::optional<double> score;
+            try {
+                info = ctx.cost_services.cost_of(candidates[i]);
+                score = compute_cost_score(info);
+            } catch (const std::exception& e) {
+                log_cost_of_failure_once(candidates[i], e.what());
+                continue;
+            } catch (...) {
+                log_cost_of_failure_once(candidates[i], "unknown exception");
+                continue;
+            }
+            if (!score.has_value()) {
+                continue;
+            }
+            if (!best_score.has_value() || *score < *best_score) {
+                best_score = score;
+                best_index = i;
+                best_is_free_tier = info.cost_tier && *info.cost_tier == "free";
+            }
+        }
+
+        Score result;
+        result.ok = true;
+        if (best_score.has_value()) {
+            result.labels[candidates[best_index]] = 1.0;
+            result.rationale = best_is_free_tier
+                ? "cheapest: cost_tier=free among " +
+                  std::to_string(candidates.size()) + " candidates"
+                : "cheapest by input+output per-M sum ($" +
+                  format_cost(*best_score) + ") among " +
+                  std::to_string(candidates.size()) + " candidates";
+        } else {
+            result.rationale = "no cost data available for any candidate; "
+                                "falling open to default_model";
+        }
+
+        return result;
+    }
+};
+
 class SemanticSimilarityClassifier final : public Classifier {
 public:
     // A named concept and its reference phrases. The concept name is the label
@@ -1188,6 +1334,62 @@ std::set<std::string> decode_metadata_tokens(const std::string& value) {
     return tokens;
 }
 
+// Parse a metadata value as a number for the gte/lte comparators. Grammar is
+// checked by hand rather than delegated to strtod/stod — optional sign,
+// digits, an optional '.' with more digits, an optional exponent, nothing
+// else — deliberately rejecting what strtod would otherwise silently accept
+// (a hex float like "0x10", or "inf"/"nan" text). The conversion itself goes
+// through an istringstream imbued with the classic (C) locale rather than
+// stod, which is LC_NUMERIC-sensitive: under a comma-decimal locale, stod
+// reads "." as a stray character and would silently truncate "3.5" to 3.0
+// instead of parsing the full value. Leading/trailing whitespace both use
+// is_ascii_ws, so the two ends are symmetric. A blank or non-conforming
+// value is "no number here", not a parse error — a malformed value fails
+// the comparator instead of throwing out of Condition::evaluate().
+std::optional<double> parse_metadata_number(const std::string& s) {
+    std::size_t a = 0;
+    std::size_t b = s.size();
+    while (a < b && is_ascii_ws(s[a])) ++a;
+    while (b > a && is_ascii_ws(s[b - 1])) --b;
+    if (a == b) {
+        return std::nullopt;
+    }
+
+    std::size_t i = a;
+    if (s[i] == '+' || s[i] == '-') ++i;
+    std::size_t digits_before = 0;
+    while (i < b && s[i] >= '0' && s[i] <= '9') { ++i; ++digits_before; }
+    std::size_t digits_after = 0;
+    if (i < b && s[i] == '.') {
+        ++i;
+        while (i < b && s[i] >= '0' && s[i] <= '9') { ++i; ++digits_after; }
+    }
+    if (digits_before == 0 && digits_after == 0) {
+        return std::nullopt;  // just a sign and/or a dot, no actual digits
+    }
+    if (i < b && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < b && (s[i] == '+' || s[i] == '-')) ++i;
+        std::size_t exponent_digits = 0;
+        while (i < b && s[i] >= '0' && s[i] <= '9') { ++i; ++exponent_digits; }
+        if (exponent_digits == 0) {
+            return std::nullopt;  // "e" with no exponent digits
+        }
+    }
+    if (i != b) {
+        return std::nullopt;  // trailing junk, e.g. hex's "x" or stray letters
+    }
+
+    std::istringstream iss(s.substr(a, b - a));
+    iss.imbue(std::locale::classic());
+    double value = 0.0;
+    iss >> value;
+    if (iss.fail() || !iss.eof() || !std::isfinite(value)) {
+        return std::nullopt;
+    }
+    return value;
+}
+
 // keywords_any / keywords_all — case-insensitive substring over the input text.
 class KeywordsCondition final : public Condition {
 public:
@@ -1376,6 +1578,28 @@ private:
     Source source_;
 };
 
+// min_turns / max_turns — inclusive bound on conversation depth
+// (params.turn_count: user-role turns in messages/input, harness-agnostic).
+class TurnCountCondition final : public Condition {
+public:
+    enum class Bound { Min, Max };
+
+    TurnCountCondition(std::size_t threshold, Bound bound)
+        : threshold_(threshold), bound_(bound) {}
+
+    bool evaluate(EvalContext& ctx) const override {
+        const std::size_t n = ctx.request.params.turn_count;
+        const bool result =
+            bound_ == Bound::Min ? (n >= threshold_) : (n <= threshold_);
+        trace_leaf(ctx, bound_ == Bound::Min ? "min_turns" : "max_turns", result);
+        return result;
+    }
+
+private:
+    std::size_t threshold_;
+    Bound bound_;
+};
+
 // has_tools / has_images — boolean request feature equals the authored value.
 class BoolFeatureCondition final : public Condition {
 public:
@@ -1399,14 +1623,19 @@ private:
 
 // metadata — match a caller-supplied metadata key via exactly one comparator.
 // Frozen v1: case-sensitive; a missing/empty value matches only exists:false.
+// gte/lte read the value as a caller-precomputed number (e.g. a harness's own
+// tool_error_streak count) — a missing or non-numeric value never matches,
+// same "absent counts as no match" posture as equals/any.
 class MetadataCondition final : public Condition {
 public:
-    enum class Comparator { Equals, Any, Exists };
+    enum class Comparator { Equals, Any, Exists, Gte, Lte };
 
     MetadataCondition(std::string key, Comparator cmp, std::string equals_value,
-                      std::set<std::string> any_tokens, bool exists_expected)
+                      std::set<std::string> any_tokens, bool exists_expected,
+                      double threshold = 0.0)
         : key_(std::move(key)), cmp_(cmp), equals_value_(std::move(equals_value)),
-          any_tokens_(std::move(any_tokens)), exists_expected_(exists_expected) {}
+          any_tokens_(std::move(any_tokens)), exists_expected_(exists_expected),
+          threshold_(threshold) {}
 
     bool evaluate(EvalContext& ctx) const override {
         auto it = ctx.request.metadata.find(key_);
@@ -1429,6 +1658,16 @@ public:
                     }
                 }
                 break;
+            case Comparator::Gte:
+            case Comparator::Lte:
+                if (present) {
+                    std::optional<double> value = parse_metadata_number(it->second);
+                    if (value.has_value()) {
+                        result = cmp_ == Comparator::Gte ? (*value >= threshold_)
+                                                          : (*value <= threshold_);
+                    }
+                }
+                break;
         }
         trace_leaf(ctx, "metadata", result);
         return result;
@@ -1440,6 +1679,7 @@ private:
     std::string equals_value_;
     std::set<std::string> any_tokens_;
     bool exists_expected_;
+    double threshold_;
 };
 
 // -- factory-side validation helpers ----------------------------------------
@@ -1461,14 +1701,25 @@ ConditionPtr build_keywords(const json& arr, bool require_all, const char* op) {
     return std::make_shared<KeywordsCondition>(std::move(keywords), require_all);
 }
 
-ConditionPtr build_chars(const json& value, CharsCondition::Bound bound,
-                         CharsCondition::Source source, const char* op) {
-    if (!value.is_number_integer() || value.get<long long>() < 0) {
+// Parsed JSON stores non-negative integers as unsigned, and one above LLONG_MAX
+// would wrap negative as long long, so bounds are read as unsigned.
+std::size_t non_negative_bound(const json& value, const char* op) {
+    const bool non_negative = value.is_number_unsigned() ||
+                              (value.is_number_integer() && value.get<long long>() >= 0);
+    if (!non_negative) {
         throw std::invalid_argument(std::string(op) +
                                     " requires a non-negative integer");
     }
-    return std::make_shared<CharsCondition>(
-        static_cast<std::size_t>(value.get<long long>()), bound, source);
+    return static_cast<std::size_t>(value.get<std::uint64_t>());
+}
+
+ConditionPtr build_chars(const json& value, CharsCondition::Bound bound,
+                         CharsCondition::Source source, const char* op) {
+    return std::make_shared<CharsCondition>(non_negative_bound(value, op), bound, source);
+}
+
+ConditionPtr build_turns(const json& value, TurnCountCondition::Bound bound, const char* op) {
+    return std::make_shared<TurnCountCondition>(non_negative_bound(value, op), bound);
 }
 
 ConditionPtr build_bool_feature(const json& value, BoolFeatureCondition::Feature feature,
@@ -1491,10 +1742,12 @@ ConditionPtr build_metadata(const json& spec) {
 
     const int comparators = static_cast<int>(spec.contains("equals")) +
                             static_cast<int>(spec.contains("any")) +
-                            static_cast<int>(spec.contains("exists"));
+                            static_cast<int>(spec.contains("exists")) +
+                            static_cast<int>(spec.contains("gte")) +
+                            static_cast<int>(spec.contains("lte"));
     if (comparators != 1) {
         throw std::invalid_argument(
-            "metadata requires exactly one comparator (equals/any/exists)");
+            "metadata requires exactly one comparator (equals/any/exists/gte/lte)");
     }
 
     if (spec.contains("equals")) {
@@ -1522,6 +1775,22 @@ ConditionPtr build_metadata(const json& spec) {
         return std::make_shared<MetadataCondition>(
             key, MetadataCondition::Comparator::Any, std::string{}, std::move(tokens),
             false);
+    }
+    if (spec.contains("gte") || spec.contains("lte")) {
+        const bool is_gte = spec.contains("gte");
+        const json& value = spec[is_gte ? "gte" : "lte"];
+        if (!value.is_number()) {
+            throw std::invalid_argument(
+                std::string("metadata '") + (is_gte ? "gte" : "lte") + "' must be a number");
+        }
+        if (!std::isfinite(value.get<double>())) {
+            throw std::invalid_argument(
+                std::string("metadata '") + (is_gte ? "gte" : "lte") +
+                "' must be a finite number");
+        }
+        return std::make_shared<MetadataCondition>(
+            key, is_gte ? MetadataCondition::Comparator::Gte : MetadataCondition::Comparator::Lte,
+            std::string{}, std::set<std::string>{}, false, value.get<double>());
     }
     if (!spec["exists"].is_boolean()) {
         throw std::invalid_argument("metadata 'exists' must be a boolean");
@@ -1656,6 +1925,13 @@ ClassifierPtr make_classifier(const json& config, bool expose_request_features) 
             id, type, config.value("model", ""), config.value("prompt", ""),
             on_error, std::move(labels), std::move(default_label),
             expose_request_features);
+    }
+
+    if (type == "cost") {
+        std::vector<std::string> labels = parse_labels(config, id);
+        std::optional<std::string> default_label = parse_default_label(config, labels, id);
+        return std::make_shared<CostClassifier>(
+            id, type, on_error, std::move(labels), std::move(default_label));
     }
 
     if (type == "pii_detection" || type == "prompt_safety" ||
@@ -1829,6 +2105,12 @@ NamedLeafFactories make_deterministic_leaf_factories() {
         return build_chars(leaf.at("max_total_chars"), CharsCondition::Bound::Max,
                            CharsCondition::Source::Total, "max_total_chars");
     };
+    factories["min_turns"] = [](const json& leaf) -> ConditionPtr {
+        return build_turns(leaf.at("min_turns"), TurnCountCondition::Bound::Min, "min_turns");
+    };
+    factories["max_turns"] = [](const json& leaf) -> ConditionPtr {
+        return build_turns(leaf.at("max_turns"), TurnCountCondition::Bound::Max, "max_turns");
+    };
     factories["has_tools"] = [](const json& leaf) -> ConditionPtr {
         return build_bool_feature(leaf.at("has_tools"), BoolFeatureCondition::Feature::Tools,
                                   "has_tools");
@@ -1845,23 +2127,6 @@ NamedLeafFactories make_deterministic_leaf_factories() {
 }
 
 namespace {
-
-void log_cost_of_failure_once(const std::string& candidate, const char* detail) {
-    static std::mutex logged_mu;
-    static std::set<std::string> logged_candidates;
-    bool should_log = false;
-    {
-        std::lock_guard<std::mutex> lock(logged_mu);
-        should_log = logged_candidates.insert(candidate).second;
-    }
-    if (!should_log) {
-        return;
-    }
-    LOG(WARNING, "Routing") << "CostServices::cost_of threw for candidate '"
-                            << candidate << "': " << detail
-                            << " (further throws for this candidate suppressed)"
-                            << std::endl;
-}
 
 // Best-effort: cost_of is caller-injected and must never make route() throw,
 // so any exception here is logged and swallowed rather than propagated. Also
@@ -1908,7 +2173,21 @@ RoutingPolicyEngine::RoutingPolicyEngine(RoutePolicy policy, ClassifierServices 
 }
 
 Decision RoutingPolicyEngine::route(const RouteContext& ctx, bool want_trace) const {
-    EvalContext eval{ctx, services_, want_trace, {}, {}, {}};
+    // Any request reaching the engine is at least one turn. build_route_context
+    // floors that, but route() is also callable with a context built by hand,
+    // and a zero left there would make min_turns: 1 fail and max_turns: 1 match.
+    // The floor cannot live on the field's default: build_route_context counts
+    // user turns by incrementing it, so a non-zero default would overcount by
+    // one on every request. Copy only when the floor actually applies.
+    RouteContext floored;
+    const RouteContext* request = &ctx;
+    if (ctx.params.turn_count == 0) {
+        floored = ctx;
+        floored.params.turn_count = 1;
+        request = &floored;
+    }
+
+    EvalContext eval{*request, services_, want_trace, {}, {}, {}, cost_services_};
 
     // First-match-wins over the compiled rules. A classifier-level quality
     // failure is already absorbed upstream by ClassifierBandCondition

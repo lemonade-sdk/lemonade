@@ -72,6 +72,7 @@ interface SystemInfoData {
 /** User-facing labels for recipes */
 const RECIPE_LABELS: Record<string, string> = {
   llamacpp:       'llama.cpp',
+  strata:         'Strata',
   onnxruntime:    'ONNX Runtime',
   whispercpp:     'whisper.cpp',
   moonshine:      'Moonshine',
@@ -80,6 +81,7 @@ const RECIPE_LABELS: Record<string, string> = {
   flm:            'FastFlowLM',
   'ryzenai-llm':  'RyzenAI',
   vllm:           'vLLM',
+  sglang:         'SGLang',
   acestep:         'ACE-Step',
   thinksound:      'ThinkSound',
   openmoss:        'OpenMOSS TTS',
@@ -88,6 +90,7 @@ const RECIPE_LABELS: Record<string, string> = {
   gufo:            'Gufo',
   ds4:             'DwarfStar4',
   thenoise:        'TheNoise',
+  loom:            'Loom',
 };
 
 const ENGINE_LOGO_BASE = 'https://raw.githubusercontent.com/lemonade-sdk/assets/main/engines/';
@@ -739,6 +742,64 @@ const BackendArgsDialog: React.FC<BackendArgsDialogProps> = ({
   );
 };
 
+const BACKEND_COLUMN_MIN_WIDTH = 300;
+const BACKEND_COLUMN_MAX_WIDTH = 400;
+
+interface BackendCardColumnsProps {
+  entries: BackendCatalogEntry[];
+  renderCard: (entry: BackendCatalogEntry) => React.ReactNode;
+}
+
+/* Cards keep their natural height and stack in independent columns. Each card
+   goes to the column with the least estimated height, measured in backends
+   (the logo header counts as half of one), so a card never hops columns when
+   its own content changes, e.g. while a download progress bar is showing. */
+const BackendCardColumns: React.FC<BackendCardColumnsProps> = ({ entries, renderCard }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [columnCount, setColumnCount] = useState(1);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const measure = () => {
+      const gap = parseFloat(getComputedStyle(container).columnGap) || 0;
+      const span = container.clientWidth + gap;
+      const most = Math.floor(span / (BACKEND_COLUMN_MIN_WIDTH + gap));
+      const fewest = Math.ceil(span / (BACKEND_COLUMN_MAX_WIDTH + gap));
+      setColumnCount(Math.max(1, Math.min(most, fewest)));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+
+  const columns = useMemo(() => {
+    const result = Array.from({ length: columnCount }, () => ({ weight: 0, entries: [] as BackendCatalogEntry[] }));
+    for (const entry of entries) {
+      const shortest = result.reduce((min, column) => (column.weight < min.weight ? column : min));
+      shortest.entries.push(entry);
+      shortest.weight += entry.variants.length + 0.5;
+    }
+    return result;
+  }, [columnCount, entries]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="backends__columns"
+      style={{ '--backend-columns': columnCount } as React.CSSProperties}
+    >
+      {columns.map((column, index) => (
+        <div className="backends__column" key={index}>
+          {column.entries.map(renderCard)}
+        </div>
+      ))}
+    </div>
+  );
+};
+
 /* ── Component ─────────────────────────────────────────────── */
 
 interface BackendManagerProps {
@@ -764,6 +825,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
   const [installing, setInstalling] = useState<string | null>(null); // "recipe:backend"
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [runtimeConfig, setRuntimeConfig] = useState<Record<string, unknown>>({});
+  const [savingFlmBuild, setSavingFlmBuild] = useState(false);
   const backendTunings = useMemo<Record<string, BackendTuning>>(
     () => backendTuningsFromServerConfig(runtimeConfig, sysInfo),
     [runtimeConfig, sysInfo],
@@ -772,6 +834,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
   const [downloadItems, setDownloadItems] = useState<DownloadListItem[]>(() => downloadStore.snapshot());
   const terminalBackendRefreshRef = useRef<Set<string>>(new Set());
   const systemInfoRequestRef = useRef(0);
+  const runtimeConfigRequestRef = useRef(0);
   const pendingBackendActionsRef = useRef<Map<string, PendingBackendAction>>(new Map());
   const backendSyncPromisesRef = useRef<Map<string, Promise<BackendSyncResult>>>(new Map());
   const toastTimerRef = useRef<number | null>(null);
@@ -805,6 +868,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
   }, []);
 
   const fetchInfo = useCallback(async (showSpinner = true) => {
+    const configRequestId = ++runtimeConfigRequestRef.current;
     try {
       if (showSpinner) setLoading(true);
       setError(null);
@@ -813,7 +877,9 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
         loadSystemInfo(),
         api.getRuntimeConfig(),
       ]);
-      setRuntimeConfig(config);
+      if (configRequestId === runtimeConfigRequestRef.current) {
+        setRuntimeConfig(config);
+      }
     } catch (err) {
       setError(friendlyErrorMessage(err));
     } finally {
@@ -999,6 +1065,24 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
     }
   }, [fetchInfo, syncBackendStatus, toast]);
 
+  const handleFlmBuildChange = useCallback(async (runtime: string) => {
+    setSavingFlmBuild(true);
+    runtimeConfigRequestRef.current += 1;
+    try {
+      await api.setRuntimeConfig({ flm_runtime: runtime });
+      runtimeConfigRequestRef.current += 1;
+      setRuntimeConfig(current => ({
+        ...current,
+        flm: { ...backendRuntimeRecord(current.flm), runtime },
+      }));
+      await fetchInfo(false);
+    } catch (err) {
+      toast(friendlyErrorMessage(err));
+    } finally {
+      setSavingFlmBuild(false);
+    }
+  }, [fetchInfo, toast]);
+
   const handleUninstall = useCallback(async (recipe: string, backend: string) => {
     const key = backendKey(recipe, backend);
     try {
@@ -1171,7 +1255,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
             const badge = stateBadge(info.state);
             const cellKey = backendKey(recipe, backend);
             const canEditArgs = backendArgsTarget(runtimeConfig, cellKey) !== null;
-            const isInstalling = installing === cellKey;
+            const isInstalling = installing === cellKey || (recipe === 'flm' && savingFlmBuild);
             const backendDownload = downloadItems.find(download => backendDownloadMatches(download, recipe, backend));
             const showBackendProgress = Boolean(backendDownload && (isDownloadActive(backendDownload) || backendDownload.status === 'paused'));
             const tuning = backendTunings[cellKey] || null;
@@ -1278,6 +1362,21 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
                   )}
                 </div>
 
+                {recipe === 'flm' && backend === 'npu' && (
+                  <label className="backend-card__variant-meta" title={t('Changing the runtime requires an update before FastFlowLM can run.')}>
+                    <span>{t('Runtime')}</span>
+                    <select
+                      className="select"
+                      aria-label={t('FastFlowLM runtime')}
+                      value={backendRuntimeRecord(runtimeConfig.flm)?.runtime === 'hrx' ? 'hrx' : 'xrt'}
+                      disabled={isInstalling || showBackendProgress || !runtimeConfig.flm}
+                      onChange={event => void handleFlmBuildChange(event.target.value)}
+                    >
+                      <option value="xrt">{t('XRT (default)')}</option>
+                      <option value="hrx">HRX</option>
+                    </select>
+                  </label>
+                )}
                 {description && <p className="backend-card__description">{description}</p>}
                 {provenance && <p className="backend-card__provenance">{provenance}</p>}
 
@@ -1379,7 +1478,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
         </div>
       </article>
     );
-  }, [backendTunings, downloadItems, handleAction, handleInstall, handleUninstall, installing, runtimeConfig, showLogos, showTech, sysInfo]);
+  }, [backendTunings, downloadItems, handleAction, handleFlmBuildChange, handleInstall, handleUninstall, installing, runtimeConfig, savingFlmBuild, showLogos, showTech, sysInfo]);
 
 
   const isUpdatesView = viewFilter === 'updates';
@@ -1534,7 +1633,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
               title={t(CAPABILITY_LABELS[capability])}
               description={t(CAPABILITY_DESCRIPTIONS[capability])}
             >
-              {visibleEntries.map(renderBackendCard)}
+              <BackendCardColumns entries={visibleEntries} renderCard={renderBackendCard} />
             </WorkspaceCatalogSection>
           );
         })}

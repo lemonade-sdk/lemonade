@@ -5,9 +5,12 @@
 // Build: cmake --build --preset default --target test_system_info_helpers
 // Run:   ctest --test-dir build -R '^SystemInfoHelpersTest$' --output-on-failure
 
+#include "../../src/cpp/hip_probe/runtime_dll.h"
 #include "platform/nvidia_metrics.h"
 #include "system_info_utils.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -25,8 +28,16 @@ using lemon::system_info_detail::device_matches_constraint;
 using lemon::system_info_detail::gfx_target_version_to_arch;
 using lemon::system_info_detail::gpu_display_name;
 using lemon::system_info_detail::identify_cuda_arch_from_name;
+using lemon::system_info_detail::hip_index_for_pci_bus_id;
 using lemon::system_info_detail::hip_visible_device;
+using lemon::system_info_detail::kfd_gpu_nodes;
 using lemon::system_info_detail::kfd_gpu_properties;
+using lemon::system_info_detail::kfd_pci_bus_id;
+using lemon::system_info_detail::linux_drm_device_assignment;
+using lemon::system_info_detail::parse_hip_probe_output;
+using lemon::system_info_detail::parse_linux_device_assignment;
+using lemon::system_info_detail::rocm_uuid;
+using lemon::system_info_detail::windows_adapter_assignment;
 using lemon::system_info_detail::nvidia_driver_older_than;
 using lemon::system_info_detail::nvidia_driver_version_from_windows;
 using lemon::system_info_detail::rocm_device_memory_from_sysfs;
@@ -103,6 +114,16 @@ public:
               << "drm_render_minor " << drm_render_minor << "\n";
     }
 
+    void add_ids(const std::string& node_id,
+                 const std::string& unique_id,
+                 const std::string& domain,
+                 const std::string& location_id) const {
+        std::ofstream props(kfd_nodes() / node_id / "properties", std::ios::app);
+        props << "unique_id " << unique_id << "\n"
+              << "domain " << domain << "\n"
+              << "location_id " << location_id << "\n";
+    }
+
     void add_memory(const std::string& drm_render_minor,
                     const std::string& used,
                     const std::string& total) const {
@@ -145,8 +166,210 @@ static bool expect_device_memory(const char* name,
     return ok;
 }
 
+static bool expect_missing_rocm_device(
+        const char* name, const std::string& selection,
+        const std::vector<lemon::system_info_detail::HipProbeDevice>& devices,
+        const std::vector<std::string>& windows_pci_ids) {
+    try {
+        (void)lemon::system_info_detail::llamacpp_rocm_device_for_pci(devices, windows_pci_ids, selection);
+        return expect_bool(name, false, true);
+    } catch (const std::invalid_argument&) {
+        return expect_bool(name, true, true);
+    }
+}
+
+static bool test_llamacpp_rocm_pci_binding() {
+    using lemon::system_info_detail::HipProbeDevice;
+    using lemon::system_info_detail::llamacpp_rocm_device_for_pci;
+    // Host telemetry lists the iGPU first, but the backend cannot use it.
+    const std::vector<HipProbeDevice> devices{
+        {-1, "0000:0a:00.0", "Radeon(TM) Graphics"},
+        {0, "0000:03:00.0", "Radeon RX 7800 XT"},
+    };
+    const std::vector<std::string> windows_pci_ids{"0000:03:00.0", "0000:0a:00.0"};
+    bool ok = expect_string("Windows ROCm: PCI pin becomes a llama.cpp device",
+                            llamacpp_rocm_device_for_pci(devices, windows_pci_ids, "0000:03:00.0"), "ROCm0");
+    ok &= expect_string("Windows ROCm: use backend HIP ordinal, not list order",
+                        llamacpp_rocm_device_for_pci({{2, "0a:00.0", "GPU"}}, windows_pci_ids,
+                                                    "0000:0A:00.0"), "ROCm2");
+    ok &= expect_string("Windows ROCm: domainless upper boundary",
+                        llamacpp_rocm_device_for_pci({{1, "0004:ff:1f.7", "GPU"}},
+                                                    {"0000:ff:1f.7"}, "FF:1F.7"), "ROCm1");
+    for (const char* invalid : {"garbage:03:00.0", ":03:00.0", "ffff:03:00.0", "0:03:00.0",
+                                "100:00.0", "03:20.0", "03:00.8", "03:0g.0", "03:00.00"}) {
+        ok &= expect_missing_rocm_device(invalid, invalid, devices, windows_pci_ids);
+    }
+    ok &= expect_missing_rocm_device("Windows ROCm: unavailable iGPU is rejected",
+                                    "0000:0a:00.0", devices, windows_pci_ids);
+    ok &= expect_missing_rocm_device("Windows ROCm: missing PCI pin is rejected",
+                                    "0000:04:00.0", devices, windows_pci_ids);
+    ok &= expect_missing_rocm_device("Windows ROCm: ambiguous cross-domain match is rejected",
+                                    "0000:03:00.0",
+                                    {{0, "0000:03:00.0", "GPU A"}, {1, "0001:03:00.0", "GPU B"}},
+                                    windows_pci_ids);
+    ok &= expect_missing_rocm_device("Windows ROCm: hidden cross-domain twin is rejected",
+                                     "0000:03:00.0", {{0, "0001:03:00.0", "GPU B"}},
+                                     {"0000:03:00.0", "0000:03:00.0"});
+    ok &= expect_missing_rocm_device("Windows ROCm: HIP-only match lacks physical identity",
+                                     "0000:03:00.0", {{0, "0001:03:00.0", "GPU B"}},
+                                     {"0000:0a:00.0"});
+    ok &= expect_missing_rocm_device("Windows ROCm: mixed identifier list is rejected",
+                                    "0000:03:00.0,rocm1", devices, windows_pci_ids);
+    return ok;
+}
+
+static bool test_windows_rocm_runtime_dll_discovery() {
+    using lemon::hip_probe_detail::find_runtime_dll;
+    const auto root = fs::temp_directory_path() / ("lemonade_hip_dll_" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    struct Cleanup {
+        const fs::path& root;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } cleanup{root};
+
+    const auto backend = root / "backend";
+    const auto system = root / "System32";
+    const auto path_dir = root / "TheRock bin";
+    const auto later_path_dir = root / "later";
+    for (const auto& dir : {backend, system, path_dir, later_path_dir}) {
+        fs::create_directories(dir);
+    }
+    const auto path_env = fs::path("relative;").native() +
+        fs::path("\"").native() + path_dir.native() +
+        fs::path("\";").native() + later_path_dir.native();
+    const auto backend_dll = backend / "amdhip64_7.dll";
+    const auto system_dll = system / "amdhip64_7.dll";
+    const auto path_dll = path_dir / "amdhip64_7.dll";
+    const auto later_dll = later_path_dir / "amdhip64_7.dll";
+
+    bool ok = expect_bool("Windows HIP DLL: missing everywhere",
+                          find_runtime_dll(backend, system, path_env, "amdhip64_7.dll").empty(), true);
+    std::ofstream(later_dll) << "later";
+    ok &= expect_bool("Windows HIP DLL: missing first PATH entry advances to next",
+                      find_runtime_dll(backend, system, path_env, "amdhip64_7.dll") == later_dll, true);
+    std::ofstream(path_dll) << "not a DLL";
+    ok &= expect_bool("Windows HIP DLL: first present PATH candidate wins even if broken",
+                      find_runtime_dll(backend, system, path_env, "amdhip64_7.dll") == path_dll, true);
+    std::ofstream(system_dll) << "not a DLL";
+    ok &= expect_bool("Windows HIP DLL: existing System32 candidate wins over PATH",
+                      find_runtime_dll(backend, system, path_env, "amdhip64_7.dll") == system_dll, true);
+    std::ofstream(backend_dll) << "not a DLL";
+    ok &= expect_bool("Windows HIP DLL: broken backend candidate is not skipped",
+                      find_runtime_dll(backend, system, path_env, "amdhip64_7.dll") == backend_dll, true);
+    fs::remove(backend_dll);
+    fs::remove(system_dll);
+    fs::remove(path_dll);
+    fs::remove(later_dll);
+    fs::create_directories(backend / "relative");
+    std::ofstream(backend / "relative" / "amdhip64_7.dll") << "not a DLL";
+    ok &= expect_bool("Windows HIP DLL: relative PATH entry is not a lookup root",
+                      find_runtime_dll(backend, system, fs::path("relative").native(), "amdhip64_7.dll").empty(), true);
+    return ok;
+}
+
+// Minimal PE32+ image whose import (or delay-load) table names one DLL.
+static std::vector<std::uint8_t> fake_pe_importing(const std::string& dll_name, bool delay) {
+    std::vector<std::uint8_t> data(0x400, 0);
+    const auto put16 = [&](std::size_t offset, std::uint16_t value) {
+        data[offset] = static_cast<std::uint8_t>(value);
+        data[offset + 1] = static_cast<std::uint8_t>(value >> 8);
+    };
+    const auto put32 = [&](std::size_t offset, std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) {
+            data[offset + i] = static_cast<std::uint8_t>(value >> (8 * i));
+        }
+    };
+    data[0] = 'M';
+    data[1] = 'Z';
+    put32(0x3c, 0x80);  // e_lfanew
+    data[0x80] = 'P';
+    data[0x81] = 'E';
+    put16(0x80 + 6, 1);     // one section
+    put16(0x80 + 20, 240);  // optional header size
+    const std::size_t optional = 0x80 + 24;
+    put16(optional, 0x20b);          // PE32+
+    put32(optional + 108, 16);       // data directories
+    const std::uint32_t section_rva = 0x1000;
+    const std::size_t section = optional + 240;
+    put32(section + 8, 0x200);       // virtual size
+    put32(section + 12, section_rva);
+    put32(section + 16, 0x200);      // raw size
+    put32(section + 20, 0x200);      // raw pointer
+    const std::uint32_t descriptor_rva = section_rva;
+    const std::uint32_t name_rva = section_rva + 0x40;
+    put32(optional + 112 + (delay ? 13 : 1) * 8, descriptor_rva);
+    if (delay) {
+        put32(0x200, 1);             // attributes: name is an RVA
+        put32(0x200 + 4, name_rva);
+    } else {
+        put32(0x200 + 12, name_rva);
+    }
+    std::copy(dll_name.begin(), dll_name.end(), data.begin() + 0x240);
+    return data;
+}
+
+static bool test_windows_rocm_runtime_import_resolution() {
+    using lemon::hip_probe_detail::find_runtime_dll;
+    using lemon::hip_probe_detail::hip_runtime_name_for_backend;
+    const auto root = fs::temp_directory_path() / ("lemonade_hip_import_" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    struct Cleanup {
+        const fs::path& root;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } cleanup{root};
+
+    const auto backend = root / "backend";
+    const auto system = root / "System32";
+    fs::create_directories(backend);
+    fs::create_directories(system);
+    const auto write_binary = [&](const char* name, const std::string& imported, bool delay) {
+        const auto bytes = fake_pe_importing(imported, delay);
+        std::ofstream output(backend / name, std::ios::binary);
+        output.write(reinterpret_cast<const char*>(bytes.data()),
+                     static_cast<std::streamsize>(bytes.size()));
+    };
+    const auto resolve = [&]() -> fs::path {
+        const auto name = hip_runtime_name_for_backend(backend);
+        if (!name) return {};
+        return find_runtime_dll(backend, system, fs::path::string_type{}, *name);
+    };
+
+    // The reviewer's case: older backend runtime beside a newer System32 one.
+    write_binary("ggml-hip.dll", "amdhip64_6.dll", false);
+    std::ofstream(backend / "amdhip64_6.dll") << "backend";
+    std::ofstream(system / "amdhip64_7.dll") << "system";
+    bool ok = expect_bool("Windows HIP import: backend _6 wins over System32 _7",
+                          resolve() == backend / "amdhip64_6.dll", true);
+
+    fs::remove(backend / "amdhip64_6.dll");
+    write_binary("ggml-hip.dll", "amdhip64.dll", true);
+    std::ofstream(backend / "amdhip64.dll") << "backend";
+    ok &= expect_bool("Windows HIP import: unversioned delay-loaded runtime resolves",
+                      resolve() == backend / "amdhip64.dll", true);
+
+    fs::remove(backend / "amdhip64.dll");
+    write_binary("ggml-hip.dll", "amdhip64_6.dll", false);
+    ok &= expect_bool("Windows HIP import: named runtime missing fails despite System32 _7",
+                      resolve().empty(), true);
+
+    fs::remove(backend / "ggml-hip.dll");
+    write_binary("llama-server.exe", "kernel32.dll", false);
+    ok &= expect_bool("Windows HIP import: no HIP import fails explicitly",
+                      resolve().empty(), true);
+    return ok;
+}
+
 int main() {
-    int failures = 0;
+    const bool rocm_pci_binding_ok = test_llamacpp_rocm_pci_binding();
+    const bool rocm_runtime_dll_ok = test_windows_rocm_runtime_dll_discovery();
+    const bool rocm_runtime_import_ok = test_windows_rocm_runtime_import_resolution();
+    int failures = (rocm_pci_binding_ok && rocm_runtime_dll_ok && rocm_runtime_import_ok) ? 0 : 1;
 
     const std::vector<std::pair<std::string, std::string>> compute_cap_cases = {
         {"7.5", "sm_75"},
@@ -180,6 +403,68 @@ int main() {
         const std::string name = "unsupported CUDA arch " + arch;
         failures += !expect_membership(name.c_str(), arch, false);
     }
+
+    // Only the managed llama.cpp CUDA backend opts into universal assets.
+    using lemon::system_info_detail::select_cuda_asset_arch;
+    using lemon::system_info_detail::cuda_asset_covers_arch;
+    using lemon::system_info_detail::llamacpp_cuda_has_sm_all;
+    using lemon::system_info_detail::llamacpp_cuda_asset_arch;
+    using lemon::system_info_detail::llamacpp_cuda_asset_matches;
+    failures += !expect_string("RTX 4090 + RTX 5090 uses sm_all",
+                               select_cuda_asset_arch({"sm_89", "sm_120"}, true), "sm_all");
+    failures += !expect_string("mixed SM order does not matter",
+                               select_cuda_asset_arch({"sm_120", "sm_89"}, true), "sm_all");
+    failures += !expect_string("two identical SMs use single-SM archive",
+                               select_cuda_asset_arch({"sm_89", "sm_89"}, true), "sm_89");
+    failures += !expect_string("single GPU uses small archive",
+                               select_cuda_asset_arch({"sm_121"}, true), "sm_121");
+    failures += !expect_string("legacy / sd.cpp keeps highest numeric SM",
+                               select_cuda_asset_arch({"sm_89", "sm_120"}, false), "sm_120");
+    failures += !expect_string("unsupported GPU does not require universal archive",
+                               select_cuda_asset_arch({"sm_61", "sm_89", ""}, true), "sm_89");
+    failures += !expect_string("all unsupported GPUs stay unsupported",
+                               select_cuda_asset_arch({"sm_61", "sm_70", "sm_all"}, true), "");
+    failures += !expect_string("mixed supported and unsupported GPUs use sm_all",
+                               select_cuda_asset_arch({"sm_61", "sm_89", "sm_120"}, true), "sm_all");
+    for (const auto& arch : cuda_supported_archs()) {
+        failures += !expect_bool(("sm_all covers " + arch).c_str(),
+                                 cuda_asset_covers_arch("sm_all", arch), true);
+    }
+    failures += !expect_bool("sm_all is not a GPU family", cuda_supported_archs().count("sm_all"), false);
+    failures += !expect_bool("sm_all excludes Pascal", cuda_asset_covers_arch("sm_all", "sm_61"), false);
+    failures += !expect_bool("sm_all excludes unknown GPU", cuda_asset_covers_arch("sm_all", ""), false);
+    failures += !expect_bool("single-SM excludes other SM", cuda_asset_covers_arch("sm_120", "sm_89"), false);
+    failures += !expect_bool("legacy pin has no sm_all", llamacpp_cuda_has_sm_all("b12625"), false);
+    failures += !expect_bool("first universal release", llamacpp_cuda_has_sm_all("b12644"), true);
+    failures += !expect_bool("newer release has sm_all", llamacpp_cuda_has_sm_all("b12832"), true);
+    failures += !expect_bool("unknown release is not assumed universal", llamacpp_cuda_has_sm_all("custom"), false);
+    using lemon::system_info_detail::cuda_visibility_for_asset;
+    const std::vector<std::pair<std::string, std::string>> mixed_gpus = {
+        {"sm_89", "GPU-4090"}, {"sm_120", "GPU-5090"}
+    };
+    failures += !expect_bool("sm_all leaves both supported GPUs visible",
+                             cuda_visibility_for_asset("sm_all", mixed_gpus) == std::string{}, true);
+    failures += !expect_bool("legacy SM keeps only its compatible GPU",
+                             cuda_visibility_for_asset("sm_120", mixed_gpus) == std::string("GPU-5090"), true);
+    failures += !expect_bool("sm_all does not need UUIDs if all GPUs are supported",
+                             cuda_visibility_for_asset("sm_all", {{"sm_89", ""}, {"sm_120", ""}}) == std::string{}, true);
+    failures += !expect_bool("sm_all hides unsupported GPUs without hiding other SMs",
+                             cuda_visibility_for_asset("sm_all", {{"sm_89", "GPU-4090"}, {"sm_61", "GPU-1080"}, {"sm_120", "GPU-5090"}}) == std::string("GPU-4090,GPU-5090"), true);
+    failures += !expect_bool("unsafe mask is not mistaken for unrestricted enumeration",
+                             cuda_visibility_for_asset("sm_all", {{"sm_89", ""}, {"sm_61", "GPU-1080"}}).has_value(), false);
+    const std::string single_asset = "llama-b12644-ubuntu-cuda-sm_89-x64.tar.xz";
+    const std::string all_asset = "llama-b12644-ubuntu-cuda-sm_all-x64.tar.xz";
+    failures += !expect_string("universal archive marker", llamacpp_cuda_asset_arch(all_asset), "sm_all");
+    failures += !expect_bool("legacy install without marker must refresh",
+                             llamacpp_cuda_asset_matches("", all_asset), false);
+    failures += !expect_bool("same tag different SM must refresh",
+                             llamacpp_cuda_asset_matches(single_asset, all_asset), false);
+    failures += !expect_bool("same universal archive can be reused",
+                             llamacpp_cuda_asset_matches(all_asset, all_asset), true);
+    failures += !expect_bool("universal archive can serve a single SM",
+                             llamacpp_cuda_asset_matches(all_asset, single_asset), true);
+    failures += !expect_bool("universal marker from another platform cannot be reused",
+                             llamacpp_cuda_asset_matches(all_asset, "llama-b12644-windows-cuda-sm_89-x64.7z"), false);
 
     const std::vector<std::pair<std::string, std::string>> gpu_name_cases = {
         {"NVIDIA GeForce RTX 3080", "sm_86"},
@@ -375,6 +660,43 @@ int main() {
             "cpu_cores_count 0\ngfx_target_version 110501\ndrm_render_minor 129\n");
     }
 
+    {
+        // A dGPU at node 2 and an iGPU at node 10: "10" sorts before "2" as text,
+        // so only a numeric sort gives HIP's order.
+        FakeSysfs sysfs("hip_ids");
+        sysfs.add_node("0", "0", "-1");
+        sysfs.add_node("10", "110500", "129");
+        sysfs.add_ids("10", "0", "0", "49920");
+        sysfs.add_node("2", "110000", "128");
+        sysfs.add_ids("2", "1311768467294899696", "0", "768");
+        const auto gpus = kfd_gpu_nodes(sysfs.kfd_nodes());
+        failures += !expect_bool("KFD lists the two GPU nodes", gpus.size() == 2, true);
+        if (gpus.size() == 2) {
+            failures += !expect_string("node 2 is HIP 0",
+                std::to_string(gpus[0].node_id) + ":" + std::to_string(gpus[0].hip_index), "2:0");
+            failures += !expect_string("node 10 is HIP 1",
+                std::to_string(gpus[1].node_id) + ":" + std::to_string(gpus[1].hip_index), "10:1");
+            failures += !expect_string("the UUID is unique_id in 16 hex digits",
+                rocm_uuid(gpus[0].unique_id), "GPU-1234567890abcdf0");
+            failures += !expect_string("a GPU without unique_id has no UUID",
+                rocm_uuid(gpus[1].unique_id), "");
+            failures += !expect_string("location_id decodes to a PCI address",
+                kfd_pci_bus_id(gpus[1]), "0000:c3:00.0");
+        }
+    }
+
+    {
+        const auto devices = parse_hip_probe_output(
+            "0\t0000:03:00.0\tAMD Radeon RX 7900 XTX\r\n"
+            "1\t0000:c3:00.0\tAMD Radeon(TM) 890M Graphics\n"
+            "not a probe line\n");
+        failures += !expect_bool("the probe output has two devices", devices.size() == 2, true);
+        failures += !expect_string("a PCI address finds its HIP index regardless of domain or case",
+            std::to_string(hip_index_for_pci_bus_id(devices, "0001:C3:00.0")), "1");
+        failures += !expect_string("an unknown PCI address has no HIP index",
+            std::to_string(hip_index_for_pci_bus_id(devices, "0000:04:00.0")), "-1");
+    }
+
     failures += !expect_string(
         "a marketing name keeps the ISA alongside it",
         gpu_display_name("AMD Radeon RX 9070 XT", "gfx1201"),
@@ -393,8 +715,7 @@ int main() {
         "neither half available yields an empty name",
         gpu_display_name("", ""), "");
 
-    // The largest GPU-accessible memory pool is the stable primary, not the
-    // GPU with the highest instantaneous utilization or VRAM usage.
+    // Enumeration order, not memory capacity or activity, sets the primary GPU.
     {
         lemon::GpuMetricsTracker tracker;
         std::vector<lemon::GpuDeviceMetrics> devices = {
@@ -403,7 +724,7 @@ int main() {
             {"amd:0000:01:00.0", "amd", "small dGPU", "dedicated", 100.0, 2.0, 1.0}
         };
         auto stats = tracker.update(devices);
-        failures += !expect_string("Strix Halo ranks first by capacity",
+        failures += !expect_string("first discovered GPU remains primary",
                                    stats.primary_gpu_id, "amd:0000:c1:00.0");
         failures += !expect_double("primary utilization belongs to Strix Halo",
                                    stats.gpu_percent, 25.0);
@@ -437,16 +758,53 @@ int main() {
     }
     {
         lemon::GpuMetricsTracker tracker;
-        const auto stats = tracker.update({
-            {"nvidia:GPU-a", "nvidia", "GPU A", "dedicated", 90.0, 8.0, 1.0},
-            {"nvidia:GPU-b", "nvidia", "GPU B", "dedicated", 3.0, 24.0, 20.0}
-        });
-        failures += !expect_string("NVIDIA multi GPU selects capacity, not activity",
-                                   stats.primary_gpu_id, "nvidia:GPU-b");
+        const lemon::GpuDeviceMetrics a =
+            {"nvidia:GPU-a", "nvidia", "GPU A", "dedicated", 90.0, 8.0, 1.0};
+        auto b = lemon::GpuDeviceMetrics{
+            "nvidia:GPU-b", "nvidia", "GPU B", "dedicated", 3.0, 24.0, 20.0};
+        auto stats = tracker.update({a, b});
+        failures += !expect_string("NVIDIA first enumerated device is primary",
+                                   stats.primary_gpu_id, "nvidia:GPU-a");
         failures += !expect_double("paired utilization comes from selected GPU",
-                                   stats.gpu_percent, 3.0);
+                                   stats.gpu_percent, 90.0);
         failures += !expect_double("paired memory comes from selected GPU",
-                                   stats.vram_used_gb, 20.0);
+                                   stats.vram_used_gb, 1.0);
+        b.memory_total_gb = 48.0;
+        stats = tracker.update({b, a});
+        failures += !expect_string("reordered samples and changing capacity preserve GPU zero",
+                                   stats.gpus.at(0).id, a.id);
+        failures += !expect_string("primary follows stable discovery order",
+                                   stats.primary_gpu_id, a.id);
+        failures += !expect_double("primary live reading stays paired",
+                                   stats.gpu_percent, 90.0);
+        failures += !expect_double("primary memory stays paired",
+                                   stats.vram_used_gb, a.memory_used_gb);
+    }
+    {
+        lemon::GpuMetricsTracker tracker;
+        const auto start = std::chrono::steady_clock::now();
+        const lemon::GpuDeviceMetrics first =
+            {"nvidia:GPU-first", "nvidia", "First", "dedicated", 11.0, 8.0, 2.0};
+        const lemon::GpuDeviceMetrics second =
+            {"nvidia:GPU-second", "nvidia", "Second", "dedicated", 22.0, 16.0, 4.0};
+        tracker.update({first, second}, start);
+        auto stats = tracker.update({second, first}, start + std::chrono::minutes(6));
+        failures += !expect_string("reappearing sampled GPU keeps its original position",
+                                   stats.primary_gpu_id, first.id);
+        failures += !expect_double("reappearing GPU utilization remains paired",
+                                   stats.gpu_percent, first.gpu_percent);
+        failures += !expect_double("reappearing GPU memory remains paired",
+                                   stats.vram_used_gb, first.memory_used_gb);
+
+        stats = tracker.update({second}, start + std::chrono::minutes(12));
+        failures += !expect_string("expired absent GPU is removed from primary slot",
+                                   stats.primary_gpu_id, second.id);
+        failures += !expect_bool("expired absent GPU leaves the device list",
+                                 stats.gpus.size() == 1, true);
+        stats = tracker.update({first, second}, start + std::chrono::minutes(12)
+                                                + std::chrono::seconds(1));
+        failures += !expect_string("previously expired GPU is appended on return",
+                                   stats.gpus.at(1).id, first.id);
     }
     {
         lemon::GpuMetricsTracker tracker;
@@ -455,9 +813,11 @@ int main() {
             {"amd:card0", "amd", "dGPU", "dedicated", 0.0, 2.0, 0.0}
         });
         failures += !expect_string("unknown capacity is not assumed zero",
-                                   stats.gpus.back().id, "nvidia:GPU-unknown");
-        failures += !expect_double("valid zero GPU memory is preserved",
-                                   stats.vram_used_gb, 0.0);
+                                   stats.gpus.front().id, "nvidia:GPU-unknown");
+        failures += !expect_double("unknown primary memory stays unknown",
+                                   stats.vram_used_gb, -1.0);
+        failures += !expect_double("valid zero memory on another GPU is preserved",
+                                   stats.gpus.at(1).memory_used_gb, 0.0);
     }
     {
         lemon::NvidiaNvmlDevice gpu;
@@ -503,13 +863,52 @@ int main() {
                                nvidia_driver_version_from_windows("Unknown"), "Unknown");
 
     failures += !expect_string("llamacpp:cuda Windows minimum",
-                               cuda_min_driver_version("llamacpp", "cuda", "windows"), "528.33");
+                               cuda_min_driver_version("llamacpp", "cuda", "windows"), "580");
     failures += !expect_string("llamacpp:cuda Linux minimum",
-                               cuda_min_driver_version("llamacpp", "cuda", "linux"), "525.60.13");
+                               cuda_min_driver_version("llamacpp", "cuda", "linux"), "580");
+    failures += !expect_string("legacy CUDA Windows minimum",
+                               cuda_min_driver_version("llamacpp", "cuda", "windows", true), "528.33");
+    failures += !expect_string("legacy CUDA Linux minimum",
+                               cuda_min_driver_version("llamacpp", "cuda", "linux", true), "525.60.13");
+    failures += !expect_bool("R570 is too old for CUDA 13",
+                             nvidia_driver_older_than("570.86.16", "580"), true);
+    failures += !expect_bool("R580 accepted for CUDA 13",
+                             nvidia_driver_older_than("580.65.06", "580"), false);
     failures += !expect_string("Non-CUDA backend has no minimum",
                                cuda_min_driver_version("llamacpp", "vulkan", "windows"), "");
     failures += !expect_string("Other CUDA backends have no minimum yet",
                                cuda_min_driver_version("sd-cpp", "cuda", "windows"), "");
+
+    failures += !expect_string("Linux sysfs dev attribute formats HAL assignment",
+                               parse_linux_device_assignment("226:128\n"), "linux_device:226:128");
+    failures += !expect_string("Linux sysfs dev attribute handles CRLF and no newline",
+                               parse_linux_device_assignment("226:129\r\n"), "linux_device:226:129");
+    failures += !expect_string("Linux sysfs dev rejects negative major",
+                               parse_linux_device_assignment("-1:128\n"), "");
+    failures += !expect_string("Linux sysfs dev rejects trailing garbage",
+                               parse_linux_device_assignment("226:128x\n"), "");
+    failures += !expect_string("Linux sysfs dev rejects uint32 overflow",
+                               parse_linux_device_assignment("226:4294967296\n"), "");
+    failures += !expect_string("Linux sysfs dev rejects missing colon",
+                               parse_linux_device_assignment("226\n"), "");
+    {
+        FakeSysfs sysfs("drm_assignment");
+        fs::create_directories(sysfs.drm() / "renderD129");
+        std::ofstream(sysfs.drm() / "renderD129" / "dev") << "226:129\n";
+        failures += !expect_string("DRM render minor resolves HAL assignment from sysfs",
+                                   linux_drm_device_assignment(sysfs.drm(), "129"),
+                                   "linux_device:226:129");
+        failures += !expect_string("Missing DRM render minor returns empty assignment",
+                                   linux_drm_device_assignment(sysfs.drm(), "130"), "");
+        failures += !expect_string("Non-numeric DRM render minor is rejected",
+                                   linux_drm_device_assignment(sysfs.drm(), "../129"), "");
+    }
+    failures += !expect_string("Windows LUID formats HAL assignment without 0x prefix",
+                               windows_adapter_assignment(0x00000001, 0x000123ab, 0),
+                               "windows_adapter:00000001000123ab:0");
+    failures += !expect_string("Windows negative HighPart encodes unsigned upper 32 bits",
+                               windows_adapter_assignment(-1, 0x76543210, 2),
+                               "windows_adapter:ffffffff76543210:2");
 
     std::printf("\n%d failures\n", failures);
     return failures == 0 ? 0 : 1;

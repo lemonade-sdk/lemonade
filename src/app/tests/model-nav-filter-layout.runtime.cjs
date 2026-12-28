@@ -31,6 +31,10 @@ assert.match(nav, /key: 'llm', label: 'Chat'/);
 assert.match(nav, /key: 'router', label: 'Router'/);
 assert.match(nav, /model-nav-rail__task-chip/);
 assert.match(nav, /model-nav-rail__backend-chip/);
+assert.match(manager, /recipeCapabilities\(recipe, backendNames, raw\.supported_modes\)/, 'custom model recipes must use server deployment modes');
+assert.match(manager, /thenoise: \['image'\]/, 'TheNoise must be an image recipe with older servers');
+assert.match(manager, /\['sd-cpp', 'thenoise'\]\.includes\(selectedCustomRecipeName\)/, 'image engines need companion checkpoints');
+assert.match(manager, /customImageCompanionCheckpoints\(/, 'TheNoise companion checkpoints must use mode-aware validation');
 assert.match(nav, /\{backends\.map\(backend => \{/, 'the rail must render every derived backend');
 assert.doesNotMatch(nav, /model-nav-rail__backend-more/, 'the "+N" reveal pill must not return');
 assert.doesNotMatch(nav, /model-nav-rail__backend-remove/, 'backend chips must not carry a per-chip hide control');
@@ -149,6 +153,22 @@ function loadListHelpers() {
       useState(initial) { return [typeof initial === 'function' ? initial() : initial, () => {}]; },
     };
     if (request === '../modelCapabilities') return capModule.exports;
+    if (request === '../features/models/engineVariants') {
+      const variantsPath = path.join(root, 'src/features/models/engineVariants.ts');
+      const variantsCompiled = ts.transpileModule(fs.readFileSync(variantsPath, 'utf8'), {
+        compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+        fileName: variantsPath,
+        reportDiagnostics: true,
+      });
+      const errors = (variantsCompiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error);
+      assert.equal(errors.length, 0, errors.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')).join('\n'));
+      const variantsModule = { exports: {} };
+      Function('exports', 'require', 'module', variantsCompiled.outputText)(variantsModule.exports, dep => {
+        if (dep === '../../modelCapabilities') return capModule.exports;
+        throw new Error(`Unexpected dependency while loading engine variants: ${dep}`);
+      }, variantsModule);
+      return variantsModule.exports;
+    }
     if (request === './Icon') return { Icon() {}, CapabilityIcon() {} };
     if (request.includes('downloadStore')) return { activeDownloadForModel() { return undefined; } };
     if (request === './WorkspacePanels') return {

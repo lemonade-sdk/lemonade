@@ -1,12 +1,14 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "lemon/model_types.h"
 #include "lemon/recipe_backend_def.h"
+#include "lemon/utils/container_manager.h"
 
 namespace lemon {
 
@@ -44,6 +46,10 @@ struct ContainerPolicy {
     std::string image;
     std::vector<std::string> devices;   // device nodes the container can open, e.g. "/dev/dri"
     std::vector<std::string> cap_add;   // capabilities given back after --cap-drop=all
+    std::optional<utils::ContainerUser> user;  // nullopt when the image runs as root
+    // Repositories the image was published under before, whose images an
+    // older install may still hold.
+    std::vector<std::string> former_images;
 };
 
 // What one backend is and where it comes from, shown to people choosing among
@@ -101,6 +107,9 @@ struct BackendDescriptor {
     std::vector<std::string>      supported_modes{"chat"};
 
     std::vector<std::string>      required_checkpoints{"main"};  // unconditional files; conditional ones checked in load()
+    // Additional accepted roles, including conditionally required files. This is
+    // an authoring schema, not a promise of model or quantization compatibility.
+    std::vector<std::string>      optional_checkpoints;
 
     // Non-mode labels stamped onto every model of this recipe. Capabilities
     // describe what a model additionally supports; they never change the mode it
@@ -150,10 +159,24 @@ struct BackendDescriptor {
     // The backends in `support` that run from an OCI image, keyed by backend name.
     std::map<std::string, ContainerPolicy> containers;
 
-    // {mode, capability}: a mode from supported_modes this backend serves only
-    // for models that also carry the capability label, and the only mode such a
-    // model may deploy in. Registration refuses the mode without the label.
-    std::vector<std::pair<std::string, std::string>> mode_capability_requirements;
+    // {mode, capabilities}: a mode from supported_modes this backend serves only
+    // for models that also carry one of the capability labels, and the only mode
+    // such a model may deploy in. Registration refuses the mode without one.
+    std::vector<std::pair<std::string, std::vector<std::string>>> mode_capability_requirements;
+
+    // The common subprocess launcher applies *_device selection via the
+    // CUDA/ROCm/Vulkan visibility environment for this native GGML recipe.
+    // Engines with native selection (llama.cpp, sd.cpp) keep their own path.
+    bool common_gpu_visibility = false;
+
+    // True if the backend's ROCm artifacts ship their own ROCm runtime, so its
+    // rocm-stable channel must not install TheRock alongside it.
+    bool rocm_bundles_runtime = false;
+
+    // Re-exported backend metrics are named lemonade_<prefix>_<name>. Every backend scraped
+    // before this field existed was published as lemonade_llamacpp_*, and dashboards query
+    // those names, so the default keeps them.
+    std::string prometheus_metrics_prefix = "llamacpp";
 
     const ContainerPolicy* container_for(const std::string& backend) const {
         auto it = containers.find(backend);

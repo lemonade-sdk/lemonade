@@ -90,7 +90,7 @@ void ThinkSoundServer::load(const std::string& model_name,
     // ROCm/CUDA: the slim binary finds its runtime in the shared TheRock SDK
     // (ROCm) or bundled next to the exe (CUDA), plus the colocated ggml library.
     // Prepend those dirs to the loader path (mirrors sd-cpp / llama.cpp). Vulkan
-    // needs no special env.
+    // needs no special loader path; visibility is applied at process start.
     std::vector<std::pair<std::string, std::string>> env_vars;
     const std::string exe_dir = std::filesystem::path(exe_path).parent_path().string();
     auto prepend_loader_path = [&env_vars, &exe_dir](const std::string& extra_dirs) {
@@ -114,10 +114,10 @@ void ThinkSoundServer::load(const std::string& model_name,
         prepend_loader_path(dirs);
     } else if (backend == "cuda") {
         prepend_loader_path("");
-        BackendUtils::apply_cuda_env_vars(env_vars, "thinksound-server");
     }
 
     LOG(INFO, "thinksound-server") << "Starting " << exe_path << " on port " << port_ << std::endl;
+
     ServerCommand command;
     command.program = exe_path;
     command.args = std::move(args);
@@ -139,7 +139,7 @@ void ThinkSoundServer::audio_generations(const json& request, httplib::DataSink&
     if (request.contains("steps"))    body["steps"]    = request["steps"];
     if (request.contains("cfg"))      body["cfg"]      = request["cfg"];
     if (request.contains("seed"))     body["seed"]     = request["seed"];
-    forward_streaming_request("/generate", body.dump(), sink, /*sse=*/false, /*timeout_seconds=*/600);
+    forward_streaming_request("/generate", body.dump(), sink, /*sse=*/false);
 }
 
 }  // namespace backends
@@ -151,6 +151,11 @@ namespace {
 // ts-server scans via --dir.
 class ThinkSoundOps : public BackendOps {
 public:
+    std::string validate_load(const ModelInfo& info) const override {
+        return validate_companion_directory(info, info.resolved_path(),
+                                            thinksound::descriptor.optional_checkpoints);
+    }
+
     std::string resolve_checkpoint_path(const ModelInfo& info,
                                         const CheckpointResolveContext& ctx) const override {
         if (ctx.type != "main") return BackendOps::resolve_checkpoint_path(info, ctx);

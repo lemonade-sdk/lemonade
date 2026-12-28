@@ -26,6 +26,10 @@ export const LOCAL_ICON_DEFINITIONS: Record<string, LocalIconDefinition> = {
     "viewBox": "0 0 24 24",
     "body": "<path d=\"M4 13a1 1 0 0 1-.72-1.695l7.257-7.668a2 2 0 0 1 2.926 0l7.256 7.668A1 1 0 0 1 20 13z\"></path><rect x=\"3\" y=\"17\" width=\"18\" height=\"4\" rx=\"1\"></rect>"
   },
+  "git-branch-plus": {
+    "viewBox": "0 0 24 24",
+    "body": "<path d=\"M6 3v12\"></path><path d=\"M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z\"></path><path d=\"M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z\"></path><path d=\"M15 6a9 9 0 0 0-9 9\"></path><path d=\"M18 15v6\"></path><path d=\"M21 18h-6\"></path>"
+  },
   "external-link": {
     "viewBox": "0 0 24 24",
     "body": "<path d=\"M15 3h6v6\"></path><path d=\"M10 14 21 3\"></path><path d=\"M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6\"></path>"

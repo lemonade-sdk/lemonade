@@ -34,10 +34,21 @@ struct GgufMetadata {
     int64_t block_count = 0;
     int64_t embedding_length = 0;
     int64_t head_count_kv = 0;       // total across all blocks (derived)
+    int64_t head_count = 0;          // attention heads (for llama.cpp's default K/V dimensions)
     int64_t key_length = 0;
-    int64_t key_length_swa = 0;      // SWA-reduced key length (Gemma4, etc.)
+    int64_t value_length = 0;
+    int64_t sliding_window = 0;
+    int64_t key_length_swa = 0;      // optional SWA-specific K dimension
+    int64_t value_length_swa = 0;    // optional SWA-specific V dimension
     int64_t swa_layer_count = 0;     // layers with sliding-window attention (derived)
-    int64_t full_attention_interval = 0; // every Nth layer does full attention (Qwen SSM)
+    int64_t full_attention_interval = 0; // hybrid recurrent state is not ordinary KV
+    int64_t shared_kv_layers = 0;    // Gemma 4 virtual/reusing KV layers
+    // A malformed explicitly provided pattern must not be replaced by defaults.
+    bool sliding_window_pattern_present = false;
+    bool sliding_window_pattern_valid = true;
+    bool bounded_swa_metadata_valid = true; // malformed explicit SWA/KV fields disable optimization
+    bool sliding_window_pattern_scalar_present = false;
+    int64_t sliding_window_pattern_period = 0;
     bool causal_attention = true;    // "<arch>.attention.causal"; false for encoders
     std::string decision_type;       // "<arch>.decision.type"; set only on SystemOne decision models
     int64_t decision_max_head_tokens = 0; // "<arch>.decision.max_head_tokens": question + options (laya)
@@ -100,6 +111,21 @@ struct ModelInfo {
     // illustrative outputs.estimated_cost — not a billing figure.
     double cost_input_per_million = -1.0;
     double cost_output_per_million = -1.0;
+    // Reasoning effort tiers the provider reports for this model (e.g. "low",
+    // "medium", "high"), normalised to lowercase. Empty when the provider
+    // doesn't report them. Cloud models only. Named for the LiteLLM
+    // model_info key and the reasoning API's effort-levels key.
+    std::vector<std::string> reasoning_effort_levels;
+    // Input/output modalities reported by the provider (e.g. input ["text",
+    // "image"], output ["text"]), or derived from the vision label (input
+    // ["text", "image"]) when no list was reported. Empty when unknown.
+    // Cloud models only.
+    std::vector<std::string> input_modalities;
+    std::vector<std::string> output_modalities;
+    // Whether the provider reports the model accepts a "temperature"
+    // parameter. nullopt when the provider reports no parameter metadata at
+    // all — false and not-reported stay distinguishable for consumers.
+    std::optional<bool> supports_temperature;
 
     // Generic per-model fields a backend declares for itself. Any server_models.json
     // key not consumed by a typed field above lands here, so a new backend can read
@@ -111,6 +137,9 @@ struct ModelInfo {
     // extras) so request-time dispatch reads it directly instead of re-parsing.
     // Null for every other recipe. shared_ptr keeps ModelInfo copies cheap.
     std::shared_ptr<const RoutePolicy> route_policy;
+
+    // Registration identity survives projection to a public (possibly bare) name.
+    bool user_registered = false;
 
     // Look up an extra field, returning a default when absent.
     template <typename T>

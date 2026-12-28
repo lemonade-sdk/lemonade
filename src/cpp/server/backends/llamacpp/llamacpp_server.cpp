@@ -2,16 +2,23 @@
 #include "lemon/backends/llamacpp/llamacpp.h"
 #include "lemon/backends/llamacpp/llamacpp_gguf.h"
 #include "lemon/backends/llamacpp/llamacpp_request.h"
+#include "lemon/chat_context.h"
+#include "lemon/parallel_requests.h"
+#include "lemon/reasoning_efforts.h"
+#include "lemon/backends/llamacpp/llamacpp_rulehead.h"
 #include "lemon/backends/llamacpp/llamacpp_systemone.h"
 #include "llamacpp_system_utils.h"
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/systemone_classify.h"
+#include "lemon/classification_labels.h"
 #include "lemon/gguf_capabilities.h"
 #include "lemon/gguf_reader.h"
 #include "lemon/gguf_shard_utils.h"
 #include "lemon/model_manager.h"
+#include "lemon/models/model_errors.h"
+#include "lemon/models/registry_types.h"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -20,6 +27,7 @@
 #include <utility>
 #include "lemon/auto_tune.h"
 #include "lemon/backend_manager.h"
+#include "lemon/cuda_device_selection.h"
 #include "lemon/runtime_config.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/recipe_arg_resolver.h"
@@ -32,15 +40,21 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <lemon/utils/aixlog.hpp>
+#include <mutex>
 #include <set>
+#include <tuple>
 #ifdef __APPLE__
 #include <pwd.h>
 #include <unistd.h>
 #endif
 
 #ifdef _WIN32
+    #include "../../system_info_utils.h"
+    #include "../../utils/wmi_helper.h"
     #include <windows.h>
 #elif defined(__APPLE__)
     #include <mach-o/dyld.h>
@@ -55,6 +69,8 @@ using namespace lemon::utils;
 
 namespace lemon {
 namespace backends {
+
+static constexpr size_t MAX_CACHED_LABEL_BLOCKS = 256;
 
 // Helper to push reserved flags and their aliases
 static void push_reserved(std::set<std::string>& reserved,
@@ -99,6 +115,40 @@ static std::string resolve_llamacpp_backend(const std::string& backend) {
 static bool is_llamacpp_rocm_backend(const std::string& backend) {
     return backend == "rocm-stable" || backend == "rocm-nightly";
 }
+
+#ifdef _WIN32
+static std::string resolve_windows_rocm_pci_pin(
+        const std::string& selection, const fs::path& backend_dir,
+        const std::vector<std::pair<std::string, std::string>>& env_vars) {
+    system_info_detail::validate_windows_rocm_pci_selector(selection);
+    const auto windows_pci_ids = wmi::present_amd_pci_bus_ids();
+    if (!windows_pci_ids) {
+        throw std::runtime_error("Cannot verify the selected AMD GPU in the Windows PCI inventory; "
+                                 "use a llama.cpp ROCm device name instead");
+    }
+    wchar_t path[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        throw std::runtime_error("Cannot locate the HIP probe for the selected ROCm device");
+    }
+    const fs::path probe = fs::path(path).parent_path() / L"lemonade-hip-probe.exe";
+    const auto directory = path_to_utf8(backend_dir);
+    // Append a dot to drive roots so the final separator cannot escape the closing quote.
+    const auto probe_directory = path_to_utf8(
+        backend_dir.has_filename() ? backend_dir : backend_dir / ".");
+    std::string output;
+    const int rc = ProcessManager::run_process_with_output(
+        path_to_utf8(probe), {"--backend-dir", probe_directory},
+        [&output](const std::string& line) { output += line + "\n"; return true; },
+        directory, 30, /*capture_stderr=*/false, env_vars);
+    if (rc != 0) {
+        throw std::runtime_error("The HIP probe could not enumerate devices for this llama.cpp "
+                                 "ROCm runtime (exit " + std::to_string(rc) + ")");
+    }
+    return system_info_detail::llamacpp_rocm_device_for_pci(
+        system_info_detail::parse_hip_probe_output(output), *windows_pci_ids, selection);
+}
+#endif
 
 static bool is_llamacpp_cuda_backend(const std::string& backend) {
     return backend == "cuda";
@@ -145,10 +195,6 @@ static std::string resolve_llamacpp_runtime_args(const ModelInfo& model_info,
         defaults.push_back({"--spec-type draft-mtp", "--spec-type"});
     }
 
-    // An auto slot count also enables the unified KV buffer, which advertises the
-    // full ctx_size to every slot instead of dividing it. Pinning the count keeps
-    // ctx_size the context a request actually gets.
-    defaults.push_back({"--parallel 1", "--parallel", {"-np"}});
 
     // llama-server's 512-token ubatch costs the Strix Halo forks a fifth or more
     // of their prefill; nathanw's author measures, and recommends, 2048.
@@ -223,15 +269,14 @@ InstallParams LlamaCppServer::get_install_params(const std::string& backend, con
 #endif
     } else if (resolved_backend == "cuda") {
         params.repo = "lemonade-sdk/llama.cpp";
-        std::string target_arch = SystemInfo::get_cuda_arch();
+        std::string target_arch = SystemInfo::get_llamacpp_cuda_arch(version);
         if (target_arch.empty()) {
             throw std::runtime_error(
                 SystemInfo::get_unsupported_backend_error("llamacpp", "cuda")
             );
         }
-        // lemonade-sdk/llama.cpp releases publish per-Compute-Capability binaries
-        // and embed the build tag in the asset filename, e.g.
-        // llama-b1011-ubuntu-cuda-sm_120-x64.tar.xz.
+        // Single-SM hosts keep the smaller architecture-specific archive.
+        // Mixed supported SMs use the universal sm_all build when available.
 #ifdef _WIN32
         params.filename = "llama-" + version + "-windows-cuda-" + target_arch + "-x64.7z";
 #elif defined(__linux__)
@@ -289,13 +334,20 @@ void LlamaCppServer::load(const std::string& model_name,
                          const ModelInfo& model_info,
                          const RecipeOptions& options,
                          bool do_not_upgrade) {
+    chat_context_capacity_ = 0;
     LOG(INFO, "LlamaCpp") << "Loading model: " << model_name << std::endl;
 
     LOG(DEBUG, "LlamaCpp") << "Per-model settings: " << options.to_log_string() << std::endl;
 
     int ctx_size = options.get_option("ctx_size");
+    const int parallel_requests = parallel::requested(options.get_option(parallel::kOption));
 
     std::string llamacpp_device = options.get_option("llamacpp_device");
+    // "auto" is kept by the option layers so it can override an inherited device;
+    // llama-server has no such device name, so it means "pass no --device".
+    if (llamacpp_device == "auto") {
+        llamacpp_device.clear();
+    }
     std::string llamacpp_backend_option = options.get_option("llamacpp_backend");
     std::string llamacpp_backend = resolve_llamacpp_backend(llamacpp_backend_option);
     std::string llamacpp_args = options.get_option("llamacpp_args");
@@ -320,6 +372,30 @@ void LlamaCppServer::load(const std::string& model_name,
     // Install llama-server if needed (use per-model backend)
     backend_manager_->install_backend(llamacpp::spec()->recipe, llamacpp_backend);
 
+    // The Router sized an auto context before this install. The split depends on
+    // the installed build (for CUDA, its SM set) and on current free memory, so
+    // resolve it again from a fresh baseline whenever a split is known.
+    if (llamacpp_gpu_api(llamacpp_backend) != LlamacppGpuApi::None && ctx_size_is_auto()) {
+        RecipeOptions auto_options = options;
+        auto_options.set_option("ctx_size", -1);
+        const auto fresh = resolve_auto_ctx_size_detailed(auto_options, model_info);
+        // A deferred first CUDA load must pass the minimum even if no split materialized.
+        const bool refresh = fresh.split.has_value() || ctx_size == -1;
+        const int64_t target = refresh
+            ? parallel::per_request_auto_context(fresh.value(), parallel_requests)
+            : fresh.value();
+        if (refresh && target > 0 && target != ctx_size) {
+            ctx_size = static_cast<int>((std::min)(target,
+                static_cast<int64_t>((std::numeric_limits<int>::max)())));
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                recipe_options_.set_option("ctx_size", ctx_size);
+            }
+            LOG(INFO, "LlamaCpp") << "Auto-tune ctx_size re-resolved to " << ctx_size
+                                 << " after backend installation" << std::endl;
+        }
+    }
+
     // Use pre-resolved GGUF path. Skipped for hf_load models because llama-server
     // sources the weights itself via -hf; those models may not have local files.
     std::string gguf_path = model_info.resolved_path();
@@ -334,6 +410,7 @@ void LlamaCppServer::load(const std::string& model_name,
     // Get mmproj path for vision models and drafter path for mtp or other drafting strategies
     std::string mmproj_path = model_info.resolved_path("mmproj");
     std::string draft_path = model_info.resolved_path("draft");
+    std::string lora_path = model_info.resolved_path("lora");
 
     port_ = choose_port();
 
@@ -350,6 +427,31 @@ void LlamaCppServer::load(const std::string& model_name,
                                  << model_info.model_name << "', so if it is an encoder it "
                                  << "keeps llama-server's default batch sizes" << std::endl;
     }
+    rule_head_.reset();
+    {
+        std::lock_guard<std::mutex> lock(rule_head_counts_mutex_);
+        rule_head_counts_.reset();
+        rule_head_label_tokens_.clear();
+    }
+    if (is_rule_head_router_model(model_info)) {
+        const std::string rule_head_path = model_info.resolved_path("rulehead");
+        if (rule_head_path.empty()) {
+            throw std::runtime_error(llamacpp::missing_rule_head_message(
+                model_name, model_info.checkpoint("rulehead")));
+        }
+        std::ifstream in(path_from_utf8(rule_head_path), std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(in)),
+                                std::istreambuf_iterator<char>());
+        if (!in.good() && !in.eof()) {
+            throw std::runtime_error("Could not read the rule head file " + rule_head_path);
+        }
+        rule_head_ = std::make_shared<const llamacpp::RuleHead>(
+            llamacpp::parse_rule_head(bytes, model_info.gguf.embedding_length));
+        LOG(INFO, "LlamaCpp") << "Prompt-router encoder: lemond applies its rule head ("
+                              << rule_head_->proj << "x" << rule_head_->hidden
+                              << ") to llama-server's token vectors" << std::endl;
+    }
+
     encoder_max_input_tokens_ = 0;
     const bool encoder_decision_model = is_encoder_decision_model(model_info);
     if (encoder_decision_model) {
@@ -358,6 +460,15 @@ void LlamaCppServer::load(const std::string& model_name,
             LOG(INFO, "LlamaCpp") << "Encoder decision model: using its trained context of " << capped
                                   << " tokens instead of " << ctx_size << std::endl;
             ctx_size = capped;
+        }
+    }
+    if (rule_head_) {
+        const int window = llamacpp::rule_head_ctx_size(ctx_size);
+        if (window != ctx_size) {
+            LOG(INFO, "LlamaCpp") << "Prompt-router encoder: ctx_size " << ctx_size
+                                  << " means its default window of " << window << " tokens"
+                                  << std::endl;
+            ctx_size = window;
         }
     }
 
@@ -382,9 +493,64 @@ void LlamaCppServer::load(const std::string& model_name,
     } else {
         push_arg(args, reserved_flags, "-m", gguf_path, std::vector<std::string>{"--model"});
     }
-    push_arg(args, reserved_flags, "--ctx-size", std::to_string(ctx_size), std::vector<std::string>{"-c"});
+    push_arg(args, reserved_flags, "--ctx-size",
+             std::to_string(parallel::total_llama_context(ctx_size, parallel_requests)),
+             std::vector<std::string>{"-c"});
+    if (parallel_requests >= 1) {
+        // An explicit count is applied even when it is one, so a custom -np in
+        // llamacpp_args cannot silently replace it and the slot check below can
+        // verify what actually started. Zero keeps llama-server's own default.
+        push_arg(args, reserved_flags, "--parallel", std::to_string(parallel_requests),
+                 std::vector<std::string>{"-np"});
+    } else {
+        const json merge_args_value = options.get_option("merge_args");
+        const bool merge_args =
+            merge_args_value.is_boolean() ? merge_args_value.get<bool>() : true;
+        if (merge_args && !custom_args_has_flag(parse_custom_args(llamacpp_args), "--parallel") &&
+            !custom_args_has_flag(parse_custom_args(llamacpp_args), "-np")) {
+            // Keep the generated default out of editable llamacpp_args.
+            push_arg(args, reserved_flags, "--parallel", "1", std::vector<std::string>{"-np"});
+        }
+    }
+    if (parallel_requests > 1) {
+        if (model_info.type != ModelType::LLM || supports_embeddings || supports_reranking ||
+            decision_model_ || encoder_decision_model) {
+            throw std::invalid_argument(std::string(parallel::kOption) +
+                                        " is only available for chat models");
+        }
+        // A separate KV cache per slot gives every request the whole ctx_size.
+        // In a unified buffer, requests that together outgrow it all fail.
+        push_arg(args, reserved_flags, "--no-kv-unified",
+                 std::vector<std::string>{"-no-kvu", "--kv-unified", "-kvu"});
+        push_reserved(reserved_flags, "--slots", std::vector<std::string>{"--no-slots"});
+    }
 
-    if (!llamacpp_device.empty()) {
+    bool resolve_rocm_pci = false;
+#ifdef _WIN32
+    resolve_rocm_pci = !container && is_llamacpp_rocm_backend(llamacpp_backend) &&
+                      llamacpp_device.find(':') != std::string::npos;
+#endif
+    std::optional<CudaUuidSelection> cuda_uuid_selection;
+    if (is_llamacpp_cuda_backend(llamacpp_backend) && has_cuda_uuid_selection(llamacpp_device)) {
+        const auto gpus = create_system_info()->get_nvidia_gpu_devices();
+        cuda_uuid_selection = resolve_cuda_uuid_selection(llamacpp_device, gpus);
+
+        // A failed/offline upgrade can leave an older single-SM archive installed.
+        // Never start that binary on an explicitly selected incompatible GPU.
+        const auto installed_arch = BackendUtils::get_installed_llamacpp_cuda_asset_arch();
+        if (!installed_arch.empty()) {
+            const auto compatible = SystemInfo::get_cuda_device_indices_for_arch(installed_arch);
+            for (const auto pos : cuda_uuid_selection->positions) {
+                const auto& gpu = gpus[pos];
+                const int index = gpu.index >= 0 ? gpu.index : static_cast<int>(pos);
+                if (std::find(compatible.begin(), compatible.end(), index) == compatible.end()) {
+                    throw std::invalid_argument("Selected GPU " + gpu.uuid +
+                        " is incompatible with the installed llama.cpp CUDA asset " + installed_arch);
+                }
+            }
+        }
+        push_arg(args, reserved_flags, "--device", cuda_uuid_selection->llama_devices);
+    } else if (!llamacpp_device.empty() && !resolve_rocm_pci) {
         BackendUtils::validate_device_backend_match(device_api(llamacpp_backend), llamacpp_device);
         push_arg(args, reserved_flags, "--device", llamacpp_device);
     }
@@ -408,16 +574,25 @@ void LlamaCppServer::load(const std::string& model_name,
     LOG(DEBUG, "LlamaCpp") << "Using backend: " << llamacpp_backend << "\n"
             << "[LlamaCpp] Use GPU: " << (use_gpu ? "true" : "false") << std::endl;
 
+    // --no-mmproj is the one projector flag users may pass: it loads a vision
+    // model text-only so the projector's memory is not spent.
+    const bool disable_mmproj =
+        custom_args_has_flag(parse_custom_args(llamacpp_args), "--no-mmproj");
+
     // Add mmproj file if present (for vision models). Skip when hf_load is set —
     // llama-server resolves the mmproj companion itself from the HF repo.
-    if (!mmproj_path.empty() && !model_info.extra<bool>("hf_load", false)) {
+    if (disable_mmproj) {
+        if (!mmproj_path.empty()) {
+            LOG(INFO, "LlamaCpp") << "--no-mmproj requested, loading without the vision projector" << std::endl;
+        }
+    } else if (!mmproj_path.empty() && !model_info.extra<bool>("hf_load", false)) {
         push_arg(args, reserved_flags, "--mmproj", mmproj_path);
         if (!use_gpu) {
             LOG(DEBUG, "LlamaCpp") << "Skipping mmproj argument since GPU mode is not enabled" << std::endl;
             push_arg(args, reserved_flags, "--no-mmproj-offload");
         }
     }
-    push_reserved(reserved_flags, "--mmproj", std::vector<std::string>{"-mm", "-mmu", "--mmproj-url", "--no-mmproj", "--mmproj-auto", "--no-mmproj-auto"});
+    push_reserved(reserved_flags, "--mmproj", std::vector<std::string>{"-mm", "-mmu", "--mmproj-url", "--mmproj-auto", "--no-mmproj-auto"});
 
     const bool has_dflash_label =
         std::find(model_info.labels.begin(), model_info.labels.end(), "dflash") != model_info.labels.end();
@@ -431,12 +606,22 @@ void LlamaCppServer::load(const std::string& model_name,
     }
     push_reserved(reserved_flags, "--model-draft", std::vector<std::string>{"-md", "--spec-draft-model"});
 
+    // Not reserved: llama-server stacks repeated --lora flags, so llamacpp_args
+    // can still add adapters on top of the registered one.
+    if (!lora_path.empty()) {
+        args.push_back("--lora");
+        args.push_back(lora_path);
+    }
+
     // Add embeddings support if the model supports it
-    if (supports_embeddings) {
+    if (supports_embeddings || rule_head_) {
         LOG(INFO, "LlamaCpp") << "Model supports embeddings, adding --embeddings flag" << std::endl;
         push_arg(args, reserved_flags, "--embeddings");
     }
     push_reserved(reserved_flags, "--embeddings", std::vector<std::string>{"--embedding"});
+    if (rule_head_) {
+        push_arg(args, reserved_flags, "--pooling", "none");
+    }
 
     // Add reranking support if the model supports it
     if (supports_reranking) {
@@ -449,7 +634,7 @@ void LlamaCppServer::load(const std::string& model_name,
     // the default -ub 512 rejects any state longer than about 500 tokens.
     // llama-server switches these models to embedding mode on its own, so no
     // --embeddings flag is added.
-    if (encoder_decision_model) {
+    if (encoder_decision_model || rule_head_) {
         const llamacpp::SingleBatchPlan batch =
             llamacpp::plan_single_batch(ctx_size, parse_custom_args(llamacpp_args));
         if (batch.add_batch_size) {
@@ -486,14 +671,14 @@ void LlamaCppServer::load(const std::string& model_name,
         args.insert(args.end(), custom_args_vec.begin(), custom_args_vec.end());
     }
 
-    LOG(INFO, "LlamaCpp") << "Starting llama-server..." << std::endl;
-
     if (container) {
+        LOG(INFO, "LlamaCpp") << "Starting llama-server..." << std::endl;
         ServerCommand command;
         command.program = llamacpp::descriptor.binary;
         command.args = std::move(args);
         for (const std::string& path : {gguf_path, mmproj_path,
-                                        use_draft_checkpoint ? draft_path : std::string()}) {
+                                        use_draft_checkpoint ? draft_path : std::string(),
+                                        lora_path}) {
             if (!path.empty()) {
                 const auto files = gguf_files(path);
                 command.model_files.insert(command.model_files.end(), files.begin(), files.end());
@@ -508,12 +693,25 @@ void LlamaCppServer::load(const std::string& model_name,
                          BackendUtils::get_backend_image(llamacpp::descriptor.recipe,
                                                          llamacpp_backend)),
                      command);
+        if (!supports_embeddings && !supports_reranking && !decision_model_) {
+            chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
+            report_parallel_requests(parallel_requests, ctx_size);
+        }
+        if (model_info.type == ModelType::LLM) {
+            set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
+        }
         LOG(DEBUG, "LlamaCpp") << "Model loaded on port " << get_backend_port() << std::endl;
         return;
     }
 
     // For ROCm on Linux, set LD_LIBRARY_PATH to include the ROCm library directory
     std::vector<std::pair<std::string, std::string>> env_vars;
+    if (cuda_uuid_selection) {
+        env_vars.emplace_back("CUDA_VISIBLE_DEVICES", cuda_uuid_selection->visible_devices);
+        LOG(INFO, "LlamaCpp") << "Selecting " << llamacpp_device
+            << " via CUDA_VISIBLE_DEVICES=" << cuda_uuid_selection->visible_devices
+            << " --device " << cuda_uuid_selection->llama_devices << std::endl;
+    }
 #ifndef _WIN32
     if (is_llamacpp_rocm_backend(llamacpp_backend)) {
         // Get the directory containing the executable (where ROCm .so files are)
@@ -629,7 +827,11 @@ void LlamaCppServer::load(const std::string& model_name,
                 << std::endl;
             skip_visible_devices = true;
         }
-        BackendUtils::apply_cuda_env_vars(env_vars, "LlamaCpp", skip_visible_devices);
+        // Use the archive that was actually installed, not the desired target:
+        // an offline/failed upgrade may have kept a working older single-SM binary.
+        const auto installed_arch = BackendUtils::get_installed_llamacpp_cuda_asset_arch();
+        BackendUtils::apply_cuda_env_vars(env_vars, "LlamaCpp", skip_visible_devices,
+                                          installed_arch);
     }
 
 #ifdef __APPLE__
@@ -671,6 +873,17 @@ void LlamaCppServer::load(const std::string& model_name,
 #ifdef _WIN32
     // Avoid inheriting a protected launcher cwd while keeping Linux/macOS behavior unchanged.
     fs::path executable_path = fs::absolute(fs::path(executable));
+    if (resolve_rocm_pci) {
+        try {
+            const auto runtime_device = resolve_windows_rocm_pci_pin(
+                llamacpp_device, executable_path.parent_path(), env_vars);
+            LOG(INFO, "LlamaCpp") << "Resolved ROCm PCI device " << llamacpp_device
+                                 << " to " << runtime_device << std::endl;
+            push_arg(args, reserved_flags, "--device", runtime_device);
+        } catch (const std::exception& e) {
+            throw ConfigurationException(std::string("Windows ROCm PCI resolution failed: ") + e.what());
+        }
+    }
     process_executable = path_to_utf8(executable_path);
     working_dir = path_to_utf8(executable_path.parent_path());
 #endif
@@ -681,10 +894,40 @@ void LlamaCppServer::load(const std::string& model_name,
     command.env = std::move(env_vars);
     command.port = port_;
 
+    LOG(INFO, "LlamaCpp") << "Starting llama-server..." << std::endl;
     bool inherit_llama_output = (log_level_ == "info") || is_debug();
     start_server(
         std::make_unique<NativeProcess>(ProcessOutput{inherit_llama_output, true}, working_dir),
         command);
+    if (!supports_embeddings && !supports_reranking && !decision_model_) {
+        chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
+        report_parallel_requests(parallel_requests, ctx_size);
+    }
+    if (model_info.type == ModelType::LLM) {
+        set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
+    }
+}
+
+void LlamaCppServer::report_parallel_requests(int requests, int ctx_size) {
+    const json slots = read_context_metadata("/slots");
+    if (requests >= 1) {
+        const std::string problem = parallel::llama_slots_problem(slots, requests, ctx_size);
+        if (!problem.empty()) {
+            stop_server();
+            const std::string message =
+                "llama.cpp did not start " + std::to_string(requests) + " parallel requests of " +
+                std::to_string(ctx_size) + " tokens each: " + problem +
+                ". Check the llama.cpp backend version, llamacpp_args and memory.";
+            // A wrong slot count repeats on every attempt, so it must not evict
+            // other models. Slots that are too small may be short of memory.
+            if (!slots.is_array() || slots.size() != static_cast<std::size_t>(requests)) {
+                throw ConfigurationException(message);
+            }
+            throw std::runtime_error(message);
+        }
+    }
+    parallel_report_ =
+        parallel::llama_report(slots, get_launch_command(), chat_context_capacity_).to_json();
 }
 
 json LlamaCppServer::normalize_response_model(json response, const json& request) const {
@@ -724,6 +967,9 @@ json LlamaCppServer::unsupported_decision_request(const std::string& operation) 
 }
 
 json LlamaCppServer::classify(const json& request) {
+    if (rule_head_) {
+        return classify_with_rule_head(request);
+    }
     if (!decision_model_) {
         return unsupported_decision_request("Classification");
     }
@@ -753,6 +999,141 @@ json LlamaCppServer::classify(const json& request) {
                           : 0;
     try {
         return systemone::classify_response(response, request["labels"], top_k);
+    } catch (const std::exception& e) {
+        return ErrorResponse::create(e.what(), ErrorType::BACKEND_ERROR);
+    }
+}
+
+json LlamaCppServer::classify_with_rule_head(const json& request) {
+    const json text = request.contains("text") ? request["text"] : request.value("input", json());
+    if (!text.is_string()) {
+        return systemone::invalid_decision_request("Missing 'input' (or 'text') string in classify request");
+    }
+    if (!request.contains("labels") || !request["labels"].is_array() || request["labels"].empty()) {
+        return systemone::invalid_decision_request(
+            "this model scores a label list supplied per request; include a non-empty "
+            "\"labels\" array in the request body");
+    }
+    std::vector<std::string> labels;
+    for (const auto& label : request["labels"]) {
+        if (!label.is_string()) {
+            return systemone::invalid_decision_request("\"labels\" must be an array of strings");
+        }
+        labels.push_back(label.get<std::string>());
+    }
+    if (const std::string reason = validate_label_list(labels); !reason.empty()) {
+        return systemone::invalid_decision_request(reason);
+    }
+    const int top_k = request.contains("top_k") && request["top_k"].is_number_integer()
+                          ? request["top_k"].get<int>()
+                          : 0;
+
+    if (encoder_max_input_tokens_ <= 0) {
+        return ErrorResponse::create("the prompt-router encoder has no token window",
+                                     ErrorType::BACKEND_ERROR);
+    }
+    const size_t window = static_cast<size_t>(encoder_max_input_tokens_);
+
+    // Carries llama-server's own error response out of the tokenizer callback.
+    struct TokenizeFailure {
+        json response;
+    };
+    auto tokens_of = [this](const std::string& content, bool add_special) {
+        json body = {{"content", content}, {"add_special", add_special}};
+        if (!add_special) body["with_pieces"] = true;
+        json response = tokenize(body);
+        if (response.contains("error")) throw TokenizeFailure{std::move(response)};
+        return response.value("tokens", json());
+    };
+
+    try {
+        RuleHeadCounts counts;
+        {
+            std::lock_guard<std::mutex> lock(rule_head_counts_mutex_);
+            if (!rule_head_counts_) {
+                RuleHeadCounts fresh;
+                fresh.specials = tokens_of("", true).size();
+                fresh.elision = tokens_of("\n...\n", false).size();
+                const json with_special = tokens_of("a", true);
+                const json plain = tokens_of("a", false);
+                try {
+                    fresh.lead = llamacpp::special_token_lead(with_special, plain);
+                    fresh.one_call = with_special.size() == plain.size() + fresh.specials;
+                } catch (const std::runtime_error&) {
+                    fresh.one_call = false;
+                }
+                rule_head_counts_ = fresh;
+            }
+            counts = *rule_head_counts_;
+        }
+
+        // One add_special call gives the ids for /embedding and the pieces for the
+        // spans, so the last prompt that the fit tokenizes is not tokenized again.
+        const std::string label_block = llamacpp::build_router_input(labels, "").text;
+        std::string last_content;
+        json last_with_special;
+        auto pieces_of = [&](const std::string& content) -> json {
+            const bool is_label_block = content == label_block;
+            if (is_label_block) {
+                std::lock_guard<std::mutex> lock(rule_head_counts_mutex_);
+                const auto cached = rule_head_label_tokens_.find(content);
+                if (cached != rule_head_label_tokens_.end()) return cached->second;
+            }
+            json plain;
+            if (counts.one_call) {
+                json response = tokenize(
+                    json{{"content", content}, {"add_special", true}, {"with_pieces", true}});
+                if (response.contains("error")) throw TokenizeFailure{std::move(response)};
+                json with_special = response.value("tokens", json());
+                plain = llamacpp::strip_special_tokens(with_special, counts.lead, counts.specials);
+                last_content = content;
+                last_with_special = std::move(with_special);
+            } else {
+                plain = tokens_of(content, false);
+            }
+            if (is_label_block && plain.is_array() && plain.size() <= window) {
+                std::lock_guard<std::mutex> lock(rule_head_counts_mutex_);
+                if (rule_head_label_tokens_.size() >= MAX_CACHED_LABEL_BLOCKS) {
+                    rule_head_label_tokens_.clear();
+                }
+                rule_head_label_tokens_.emplace(content, plain);
+            }
+            return plain;
+        };
+
+        const llamacpp::RouterFit fit = llamacpp::fit_router_input(
+            labels, text.get<std::string>(), window, counts.specials, counts.elision, pieces_of);
+        bool truncated = fit.truncated;
+
+        llamacpp::RouterTokens tokens = llamacpp::router_tokens(
+            last_content == fit.input.text ? last_with_special : tokens_of(fit.input.text, true),
+            fit.tokens, fit.input.text.size());
+        if (tokens.ids.size() > window) {
+            tokens.ids.resize(window);
+            tokens.spans.resize(window);
+            truncated = true;
+        }
+        const llamacpp::RouterTokenGroups groups =
+            llamacpp::group_router_tokens(fit.input, tokens.spans, labels);
+
+        json embedded = forward_request("/embedding", json{{"content", tokens.ids}});
+        if (embedded.is_object() && embedded.contains("error")) {
+            return encoder_max_input_tokens_ > 0
+                       ? llamacpp::map_encoder_overflow_error(std::move(embedded),
+                                                              encoder_max_input_tokens_)
+                       : embedded;
+        }
+        if (!embedded.is_array() || embedded.empty() || !embedded[0].is_object() ||
+            !embedded[0].contains("embedding")) {
+            throw std::runtime_error("llama-server /embedding returned no token vectors");
+        }
+        const std::vector<double> probabilities = llamacpp::score_router_labels(
+            *rule_head_, embedded[0]["embedding"], tokens.ids.size(), groups);
+        return llamacpp::router_classify_response(labels, probabilities, top_k, truncated);
+    } catch (const TokenizeFailure& failure) {
+        return failure.response;
+    } catch (const std::invalid_argument& e) {
+        return systemone::invalid_decision_request(e.what());
     } catch (const std::exception& e) {
         return ErrorResponse::create(e.what(), ErrorType::BACKEND_ERROR);
     }
@@ -842,11 +1223,11 @@ json LlamaCppServer::get_slots() {
 }
 
 json LlamaCppServer::slots_action(int slot_id, const std::string& action, const json& request_body) {
-    return forward_request("/slots/" + std::to_string(slot_id) + "?action=" + action, request_body);
+    return forward_request("/slots/" + std::to_string(slot_id) + "?action=" + action, request_body, 0);
 }
 
 json LlamaCppServer::tokenize(const json& request_body) {
-    return forward_request("/tokenize", request_body);
+    return forward_request("/tokenize", request_body, 0);
 }
 
 json LlamaCppServer::responses(const json& request) {
@@ -968,17 +1349,49 @@ bool is_ggml_hip_plugin_available() {
     return false;
 }
 
-
 // llamacpp model-management behavior: GGUF metadata + capability labels.
 class LlamaCppOps : public BackendOps {
 public:
+    void add_implied_checkpoints(ModelInfo& info) const override {
+        const std::string main = info.checkpoint();
+        if (!has_label(info.labels, "zero-shot") || has_label(info.labels, "systemone") ||
+            !info.checkpoint("rulehead").empty() || main.empty()) {
+            return;
+        }
+        info.checkpoints["rulehead"] =
+            llamacpp::implied_rule_head_checkpoint(main, is_local_origin(info.source));
+    }
+
+    void download_model(const ModelInfo& info, bool do_not_upgrade, DownloadProgressCallback progress,
+                        const BackendOpsContext& ctx) const override {
+        if (const std::string mixed = llamacpp::mixed_rule_head_source_error(
+                info.model_name, info.checkpoint(), info.checkpoint("rulehead"),
+                is_local_origin(info.source));
+            !mixed.empty()) {
+            throw std::runtime_error(mixed);
+        }
+        try {
+            BackendOps::download_model(info, do_not_upgrade, std::move(progress), ctx);
+        } catch (const MissingCheckpointError& e) {
+            if (e.checkpoint_type != "rulehead") throw;
+            throw std::runtime_error(
+                llamacpp::missing_rule_head_message(info.model_name, info.checkpoint("rulehead")));
+        }
+    }
+
     void resolve_runtime_options(const ModelInfo& info, RecipeOptions& options) const override {
         const json merge_args_value = options.get_option("merge_args");
         const bool merge_args =
             merge_args_value.is_boolean() ? merge_args_value.get<bool>() : true;
         const json custom_args_value = options.get_option("llamacpp_args");
-        const std::string custom_args =
+        std::string custom_args =
             custom_args_value.is_string() ? custom_args_value.get<std::string>() : "";
+        // Covers loads and the settings the app shows, so a saved legacy pin
+        // neither blocks an explicit count nor stays on display.
+        const json parallel_value = options.get_option(parallel::kOption);
+        if (parallel_value.is_number_integer() && parallel_value.get<std::int64_t>() >= 1) {
+            custom_args = parallel::drop_legacy_parallel_pin(custom_args);
+        }
         const json backend_value = options.get_option("llamacpp_backend");
         const std::string backend =
             backend_value.is_string() ? backend_value.get<std::string>() : "";
@@ -1031,6 +1444,15 @@ public:
     }
 
     std::string validate_registration_checkpoint(const std::string& checkpoint) const override {
+        if (llamacpp::checkpoint_is_local(checkpoint, false)) return "";
+        // lemond resolves a relative path against its own working folder, which is
+        // not the client's, and a remote client's is on another machine.
+        if (checkpoint.rfind("./", 0) == 0 || checkpoint.rfind("../", 0) == 0 ||
+            checkpoint.rfind(".\\", 0) == 0 || checkpoint.rfind("..\\", 0) == 0) {
+            return "'" + checkpoint + "' is a relative path. lemond reads a GGUF on disk "
+                   "from its own machine and working folder, not the client's, so name "
+                   "the file by its absolute path.";
+        }
         // A GGUF checkpoint must name its quant via CHECKPOINT:VARIANT.
         std::string lower = checkpoint;
         std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
@@ -1045,6 +1467,41 @@ public:
     }
 
     std::string validate_load(const ModelInfo& info) const override {
+        if (is_dflash_draft_checkpoint(info.checkpoint("draft")) &&
+            !has_label(info.labels, "dflash")) {
+            return "model '" + info.model_name + "' has a DFlash draft checkpoint but no "
+                   "'dflash' label. Add the label or remove the draft checkpoint.";
+        }
+        if (is_rule_head_router_model(info) &&
+            (info.type != ModelType::CLASSIFICATION || has_label(info.labels, "systemone"))) {
+            return "model '" + info.model_name + "' has a 'rulehead' checkpoint, which lemond "
+                   "applies only to a prompt-router encoder labelled 'classification' and "
+                   "'zero-shot', not 'systemone'";
+        }
+        if (is_rule_head_router_model(info)) {
+            if (info.extra<bool>("hf_load", false)) {
+                return "model '" + info.model_name + "' has a 'rulehead' checkpoint and "
+                       "'hf_load', but lemond reads the encoder's width from the GGUF header "
+                       "to apply the head, and with 'hf_load' it has no GGUF of its own. "
+                       "Remove 'hf_load'.";
+            }
+            const std::string mixed = llamacpp::mixed_rule_head_source_error(
+                info.model_name, info.checkpoint(), info.checkpoint("rulehead"),
+                is_local_origin(info.source));
+            if (!mixed.empty()) return mixed;
+            // Else the folder reaches llama-server as -m, and the missing GGUF
+            // header surfaces only as an unknown encoder width.
+            if (llamacpp::checkpoint_is_local(info.checkpoint(), is_local_origin(info.source))) {
+                const std::string folder = llamacpp::local_directory_checkpoint_error(
+                    info.model_name,
+                    info.resolved_path().empty() ? info.checkpoint() : info.resolved_path());
+                if (!folder.empty()) return folder;
+            }
+        }
+        if (has_label(info.labels, "zero-shot") && !has_label(info.labels, "systemone") &&
+            !is_rule_head_router_model(info)) {
+            return llamacpp::missing_rule_head_message(info.model_name, llamacpp::RULE_HEAD_FILE);
+        }
         if (!has_label(info.labels, "systemone")) return "";
         return llamacpp::decision_model_load_refusal(info.model_name,
                                                      info.extra<bool>("hf_load", false),
