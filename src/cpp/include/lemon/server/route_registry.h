@@ -30,6 +30,9 @@ public:
     // RequestMiddleware leaves these exact paths out of the access log.
     bool is_quiet(const std::string& path) const;
 
+    // An httplib regex that matches every path no route serves for method.
+    std::string unrouted_pattern(const std::string& method) const;
+
     // Runs the route that would serve req, without a socket. Returns false when none matches.
     bool dispatch(const httplib::Request& req, httplib::Response& res) const;
 

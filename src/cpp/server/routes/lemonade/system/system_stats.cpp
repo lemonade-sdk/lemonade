@@ -33,6 +33,12 @@ public:
             "Linux, AMD and NVIDIA GPUs are enumerated; on Windows, NVIDIA GPUs through NVML and AMD "
             "GPUs through DXGI, DXCore, D3DKMT and PDH; on macOS `gpus` is empty. NVML does not report "
             "whether memory is dedicated or shared, so NVIDIA GPUs report `memory_type` as `unknown`.",
+            "`npu_percent` comes from the `amdxdna` driver's column utilization sensors on Linux, "
+            "and on Windows from the PDH `GPU Engine` counters of the NPU adapter (the compute-only "
+            "adapter DXCore types as an NPU, or on Windows builds without DXCore hardware types, "
+            "one that runs neither graphics nor compute shaders), the same source as Task "
+            "Manager's NPU graph. It is `0` while the NPU sleeps or no process has it open, and "
+            "`null` on macOS, when no NPU is found, or when its counters cannot be read.",
         };
 
         RouteResponse response;

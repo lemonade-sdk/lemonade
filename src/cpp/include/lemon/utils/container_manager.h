@@ -142,6 +142,11 @@ public:
     void stop(const std::string& name) const;
     // The container's address on its network, or "" while it has none.
     std::string address(const std::string& name) const;
+    // For log lines, these say why inspect failed rather than answering as if
+    // the container had no address: its address, or "none" while it has none,
+    // and its state and networks as the tool prints them.
+    std::string describe_address(const std::string& name, int timeout_seconds) const;
+    std::string describe(const std::string& name, int timeout_seconds) const;
 
     // lemonade-<instance>-<recipe>-<backend>-<model>, reduced to the
     // characters a container name accepts. `instance` is the port the owning

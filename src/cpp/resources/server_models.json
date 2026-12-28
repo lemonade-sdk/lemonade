@@ -478,6 +478,42 @@
         ],
         "size": 3.15
     },
+    "Mistral-5-Nano-95B-A7B-GGUF": {
+        "checkpoints": {
+            "main": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:UD-Q4_K_XL",
+            "draft": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+            "mmproj": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:mmproj-BF16.gguf"
+        },
+        "recipe": "llamacpp",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "hot",
+            "reasoning",
+            "tool-calling",
+            "vision",
+            "mtp"
+        ],
+        "size": 60.3
+    },
+    "Muse-Glimmer-1.5-30B-GGUF": {
+        "checkpoints": {
+            "main": "meta-models/Muse-Glimmer-1.5-30B-GGUF:Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+            "draft": "meta-models/Muse-Glimmer-1.5-30B-GGUF:dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+            "mmproj": "meta-models/Muse-Glimmer-1.5-30B-GGUF:mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"
+        },
+        "recipe": "llamacpp",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "hot",
+            "reasoning",
+            "tool-calling",
+            "vision",
+            "dflash"
+        ],
+        "size": 19.2
+    },
     "Muse-Glimmer-30B-GGUF": {
         "checkpoints": {
             "main": "unsloth/Muse-Glimmer-30B-GGUF:UD-Q4_K_XL",
@@ -488,7 +524,6 @@
         "suggested": true,
         "labels": [
             "chat",
-            "hot",
             "tool-calling",
             "vision",
             "reasoning",
@@ -1685,6 +1720,15 @@
         ],
         "size": 0.0367
     },
+    "Qwen3-Reranker-0.6B-Gufo": {
+        "checkpoint": "Qwen/Qwen3-Reranker-0.6B",
+        "recipe": "gufo",
+        "suggested": true,
+        "labels": [
+            "reranking"
+        ],
+        "size": 1.21
+    },
     "Devstral-Small-2507-GGUF": {
         "checkpoint": "mistralai/Devstral-Small-2507_gguf:Q4_K_M",
         "recipe": "llamacpp",
@@ -2161,6 +2205,30 @@
             "fps": 16
         }
     },
+    "Wan2.2-TI2V-5B-GGUF": {
+        "checkpoints": {
+            "main": "QuantStack/Wan2.2-TI2V-5B-GGUF:Wan2.2-TI2V-5B-Q8_0.gguf",
+            "t5xxl": "city96/umt5-xxl-encoder-gguf:umt5-xxl-encoder-Q8_0.gguf",
+            "vae": "Comfy-Org/Wan-2.2:split_files/vae/wan2.2_vae.safetensors"
+        },
+        "recipe": "sd-cpp",
+        "suggested": true,
+        "labels": [
+            "video",
+            "image-to-video"
+        ],
+        "size": 12.9,
+        "recipe_options": {
+            "steps": 20,
+            "cfg_scale": 5.0,
+            "width": 1280,
+            "height": 704,
+            "sampling_method": "euler",
+            "flow_shift": 5.0,
+            "video_frames": 33,
+            "fps": 24
+        }
+    },
     "Wan2.2-TI2V-5B-TheNoise": {
         "checkpoints": {
             "main": "Comfy-Org/Wan-2.2:split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
@@ -2354,6 +2422,31 @@
             "height": 480,
             "sampler": "euler",
             "flow_shift": 12.0,
+            "video_frames": 124,
+            "fps": 24
+        }
+    },
+    "H3-Video-Ref2V-Turbo-INT8": {
+        "checkpoints": {
+            "main": "MATLOWAI/minimax-h3-fused-turbo-int8-convrot:diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+            "text_encoder": "Comfy-Org/MiniMax-H3:text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+            "vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors",
+            "audio_vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_audio_vae_fp32.safetensors"
+        },
+        "recipe": "thenoise",
+        "suggested": true,
+        "labels": [
+            "video",
+            "image-to-video",
+            "ref-to-video"
+        ],
+        "size": 50.23,
+        "recipe_options": {
+            "steps": 4,
+            "cfg_scale": 1.0,
+            "width": 832,
+            "height": 480,
+            "sampler": "euler",
             "video_frames": 124,
             "fps": 24
         }
@@ -3020,6 +3113,29 @@
         ],
         "size": 62.47
     },
+    "Qwen4-35B-A3B-W4A16-SGLang": {
+        "checkpoint": "Nicolassuez/Qwen4-35B-A3B-W4A16-Dense",
+        "recipe": "sglang",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "mtp"
+        ],
+        "size": 43.2,
+        "recipe_options": {
+            "sglang_args": "--max-running-requests 4 --cuda-graph-max-bs-decode 4"
+        }
+    },
+    "Qwen3.5-0.8B-SGLang": {
+        "checkpoint": "Qwen/Qwen3.5-0.8B",
+        "recipe": "sglang",
+        "suggested": false,
+        "labels": [
+            "chat",
+            "reasoning"
+        ],
+        "size": 1.77
+    },
     "Bert-Phishing-ONNX": {
         "checkpoint": "lemonade-sdk/bert-finetuned-phishing-ONNX",
         "recipe": "onnxruntime",
@@ -3433,13 +3549,14 @@
     "Swift-1.5-IQ3_S-Strata": {
         "checkpoints": {
             "main": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
-            "shard_2": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf"
+            "shard_2": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf",
+            "vision": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:mmproj-Swift-Qwen3.8-Flash-Next-BF16.gguf"
         },
         "recipe": "strata",
         "suggested": true,
-        "labels": ["chat", "reasoning", "tool-calling"],
-        "size": 83.6,
-        "min_resident_gb": 62,
+        "labels": ["chat", "reasoning", "tool-calling", "vision"],
+        "size": 84.5,
+        "min_resident_gb": 63,
         "strata": {
             "family": "swift",
             "model": "IQ3_S",
@@ -3804,6 +3921,24 @@
             "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d"
         }
     },
+    "Mistral-5-Nano-95B-A7B-Gufo": {
+        "checkpoints": {
+            "main": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:UD-Q4_K_XL",
+            "draft": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+            "mmproj": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:mmproj-BF16.gguf"
+        },
+        "recipe": "gufo",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "reasoning",
+            "tool-calling",
+            "vision",
+            "mtp",
+            "hot"
+        ],
+        "size": 60.3
+    },
     "Qwen4-35B-A3B-Gufo": {
         "checkpoints": {
             "main": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
@@ -4008,6 +4143,20 @@
             "reasoning"
         ],
         "size": 22.3
+    },
+    "Mistral-5-Nano-95B-A7B-Loom": {
+        "checkpoint": "loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom",
+        "recipe": "loom",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "reasoning",
+            "tool-calling",
+            "vision",
+            "mtp",
+            "hot"
+        ],
+        "size": 60.3
     },
     "Muse-Glimmer-30B-Loom": {
         "checkpoint": "loom-fun/ggml-org-Muse-Glimmer-30B-loom",

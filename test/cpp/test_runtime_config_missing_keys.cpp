@@ -44,7 +44,7 @@ int main() {
         {"host", [&] { return json(config.host()); }},
         {"log_level", [&] { return json(config.log_level()); }},
         {"extra_models_dir", [&] { return json(config.extra_models_dir()); }},
-        {"global_timeout", [&] { return json(config.global_timeout()); }},
+        {"global_timeout", [&] { return json(config.legacy_global_timeout_seconds()); }},
         {"max_loaded_models", [&] { return json(config.max_loaded_models()); }},
         {"models_dir", [&] { return json(config.models_dir()); }},
         {"ctx_size", [&] { return json(config.ctx_size()); }},
