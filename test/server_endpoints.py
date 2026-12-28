@@ -7937,6 +7937,24 @@ class EndpointTests(ServerTestBase):
             self.assertFalse(self._get_model(name)["downloaded"])
             self.assertExtraModelsListed(extra_dir, {})
 
+    def test_021yla_llamacpp_backend_change_announces_the_model_list(self):
+        """The backend decides which imported GGUFs are listed, so changing it
+        raises models_generation before any client asks for the list."""
+
+        def generation():
+            response = requests.get(f"{self.base_url}/health", timeout=TIMEOUT_DEFAULT)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["models_generation"]
+
+        with self._extra_models_dir(ggufs=["Announced.gguf"]):
+            self._listed_models()
+            before = generation()
+            prior = self._set_config_key("llamacpp", {"backend": "cpu"})
+            try:
+                self.assertGreater(generation(), before)
+            finally:
+                self._set_config_key("llamacpp", {"backend": prior["backend"]})
+
     def test_021ym_registered_shards_and_unrelated_quantization(self):
         """Every registered shard stays out of extra.*, other variants remain."""
         name = f"user.Shards-{uuid.uuid4().hex[:8]}"

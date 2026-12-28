@@ -303,7 +303,11 @@ Names are assigned before anything is left out: a skipped model still reserves t
 
 `read_gguf_architecture()` reads only the architecture key. The scan runs over files nobody has vetted, so the function allocates nothing from a length stored in the file and gives up after 32 MiB of keys and strings. A file it gives up on stays in the list, because the load error says more than a missing entry.
 
-`BackendUtils::may_use_unpinned_build()` decides whether the operator's own llama.cpp build may be in use. A `llama-server` on the `PATH` is enough, whatever the global backend is, because a model can select `system` for itself and has to be listed first. Changing `llamacpp.backend` or a `llamacpp.*_bin` key drops the model cache so the next request scans again.
+`BackendUtils::may_use_unpinned_build()` decides whether the operator's own llama.cpp build may be in use. A `llama-server` on the `PATH` is enough, whatever the global backend is, because a model can select `system` for itself and has to be listed first. Changing `llamacpp.backend` or a `llamacpp.*_bin` key scans again and raises `models_generation`, so clients with an open model list fetch it again.
+
+A folder that cannot be split into variants is one model, which runs the first file that is not left out. A new scan can therefore put another file behind the same id. When a `*_bin` change reloads models, `ConfigEffects` compares the file each imported model was loaded from with the one its id stands for now, and leaves the model unloaded if they differ.
+
+An `mmproj` file directly in a category folder is attached only when the folder holds a single model, counting the ones left out, because it may belong to one of those.
 
 ### ACE-Step (`acestep`)
 

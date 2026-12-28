@@ -381,10 +381,12 @@ public:
 
     // Multi-model support: Model metadata
     void set_model_metadata(const std::string& model_name, const std::string& checkpoint,
-                           ModelType type, DeviceType device, const RecipeOptions& recipe_options) {
+                           ModelType type, DeviceType device, const RecipeOptions& recipe_options,
+                           const std::string& main_path = "") {
         std::lock_guard<std::mutex> lock(state_mutex_);
         model_name_ = model_name;
         checkpoint_ = checkpoint;
+        main_path_ = main_path;
         model_type_ = type;
         device_type_ = device;
         recipe_options_ = recipe_options;
@@ -392,6 +394,7 @@ public:
 
     std::string get_model_name() const { return model_name_; }
     std::string get_checkpoint() const { return checkpoint_; }
+    std::string get_main_path() const { return main_path_; }
     std::vector<std::string> get_reasoning_effort_levels() const {
         std::lock_guard<std::mutex> lock(state_mutex_);
         return reasoning_effort_levels_;
@@ -686,6 +689,7 @@ protected:
     // Multi-model support fields
     std::string model_name_;
     std::string checkpoint_;
+    std::string main_path_;
     ModelType model_type_ = ModelType::LLM;
     ResidencyClass residency_class_ = ResidencyClass::Standard;
     DeviceType device_type_ = DEVICE_NONE;

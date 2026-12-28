@@ -622,8 +622,9 @@ static void test_filtering_keeps_model_ids() {
     const ModelInfo* second = find_model(models, "extra.Second");
     check("supported category model takes the category alias",
           second != nullptr && has_alias(*second, "embeddings"));
-    check("only runnable category model gets the mmproj",
-          second != nullptr && second->checkpoints.count("mmproj") == 1);
+    check("mmproj beside a skipped model stays ambiguous",
+          second != nullptr && second->checkpoints.count("mmproj") == 0 &&
+              !has_label(*second, "vision"));
     check("only supported models are listed", models.size() == 4);
 
     fs::remove_all(dir);

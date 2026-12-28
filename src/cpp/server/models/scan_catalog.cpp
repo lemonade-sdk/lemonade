@@ -464,11 +464,7 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
         const auto logical_models = group_logical_models(files, mmproj_files);
 
         const std::string deployment_label = category_path.filename().string();
-        const auto runnable_models = std::count_if(
-            logical_models.begin(), logical_models.end(), [&](const auto& model_files) {
-                return unrunnable.count(model_files.front()) == 0;
-            });
-        const fs::path direct_mmproj = runnable_models == 1 && !mmproj_files.empty()
+        const fs::path direct_mmproj = logical_models.size() == 1 && !mmproj_files.empty()
             ? mmproj_files.front()
             : fs::path();
         bool alias_free = !logical_models.empty() &&
