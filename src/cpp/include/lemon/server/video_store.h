@@ -69,6 +69,8 @@ std::string restore_references(nlohmann::json& request);
 
 // Returns an error when a client request carries a field only the server sets:
 // `image_file` or a reference's `media_file`, which name stored inputs of other jobs.
+// `references` or one of its items written as a job expression is refused too, since
+// it could resolve to a `media_file` after this check.
 std::string reject_server_fields(const nlohmann::json& request);
 
 // Returns an error when a reference's media is a job expression, which only a generic

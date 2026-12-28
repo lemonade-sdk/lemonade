@@ -319,6 +319,13 @@ static void test_references() {
           !store::reject_server_fields({{"references", {{{"media_file", "video-x.ref.b64"}}}}}).empty() &&
               !store::reject_server_fields({{"image_file", "x"}}).empty() &&
               store::reject_server_fields(all).empty());
+    check("refs: a references expression is refused, since it could resolve to a media_file",
+          store::reject_server_fields({{"references", "${inputs.refs}"}}).find("job expression") !=
+                  std::string::npos &&
+              store::reject_server_fields({{"references", {{{"media", "AAAA"}}, "${inputs.ref}"}}})
+                      .find("references[1]") != std::string::npos);
+    check("refs: a media expression is still left for the engine",
+          store::reject_server_fields({{"references", {{{"media", "${steps.a.output}"}}}}}).empty());
 }
 
 static void test_model_inputs() {
