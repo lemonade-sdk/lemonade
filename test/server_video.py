@@ -847,6 +847,28 @@ class VideoGenerationTests(ServerTestBase):
         finally:
             requests.delete(f"{self.base_url}/jobs/{job_id}", timeout=TIMEOUT_DEFAULT)
 
+    def test_019_job_references_expression_is_refused(self):
+        """An expression in place of references could resolve to another job's media_file."""
+        stored = {"media_file": "video-" + "0" * 32 + ".ref.b64", "role": "control"}
+        for references, error in (
+            ("${inputs.refs}", "'references' must be an array"),
+            (["${inputs.ref}"], "'references[0]' must be an object"),
+        ):
+            params = {
+                "model": "Wan2.1-T2V-1.3B",
+                "prompt": "a cat",
+                "references": references,
+            }
+            body = {
+                "steps": [{"id": "video", "op": "generate_video", "params": params}],
+                "inputs": {"refs": [stored], "ref": stored},
+            }
+            response = requests.post(
+                f"{self.base_url}/jobs", json=body, timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(response.status_code, 400, response.text[:300])
+            self.assertIn(error, response.text)
+
 
 if __name__ == "__main__":
     run_server_tests(VideoGenerationTests, description="VIDEO GENERATION TESTS")
