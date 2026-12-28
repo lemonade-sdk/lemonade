@@ -7946,14 +7946,24 @@ class EndpointTests(ServerTestBase):
             self.assertEqual(response.status_code, 200, response.text)
             return response.json()["models_generation"]
 
+        config = requests.get(
+            f"http://localhost:{PORT}/internal/config",
+            headers=_auth_headers(),
+            timeout=TIMEOUT_DEFAULT,
+        ).json()
+        current = config["llamacpp"]["backend"]
+        other = "metal" if platform.system() == "Darwin" else "cpu"
+        if current == other:
+            other = "auto"
+
         with self._extra_models_dir(ggufs=["Announced.gguf"]):
             self._listed_models()
             before = generation()
-            prior = self._set_config_key("llamacpp", {"backend": "cpu"})
+            self._set_config_key("llamacpp", {"backend": other})
             try:
                 self.assertGreater(generation(), before)
             finally:
-                self._set_config_key("llamacpp", {"backend": prior["backend"]})
+                self._set_config_key("llamacpp", {"backend": current})
 
     def test_021ym_registered_shards_and_unrelated_quantization(self):
         """Every registered shard stays out of extra.*, other variants remain."""
