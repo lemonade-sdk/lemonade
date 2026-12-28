@@ -551,6 +551,100 @@ inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
     return true;
 }
 
+enum class GgufArchitectureStatus { Found, Missing, Unreadable };
+
+inline GgufArchitectureStatus read_gguf_architecture(const std::string& path,
+                                                     std::string& architecture) {
+    constexpr uint64_t max_scan_bytes = 32 * 1024 * 1024;
+    constexpr uint64_t max_architecture_length = 128;
+    constexpr char architecture_key[] = "general.architecture";
+    constexpr uint64_t architecture_key_length = sizeof(architecture_key) - 1;
+
+    std::ifstream in(lemon::utils::path_from_utf8(path), std::ios::binary);
+    char magic[4] = {};
+    in.read(magic, sizeof(magic));
+    if (!in || std::memcmp(magic, "GGUF", 4) != 0) return GgufArchitectureStatus::Unreadable;
+
+    uint32_t version = 0;
+    uint64_t tensor_count = 0;
+    uint64_t kv_count = 0;
+    if (!read_gguf_le(in, version) || !read_gguf_le(in, tensor_count) ||
+        !read_gguf_le(in, kv_count)) {
+        return GgufArchitectureStatus::Unreadable;
+    }
+
+    uint64_t budget = max_scan_bytes;
+    const auto read_length = [&](uint64_t& length) {
+        if (budget < sizeof(length) || !read_gguf_le(in, length)) return false;
+        budget -= sizeof(length);
+        if (length > budget) return false;
+        budget -= length;
+        return true;
+    };
+    const auto skip_string = [&]() {
+        uint64_t length = 0;
+        if (!read_length(length)) return false;
+        in.ignore(static_cast<std::streamsize>(length));
+        return static_cast<bool>(in);
+    };
+
+    for (uint64_t i = 0; i < kv_count; ++i) {
+        uint64_t key_length = 0;
+        if (!read_length(key_length)) return GgufArchitectureStatus::Unreadable;
+        bool is_architecture = false;
+        if (key_length == architecture_key_length) {
+            char key[architecture_key_length] = {};
+            in.read(key, sizeof(key));
+            is_architecture = std::memcmp(key, architecture_key, sizeof(key)) == 0;
+        } else {
+            in.ignore(static_cast<std::streamsize>(key_length));
+        }
+        uint32_t type = 0;
+        if (!read_gguf_le(in, type)) return GgufArchitectureStatus::Unreadable;
+
+        if (is_architecture) {
+            if (type != 8) return GgufArchitectureStatus::Missing;
+            uint64_t length = 0;
+            if (!read_length(length) || length > max_architecture_length) {
+                return GgufArchitectureStatus::Unreadable;
+            }
+            char value[max_architecture_length] = {};
+            in.read(value, static_cast<std::streamsize>(length));
+            if (!in) return GgufArchitectureStatus::Unreadable;
+            architecture.assign(value, static_cast<size_t>(length));
+            return architecture.empty() ? GgufArchitectureStatus::Missing
+                                        : GgufArchitectureStatus::Found;
+        }
+
+        bool skipped = false;
+        if (type == 8) {
+            skipped = skip_string();
+        } else if (type == 9) {
+            uint32_t elem_type = 0;
+            uint64_t count = 0;
+            if (!read_gguf_le(in, elem_type) || !read_gguf_le(in, count)) {
+                return GgufArchitectureStatus::Unreadable;
+            }
+            if (elem_type == 8) {
+                skipped = true;
+                for (uint64_t j = 0; skipped && j < count; ++j) skipped = skip_string();
+            } else {
+                const uint64_t elem_size = gguf_scalar_size(elem_type);
+                skipped = elem_size > 0 && count <= INT64_MAX / elem_size &&
+                          skip_gguf_bytes(in, count * elem_size);
+            }
+        } else {
+            skipped = skip_gguf_value(in, type);
+        }
+        if (!skipped) return GgufArchitectureStatus::Unreadable;
+    }
+
+    const std::streamoff header_end = in.tellg();
+    in.seekg(0, std::ios::end);
+    if (header_end < 0 || !in || in.tellg() < header_end) return GgufArchitectureStatus::Unreadable;
+    return GgufArchitectureStatus::Missing;
+}
+
 /// Compute KV cache bytes-per-token using raw per-layer arrays from GGUF.
 ///
 /// When head_count_kv_per_layer and sliding_window_pattern are populated,

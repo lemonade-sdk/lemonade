@@ -126,19 +126,23 @@ static CacheRepoNaming cache_repo_naming(const fs::path& dir_path,
 // newcomer keeps both and leaves the first model's id alone. Ids and kept
 // folder names share one namespace, so a qualified id can never shadow a
 // folder name another model already owns.
-void add_extra_model(std::map<std::string, ModelInfo>& discovered,
+std::string add_extra_model(std::map<std::string, ModelInfo>& discovered,
                             std::set<std::string>& claimed_names,
                             const std::string& base_name,
                             const std::string& qualifier,
                             ModelInfo info,
-                            const std::set<std::string>* reserved_ids = nullptr) {
+                            const std::set<std::string>* reserved_ids,
+                            bool runnable) {
     static const std::set<std::string> no_reserved;
     const std::string prefix(extra_model_prefix);
     const std::string name = reserve_unique_name(claimed_names,
                                                  reserved_ids ? *reserved_ids : no_reserved,
                                                  prefix, base_name, qualifier);
+    if (!runnable) return {};
     info.model_name = prefix + name;
-    discovered.emplace(info.model_name, std::move(info));
+    const std::string id = info.model_name;
+    discovered.emplace(id, std::move(info));
+    return id;
 }
 
 const std::set<std::string>& reserved_extra_model_ids() {
@@ -158,55 +162,75 @@ bool is_draft_gguf_filename(std::string filename) {
            filename.rfind("dflash-", 0) == 0 || filename == "dflash.gguf";
 }
 
-// Empty when llama.cpp can run the file. A header that cannot be read keeps the
-// file: discovery predates this check, and an unreadable file fails at load time
-// with a clearer error than its absence from the list would give.
 std::string llamacpp_unsupported_reason(const fs::path& gguf_path) {
-    lemon::GgufMetadata metadata;
-    if (!lemon::read_gguf_metadata(metadata, path_to_utf8(gguf_path))) return {};
-    if (metadata.architecture.empty()) return "it declares no architecture";
-    if (!lemon::llamacpp_architecture_is_supported_by_all_backends(metadata.architecture)) {
-        return "llama.cpp does not support its architecture '" + metadata.architecture + "'";
+    std::string architecture;
+    switch (lemon::read_gguf_architecture(path_to_utf8(gguf_path), architecture)) {
+        case lemon::GgufArchitectureStatus::Unreadable:
+            return {};
+        case lemon::GgufArchitectureStatus::Missing:
+            return "it declares no architecture";
+        case lemon::GgufArchitectureStatus::Found:
+            break;
+    }
+    if (!lemon::llamacpp_architecture_is_supported_by_any_backend(architecture)) {
+        return "llama.cpp does not support its architecture '" + architecture + "'";
     }
     return {};
 }
 
-// Only the first shard of a split GGUF carries its architecture, so it decides
-// for the whole set. mmproj files are attached by name and never checked.
-void drop_unrunnable(std::vector<fs::path>& files, bool keep_unknown) {
-    if (keep_unknown) return;
-    std::sort(files.begin(), files.end(), [](const fs::path& lhs, const fs::path& rhs) {
-        return lhs.generic_string() < rhs.generic_string();
-    });
-    std::map<std::pair<std::string, int>, bool> shard_verdicts;
-    std::vector<fs::path> kept;
-    for (const auto& file : files) {
-        const std::string filename = file.filename().string();
-        if (gguf_reader_detail::contains_ignore_case(filename, "mmproj")) {
-            kept.push_back(file);
-            continue;
-        }
-        std::string shard_base;
-        int shard_total = 0;
-        const bool sharded = is_gguf_shard_filename(filename, &shard_base, &shard_total);
-        const auto key = std::make_pair(shard_base, shard_total);
-        if (sharded) {
-            auto it = shard_verdicts.find(key);
-            if (it != shard_verdicts.end()) {
-                if (it->second) kept.push_back(file);
-                continue;
-            }
-        }
-        const std::string reason = llamacpp_unsupported_reason(file);
-        if (sharded) shard_verdicts[key] = reason.empty();
-        if (reason.empty()) {
-            kept.push_back(file);
-        } else {
-            LOG(INFO, "ModelManager") << "Skipping " << path_to_utf8(file) << ": " << reason
-                                      << std::endl;
+int shard_index(const fs::path& file) {
+    int index = 0;
+    is_gguf_shard_filename(file.filename().string(), nullptr, nullptr, &index);
+    return index;
+}
+
+fs::path first_shard(const fs::path& model_file, const std::vector<fs::path>& siblings) {
+    std::string base;
+    int total = 0;
+    if (!is_gguf_shard_filename(model_file.filename().string(), &base, &total)) return model_file;
+    for (const auto& sibling : siblings) {
+        if (shard_index(sibling) == 1 &&
+            same_shard_family(sibling.filename().string(), base, total)) {
+            return sibling;
         }
     }
-    files = std::move(kept);
+    return model_file;
+}
+
+void add_name_aliases(ModelInfo& info, const std::string& name) {
+    info.input_aliases.push_back(name);
+    info.input_aliases.push_back(std::string(extra_model_prefix) + name);
+}
+
+void collect_unrunnable(const std::vector<fs::path>& files, std::set<fs::path>& unrunnable) {
+    const auto runnable = [](const fs::path& file) {
+        const std::string reason = llamacpp_unsupported_reason(file);
+        if (reason.empty()) return true;
+        LOG(INFO, "ModelManager") << "Skipping " << path_to_utf8(file) << ": " << reason
+                                  << std::endl;
+        return false;
+    };
+
+    std::map<std::pair<std::string, int>, std::vector<fs::path>> shard_sets;
+    for (const auto& file : files) {
+        const std::string filename = file.filename().string();
+        if (gguf_reader_detail::contains_ignore_case(filename, "mmproj")) continue;
+        std::string shard_base;
+        int shard_total = 0;
+        if (is_gguf_shard_filename(filename, &shard_base, &shard_total)) {
+            shard_sets[{shard_base, shard_total}].push_back(file);
+        } else if (!runnable(file)) {
+            unrunnable.insert(file);
+        }
+    }
+    for (const auto& [family, shards] : shard_sets) {
+        const auto first = std::find_if(shards.begin(), shards.end(), [](const fs::path& shard) {
+            return shard_index(shard) == 1;
+        });
+        if (first != shards.end() && !runnable(*first)) {
+            unrunnable.insert(shards.begin(), shards.end());
+        }
+    }
 }
 
 }  // namespace
@@ -333,6 +357,7 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
     // The first model to keep a folder name owns it in both its bare and
     // extra. forms; resolving each form separately could split them.
     std::set<std::string> claimed_names;
+    std::set<fs::path> unrunnable;
     auto add_standalone_model = [&](const std::vector<fs::path>& model_files,
                                     const std::string& deployment_label,
                                     const fs::path& mmproj_file = fs::path()) {
@@ -366,16 +391,12 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
             info.labels.push_back("vision");
         }
 
-        if (!deployment_label.empty() && claimed_names.insert(deployment_label).second) {
-            info.input_aliases.push_back(deployment_label);
-            info.input_aliases.push_back(std::string(extra_model_prefix) + deployment_label);
-        }
-
-        add_extra_model(discovered, claimed_names, base_name,
-                        gguf_path.parent_path().filename().string(),
-                        std::move(info), deployment_label.empty()
-                            ? nullptr
-                            : &reserved_extra_model_ids());
+        return add_extra_model(discovered, claimed_names, base_name,
+                               gguf_path.parent_path().filename().string(),
+                               std::move(info), deployment_label.empty()
+                                   ? nullptr
+                                   : &reserved_extra_model_ids(),
+                               unrunnable.count(gguf_path) == 0);
     };
 
     // Files sitting directly in a directory are separate models, except where
@@ -412,16 +433,23 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
                   [](const auto& lhs, const auto& rhs) {
                       return lhs.front().generic_string() < rhs.front().generic_string();
                   });
+        for (auto& model_files : logical_models) {
+            std::stable_sort(model_files.begin(), model_files.end(),
+                             [](const fs::path& lhs, const fs::path& rhs) {
+                                 return shard_index(lhs) < shard_index(rhs);
+                             });
+        }
         return logical_models;
     };
 
-    drop_unrunnable(standalone_files, false);
-    for (auto& [category_path, files] : category_files) {
-        drop_unrunnable(files, local_llamacpp_);
+    collect_unrunnable(standalone_files, unrunnable);
+    for (const auto& [category_path, files] : category_files) {
+        if (!local_llamacpp_) collect_unrunnable(files, unrunnable);
     }
-    for (auto& [dir_path, gguf_files] : dirs_with_gguf) {
-        drop_unrunnable(gguf_files,
-                        local_llamacpp_ && !extra_model_deployment_label(dir_path, search_path).empty());
+    for (const auto& [dir_path, gguf_files] : dirs_with_gguf) {
+        if (!local_llamacpp_ || extra_model_deployment_label(dir_path, search_path).empty()) {
+            collect_unrunnable(gguf_files, unrunnable);
+        }
     }
 
     // Root files claim their short id first, so adding a reserved directory
@@ -432,27 +460,36 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
     }
 
     for (const auto& [category_path, files] : category_files) {
-        if (files.empty()) continue;
         std::vector<fs::path> mmproj_files;
         const auto logical_models = group_logical_models(files, mmproj_files);
 
         const std::string deployment_label = category_path.filename().string();
-        const fs::path direct_mmproj = logical_models.size() == 1 && !mmproj_files.empty()
+        const auto runnable_models = std::count_if(
+            logical_models.begin(), logical_models.end(), [&](const auto& model_files) {
+                return unrunnable.count(model_files.front()) == 0;
+            });
+        const fs::path direct_mmproj = runnable_models == 1 && !mmproj_files.empty()
             ? mmproj_files.front()
             : fs::path();
+        bool alias_free = !logical_models.empty() &&
+                          claimed_names.insert(deployment_label).second;
         for (const auto& model_files : logical_models) {
-            add_standalone_model(model_files, deployment_label, direct_mmproj);
+            const std::string id =
+                add_standalone_model(model_files, deployment_label, direct_mmproj);
+            if (alias_free && !id.empty()) {
+                add_name_aliases(discovered.at(id), deployment_label);
+                alias_free = false;
+            }
         }
     }
 
     // Process directories (multimodal and multi-shard models)
     for (auto& [dir_path, gguf_files] : dirs_with_gguf) {
-        if (gguf_files.empty()) continue;
         std::sort(gguf_files.begin(), gguf_files.end(),
                   [](const fs::path& lhs, const fs::path& rhs) {
                       return lhs.generic_string() < rhs.generic_string();
                   });
-        scan_directory(dir_path, gguf_files, discovered, search_path,
+        scan_directory(dir_path, gguf_files, unrunnable, discovered, search_path,
                                            claimed_names);
     }
 
@@ -464,6 +501,7 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
 void ScanCatalog::scan_directory(
     const fs::path& dir_path,
     const std::vector<fs::path>& gguf_files,
+    const std::set<fs::path>& unrunnable,
     std::map<std::string, ModelInfo>& discovered,
     const fs::path& search_path,
     std::set<std::string>& claimed_names) const {
@@ -477,7 +515,8 @@ void ScanCatalog::scan_directory(
         qualifier = folder_qualifier = cache.qualifier;
     }
     const std::string deployment_label = extra_model_deployment_label(dir_path, search_path);
-    fs::path main_model_path; // File the old folder-based discovery would have selected.
+    fs::path first_model_path; // File the old folder-based discovery would have selected.
+    fs::path main_model_path;
     std::vector<fs::path> mmproj_files;
     double total_size = 0.0;
 
@@ -489,7 +528,9 @@ void ScanCatalog::scan_directory(
         uint64_t file_size = 0;
         try {
             file_size = static_cast<uint64_t>(fs::file_size(gguf_path));
-            total_size += static_cast<double>(file_size) / (1024.0 * 1024.0 * 1024.0);
+            if (unrunnable.count(gguf_path) == 0) {
+                total_size += static_cast<double>(file_size) / (1024.0 * 1024.0 * 1024.0);
+            }
         } catch (...) {}
 
         if (gguf_reader_detail::contains_ignore_case(gguf_path.filename().string(), "mmproj")) {
@@ -503,12 +544,16 @@ void ScanCatalog::scan_directory(
         model_file_by_name[filename] = gguf_path;
 
         // Match the old folder behavior: choose the first model file alphabetically.
-        if (main_model_path.empty() || gguf_path < main_model_path) {
+        if (first_model_path.empty() || gguf_path < first_model_path) {
+            first_model_path = gguf_path;
+        }
+        if (unrunnable.count(gguf_path) == 0 &&
+            (main_model_path.empty() || gguf_path < main_model_path)) {
             main_model_path = gguf_path;
         }
     }
 
-    if (main_model_path.empty()) return;
+    if (first_model_path.empty()) return;
 
     std::sort(mmproj_files.begin(), mmproj_files.end());
     fs::path mmproj_file = mmproj_files.empty() ? fs::path() : mmproj_files.front();
@@ -538,11 +583,14 @@ void ScanCatalog::scan_directory(
     }
 
     if (should_split) {
+        bool alias_free = false;
+        std::string main_model_id;
         for (const auto& v : vset.variants) {
             auto it = model_file_by_name.find(v.primary_file);
             if (it == model_file_by_name.end()) continue;
 
-            const fs::path& path = it->second;
+            const fs::path path = first_shard(it->second, gguf_files);
+            const bool runnable = unrunnable.count(path) == 0;
             const std::string variant_name =
                 cache.variant_prefix + visible_extra_variant_name(v);
             std::string variant_id = std::string(extra_model_prefix) + variant_name;
@@ -565,23 +613,24 @@ void ScanCatalog::scan_directory(
             info.type = get_model_type_from_labels(info.labels);
 
             // Keep the old folder name working in requests without listing it.
-            if (path == main_model_path && cache.name.empty() &&
-                claimed_names.insert(dir_name).second) {
-                info.input_aliases.push_back(dir_name);
-                info.input_aliases.push_back(std::string(extra_model_prefix) + dir_name);
+            if (it->second == first_model_path && cache.name.empty()) {
+                alias_free = claimed_names.insert(dir_name).second;
             }
 
-            add_extra_model(discovered, claimed_names, variant_name, qualifier,
-                            std::move(info), deployment_label.empty()
-                                ? nullptr
-                                : &reserved_extra_model_ids());
+            const std::string id = add_extra_model(
+                discovered, claimed_names, variant_name, qualifier, std::move(info),
+                deployment_label.empty() ? nullptr : &reserved_extra_model_ids(), runnable);
+            if (it->second == main_model_path) main_model_id = id;
+        }
+        if (alias_free && !main_model_id.empty()) {
+            add_name_aliases(discovered.at(main_model_id), dir_name);
         }
     } else {
         // Keep the folder as one model when splitting would be ambiguous.
         std::string model_id = std::string(extra_model_prefix) + dir_name;
         ModelInfo info = init_info(model_id);
         info.checkpoints["main"] = dir_path.string();
-        info.resolved_paths["main"] = main_model_path.string();
+        info.resolved_paths["main"] = first_shard(main_model_path, gguf_files).string();
         info.size = total_size;
 
         if (!deployment_label.empty()) {
@@ -598,7 +647,8 @@ void ScanCatalog::scan_directory(
         add_extra_model(discovered, claimed_names, dir_name, folder_qualifier,
                         std::move(info), deployment_label.empty()
                             ? nullptr
-                            : &reserved_extra_model_ids());
+                            : &reserved_extra_model_ids(),
+                        !main_model_path.empty());
     }
 }
 

@@ -25,8 +25,6 @@ static fs::path make_temp_dir() {
     return lemon::test::make_scratch_dir("extra-models");
 }
 
-// Discovery keeps a GGUF whose header it cannot read, so an empty file is a
-// valid fixture wherever the architecture does not matter.
 static void touch(const fs::path& path) {
     fs::create_directories(path.parent_path());
     std::ofstream(path).close();
@@ -42,8 +40,6 @@ static void write_gguf_string(std::ofstream& out, const std::string& value) {
     out.write(value.data(), static_cast<std::streamsize>(value.size()));
 }
 
-// A GGUF v3 header with only `general.architecture`, or no keys at all when
-// `architecture` is empty.
 static void write_gguf(const fs::path& path, const std::string& architecture) {
     fs::create_directories(path.parent_path());
     std::ofstream out(path, std::ios::binary);
@@ -595,6 +591,79 @@ static void test_loom_bundle_payload_is_not_a_model() {
     fs::remove_all(dir);
 }
 
+static void test_filtering_keeps_model_ids() {
+    fs::path dir = make_temp_dir();
+    write_gguf(dir / "Mixed" / "Alpha-Q4_K_M.gguf", "lumina2");
+    write_gguf(dir / "Mixed" / "Beta-Q8_0.gguf", "qwen3");
+    write_gguf(dir / "bundle" / "ae.gguf", "lumina2");
+    write_gguf(dir / "bundle" / "encoder.gguf", "qwen3");
+    write_gguf(dir / "Same.gguf", "lumina2");
+    write_gguf(dir / "chat" / "Same.gguf", "qwen3");
+    write_gguf(dir / "embeddings" / "First.gguf", "lumina2");
+    write_gguf(dir / "embeddings" / "Second.gguf", "qwen3");
+    write_gguf(dir / "embeddings" / "mmproj-Second.gguf", "clip");
+
+    auto models = ScanCatalog::for_dir(dir.string()).enumerate({});
+
+    const ModelInfo* beta = find_model(models, "extra.Beta-Q8_0");
+    check("surviving variant keeps its own id", beta != nullptr);
+    check("surviving variant answers to the folder name", beta != nullptr && has_alias(*beta, "Mixed"));
+    check("surviving variant does not take the folder id", find_model(models, "extra.Mixed") == nullptr);
+
+    const ModelInfo* bundle = find_model(models, "extra.bundle");
+    check("mixed folder keeps its id and runs the supported file",
+          bundle != nullptr &&
+              fs::path(bundle->resolved_paths.at("main")).filename() == "encoder.gguf");
+
+    check("skipped model does not free its id for another", find_model(models, "extra.Same") == nullptr);
+    check("model qualified by a skipped one keeps its qualified id",
+          find_model(models, "extra.chat-Same") != nullptr);
+
+    const ModelInfo* second = find_model(models, "extra.Second");
+    check("supported category model takes the category alias",
+          second != nullptr && has_alias(*second, "embeddings"));
+    check("only runnable category model gets the mmproj",
+          second != nullptr && second->checkpoints.count("mmproj") == 1);
+    check("only supported models are listed", models.size() == 4);
+
+    fs::remove_all(dir);
+}
+
+static void test_shard_index_decides_not_filename_order() {
+    fs::path dir = make_temp_dir();
+    write_gguf(dir / "folder" / "Model-00002-of-00002.gguf", "");
+    write_gguf(dir / "folder" / "Model_00001-of-00002.gguf", "qwen3");
+    write_gguf(dir / "variants" / "V-Q4_K_M-00002-of-00002.gguf", "");
+    write_gguf(dir / "variants" / "V-Q4_K_M_00001-of-00002.gguf", "qwen3");
+    write_gguf(dir / "variants" / "V-Q8_0.gguf", "qwen3");
+    write_gguf(dir / "chat" / "Cat-00002-of-00002.gguf", "");
+    write_gguf(dir / "chat" / "Cat_00001-of-00002.gguf", "qwen3");
+    write_gguf(dir / "unsupported" / "Bad-00002-of-00002.gguf", "qwen3");
+    write_gguf(dir / "unsupported" / "Bad_00001-of-00002.gguf", "ltxv");
+    write_gguf(dir / "partial" / "Partial-00002-of-00002.gguf", "");
+
+    auto models = ScanCatalog::for_dir(dir.string()).enumerate({});
+
+    const auto main_file = [&](const std::string& id) {
+        const ModelInfo* info = find_model(models, id);
+        return info == nullptr ? std::string()
+                               : fs::path(info->resolved_paths.at("main")).filename().string();
+    };
+    check("folder model opens shard 1", main_file("extra.folder") == "Model_00001-of-00002.gguf");
+    check("category model opens shard 1", main_file("extra.Cat") == "Cat_00001-of-00002.gguf");
+    bool variant_opens_first = false;
+    for (const auto& [id, info] : models) {
+        (void)id;
+        variant_opens_first |= fs::path(info.resolved_paths.at("main")).filename() ==
+                               "V-Q4_K_M_00001-of-00002.gguf";
+    }
+    check("sharded variant opens shard 1", variant_opens_first);
+    check("unsupported shard 1 drops the set", find_model(models, "extra.unsupported") == nullptr);
+    check("set without shard 1 stays listed", find_model(models, "extra.partial") != nullptr);
+
+    fs::remove_all(dir);
+}
+
 int main() {
     test_root_files();
     test_split_variant_folder();
@@ -620,6 +689,8 @@ int main() {
     test_first_shard_decides_architecture();
     test_mmproj_is_not_checked();
     test_local_llamacpp_trusts_categories();
+    test_filtering_keeps_model_ids();
+    test_shard_index_decides_not_filename_order();
     test_loom_bundle_payload_is_not_a_model();
 
     if (g_failures == 0) {

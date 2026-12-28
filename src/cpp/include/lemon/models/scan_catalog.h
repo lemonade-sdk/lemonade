@@ -19,10 +19,6 @@ inline constexpr const char extra_model_source[] = "extra_models_dir";
 // Models an operator placed in the extra models directory.
 class ScanCatalog {
   public:
-    // A GGUF whose architecture the shipped llama.cpp builds cannot run is left
-    // out. With `local_llamacpp` (llama.cpp comes from the operator's own build,
-    // whose architectures are unknown) a file under chat/, embeddings/ or
-    // reranking/ is kept anyway: putting it there declares it a model.
     ScanCatalog(std::string extra_models_dir, DeviceType device, bool local_llamacpp = false)
         : extra_models_dir_(std::move(extra_models_dir)), device_(device),
           local_llamacpp_(local_llamacpp) {}
@@ -40,6 +36,7 @@ class ScanCatalog {
 
     void scan_directory(const std::filesystem::path& dir_path,
                         const std::vector<std::filesystem::path>& gguf_files,
+                        const std::set<std::filesystem::path>& unrunnable,
                         std::map<std::string, ModelInfo>& discovered,
                         const std::filesystem::path& search_path,
                         std::set<std::string>& claimed_names) const;

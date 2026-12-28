@@ -375,6 +375,72 @@ int main() {
           huge_blocks_meta.architecture == "sentinel",
           "scalar-block failure must not expose partial GGUF metadata");
 
+    using Status = lemon::GgufArchitectureStatus;
+    const auto architecture_of = [&](const GgufWriter& file, std::string& architecture) {
+        file.write(path);
+        architecture.clear();
+        return lemon::read_gguf_architecture(path.string(), architecture);
+    };
+    std::string architecture;
+
+    GgufWriter arch_last;
+    arch_last.header(6);
+    arch_last.string("general.architecturf", "decoy");
+    arch_last.string_array("gemma3.attention.sliding_window_pattern", {"full", "sliding"});
+    arch_last.float_array("tokenizer.ggml.scores", 2048);
+    arch_last.boolean("tokenizer.ggml.add_bos_token", true);
+    arch_last.int32("gemma3.block_count", 4);
+    arch_last.string("general.architecture", "gemma3");
+    check(architecture_of(arch_last, architecture) == Status::Found && architecture == "gemma3",
+          "architecture is found after every other value type");
+
+    GgufWriter arch_first;
+    arch_first.header(1000);
+    arch_first.string("general.architecture", "qwen3");
+    check(architecture_of(arch_first, architecture) == Status::Found && architecture == "qwen3",
+          "architecture read stops at the key");
+
+    GgufWriter no_arch;
+    no_arch.header(1);
+    no_arch.int32("general.file_type", 1);
+    check(architecture_of(no_arch, architecture) == Status::Missing, "absent architecture is missing");
+
+    GgufWriter empty_arch;
+    empty_arch.header(1);
+    empty_arch.string("general.architecture", "");
+    check(architecture_of(empty_arch, architecture) == Status::Missing, "empty architecture is missing");
+
+    GgufWriter cut_off;
+    cut_off.header(1);
+    cut_off.oversized_int_array("gemma3.layers", 1000);
+    check(architecture_of(cut_off, architecture) == Status::Unreadable,
+          "header cut off inside its last array is unreadable");
+
+    GgufWriter overflowing;
+    overflowing.header(2);
+    overflowing.oversized_int_array("gemma3.layers", UINT64_MAX);
+    check(architecture_of(overflowing, architecture) == Status::Unreadable,
+          "overflowing array length is unreadable");
+
+    GgufWriter long_arch;
+    long_arch.header(1);
+    long_arch.string("general.architecture", std::string(4096, 'a'));
+    check(architecture_of(long_arch, architecture) == Status::Unreadable && architecture.empty(),
+          "oversized architecture is unreadable");
+
+    GgufWriter over_budget;
+    over_budget.header(2);
+    over_budget.string("general.description", std::string(33 * 1024 * 1024, 'a'));
+    over_budget.string("general.architecture", "qwen3");
+    check(architecture_of(over_budget, architecture) == Status::Unreadable,
+          "strings past the scan budget are unreadable");
+
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << "not a gguf";
+    check(lemon::read_gguf_architecture(path.string(), architecture) == Status::Unreadable &&
+              lemon::read_gguf_architecture((dir / "absent.gguf").string(), architecture) ==
+                  Status::Unreadable,
+          "non-GGUF and absent files are unreadable");
+
     std::filesystem::remove_all(dir);
     std::cout << (failures == 0 ? "PASSED: all checks passed\n" : "FAILED: some checks failed\n");
     return failures == 0 ? 0 : 1;

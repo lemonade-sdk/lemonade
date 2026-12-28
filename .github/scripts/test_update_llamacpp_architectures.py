@@ -86,6 +86,22 @@ class ArchitectureSourceTests(unittest.TestCase):
         self.assertIn('"laya"', decision)
         self.assertNotIn('"vllm-d3"', decision)
 
+    def test_an_architecture_of_one_ref_is_supported_by_any_backend(self):
+        arch = '{ LLM_ARCH_QWEN35, "qwen35" },\n' + DECISION
+        newer = '\n{ LLM_ARCH_GEMMA4, "gemma4" },\n{ LLM_ARCH_CLIP, "clip" },'
+
+        header = self.run_generator(
+            lambda ref: arch if ref == "b11819" else arch + newer,
+            lambda ref: arch,
+        )
+        by_all, _, rest = header.partition("is_supported_by_any_backend")
+        by_any = rest.partition("llamacpp_decision_type")[0]
+        self.assertIn('"qwen35"', by_all)
+        self.assertNotIn('"gemma4"', by_all)
+        self.assertIn('"qwen35"', by_any)
+        self.assertIn('"gemma4"', by_any)
+        self.assertNotIn('"clip"', by_any)
+
     def test_a_ref_without_laya_fails(self):
         arch = '{ LLM_ARCH_QWEN35, "qwen35" },\n'
         without_laya = arch + DECISION.replace("LAYA", "LEV").replace('"laya"', '"lev"')

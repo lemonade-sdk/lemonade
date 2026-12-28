@@ -7101,13 +7101,8 @@ class EndpointTests(ServerTestBase):
             self.assertNotIn("unsafe", self._catalog_sources())
             print("[OK] a plaintext catalog url costs the setting")
 
-    def _write_stub_gguf_file(self, path):
-        """Write a tiny GGUF file with a supported architecture at an exact path.
-
-        The header declares ``general.architecture = "llama"`` so discovery's
-        llama.cpp architecture filter (see PR #4097) keeps the stub instead of
-        skipping it as an undecodable/unsupported model.
-        """
+    def _write_stub_gguf_file(self, path, architecture="llama"):
+        """Write a tiny GGUF file declaring `architecture` at an exact path."""
         import struct
 
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -7120,17 +7115,26 @@ class EndpointTests(ServerTestBase):
             f.write(struct.pack("<Q", len(key)))
             f.write(key)
             f.write(struct.pack("<I", 8))  # value type: string
-            value = b"llama"
+            value = architecture.encode()
             f.write(struct.pack("<Q", len(value)))
             f.write(value)
 
     @contextlib.contextmanager
-    def _extra_models_dir(self, ggufs=(), gguf_sizes=None, refs=None, other_files=()):
+    def _extra_models_dir(
+        self,
+        ggufs=(),
+        gguf_sizes=None,
+        refs=None,
+        other_files=(),
+        architecture="llama",
+    ):
         """Serve a fresh extra_models_dir holding stub GGUFs, optional other
         files, and refs/main entries. Then restore the previous setting."""
         extra_dir = tempfile.mkdtemp(prefix=f"lemon_{self._testMethodName}_")
         for relative in ggufs:
-            self._write_stub_gguf_file(os.path.join(extra_dir, *relative.split("/")))
+            self._write_stub_gguf_file(
+                os.path.join(extra_dir, *relative.split("/")), architecture
+            )
         for relative in other_files:
             path = os.path.join(extra_dir, *relative.split("/"))
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -7907,7 +7911,8 @@ class EndpointTests(ServerTestBase):
             self.assertEqual(response.status_code, 200, response.text)
 
     def test_021ylc_incomplete_flux_gguf_stays_visible(self):
-        """A FLUX image registration without its encoder must not claim its GGUF."""
+        """A FLUX image registration without its encoder must not claim its GGUF.
+        With a real FLUX header llama.cpp cannot run it, so it is not listed."""
         name = "Flux-2-Klein-9B-GGUF"
         catalog = self._listed_models()
         if name not in catalog or catalog[name]["downloaded"]:
@@ -7925,6 +7930,12 @@ class EndpointTests(ServerTestBase):
             self.assertExtraModelsListed(
                 extra_dir, {"FLUX.2-klein-9B-GGUF": f"{snap}/"}
             )
+
+        with self._extra_models_dir(
+            ggufs=[f"{snap}/{main_file}"], refs={repo: "active"}, architecture="flux"
+        ) as extra_dir:
+            self.assertFalse(self._get_model(name)["downloaded"])
+            self.assertExtraModelsListed(extra_dir, {})
 
     def test_021ym_registered_shards_and_unrelated_quantization(self):
         """Every registered shard stays out of extra.*, other variants remain."""

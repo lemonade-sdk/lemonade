@@ -295,6 +295,16 @@ visible to that HIP runtime.
 
 ## Implementation notes
 
+### Imported models (`extra_models_dir`)
+
+`ScanCatalog` leaves out GGUFs whose `general.architecture` no shipped llama.cpp build knows. It uses `llamacpp_architecture_is_supported_by_any_backend`, the union over the pinned builds, because a model can be loaded on any of them; model search keeps using the intersection. Container backends are pinned by image digest, so their architectures are not in either list.
+
+Names are assigned before anything is left out: a skipped model still reserves the id it would have had, so the ids of the models around it do not change. The folder and category aliases go to the first model that is listed.
+
+`read_gguf_architecture()` reads only the architecture key. The scan runs over files nobody has vetted, so the function allocates nothing from a length stored in the file and gives up after 32 MiB of keys and strings. A file it gives up on stays in the list, because the load error says more than a missing entry.
+
+`BackendUtils::may_use_unpinned_build()` decides whether the operator's own llama.cpp build may be in use. Changing `llamacpp.backend`, `llamacpp.prefer_system` or a `llamacpp.*_bin` key drops the model cache so the next request scans again.
+
 ### ACE-Step (`acestep`)
 
 `ace-server` exposes an asynchronous job API: `POST /lm` or `POST /synth` returns a job id immediately, `GET /job?id=N` polls the status, and `GET /job?id=N&result=1` fetches the finished result. `AceStepServer::run_job` wraps this submit/poll/fetch cycle with a ceiling of roughly 20 minutes per stage at a 1-second poll cadence. Synth results arrive as `multipart/mixed` (an audio part plus a latent part); Lemonade extracts the first audio part.

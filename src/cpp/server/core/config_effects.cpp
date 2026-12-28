@@ -93,8 +93,16 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
         // Recipe defaults (e.g. default_backend) are derived from these settings, so
         // drop the memoized recipes so the next /system-info recomputes them.
         SystemInfoCache::invalidate_recipes();
-        if (key == "llamacpp" && value.contains("backend")) {
-            ctx_.model_manager->invalidate_models_cache();
+        if (key == "llamacpp") {
+            for (const auto& [sub_key, sub_value] : value.items()) {
+                (void)sub_value;
+                if (sub_key == "backend" || sub_key == "prefer_system" ||
+                    (sub_key.size() >= 4 &&
+                     sub_key.compare(sub_key.size() - 4, 4, "_bin") == 0)) {
+                    ctx_.model_manager->invalidate_models_cache();
+                    break;
+                }
+            }
         }
         if (key == "flm" && value.contains("runtime")) {
             for (const auto& model : ctx_.router->get_all_loaded_models()) {
