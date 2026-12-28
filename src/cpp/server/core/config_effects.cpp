@@ -96,7 +96,7 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
         if (key == "llamacpp") {
             for (const auto& [sub_key, sub_value] : value.items()) {
                 (void)sub_value;
-                if (sub_key == "backend" || sub_key == "prefer_system" ||
+                if (sub_key == "backend" ||
                     (sub_key.size() >= 4 &&
                      sub_key.compare(sub_key.size() - 4, 4, "_bin") == 0)) {
                     ctx_.model_manager->invalidate_models_cache();

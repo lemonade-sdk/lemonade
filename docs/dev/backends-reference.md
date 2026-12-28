@@ -299,11 +299,11 @@ visible to that HIP runtime.
 
 `ScanCatalog` leaves out GGUFs whose `general.architecture` no shipped llama.cpp build knows. It uses `llamacpp_architecture_is_supported_by_any_backend`, the union over the pinned builds, because a model can be loaded on any of them; model search keeps using the intersection. Container backends are pinned by image digest, so their architectures are not in either list.
 
-Names are assigned before anything is left out: a skipped model still reserves the id it would have had, so the ids of the models around it do not change. The folder and category aliases go to the first model that is listed.
+Names are assigned before anything is left out: a skipped model still reserves the id it would have had, so the ids of the other models do not change. A folder or category alias goes to the first model that is listed, and only if nothing else has taken the name: a root-level `embeddings.gguf` takes `embeddings` before the `embeddings/` category can.
 
 `read_gguf_architecture()` reads only the architecture key. The scan runs over files nobody has vetted, so the function allocates nothing from a length stored in the file and gives up after 32 MiB of keys and strings. A file it gives up on stays in the list, because the load error says more than a missing entry.
 
-`BackendUtils::may_use_unpinned_build()` decides whether the operator's own llama.cpp build may be in use. Changing `llamacpp.backend`, `llamacpp.prefer_system` or a `llamacpp.*_bin` key drops the model cache so the next request scans again.
+`BackendUtils::may_use_unpinned_build()` decides whether the operator's own llama.cpp build may be in use. A `llama-server` on the `PATH` is enough, whatever the global backend is, because a model can select `system` for itself and has to be listed first. Changing `llamacpp.backend` or a `llamacpp.*_bin` key drops the model cache so the next request scans again.
 
 ### ACE-Step (`acestep`)
 

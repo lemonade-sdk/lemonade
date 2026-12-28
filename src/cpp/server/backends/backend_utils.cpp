@@ -30,6 +30,7 @@
 #include <mutex>
 #include <optional>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <lemon/utils/aixlog.hpp>
@@ -658,19 +659,20 @@ namespace lemon::backends {
     bool BackendUtils::may_use_unpinned_build(const std::string& recipe) {
         const auto* desc = descriptor_for(recipe);
         if (!desc) return false;
-        for (const auto& variant : desc->bin_variants) {
+        std::set<std::string> variants(desc->bin_variants.begin(), desc->bin_variants.end());
+        for (const auto& row : desc->support) variants.insert(row.backend);
+        for (const auto& variant : variants) {
             const std::string value = get_bin_config_value(recipe, variant);
             if (!value.empty() && value != "builtin") return true;
         }
 
         auto* cfg = lemon::RuntimeConfig::global();
-        if (!cfg) return false;
-        const std::string section = RuntimeConfig::recipe_to_config_section(recipe);
-        const std::string backend = cfg->backend_string(section, "backend");
-        if (backend == "system") return true;
+        if (cfg && cfg->backend_string(RuntimeConfig::recipe_to_config_section(recipe),
+                                       "backend") == "system") {
+            return true;
+        }
 #ifdef __linux__
-        return (backend.empty() || backend == "auto") &&
-               cfg->backend_bool(section, "prefer_system") &&
+        return variants.count("system") > 0 &&
                !utils::find_executable_in_path(desc->binary).empty();
 #else
         return false;

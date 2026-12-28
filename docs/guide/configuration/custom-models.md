@@ -375,7 +375,7 @@ lemonade config set extra_models_dir="/home/you/.lmstudio/models"
 
 Every imported model runs on llama.cpp, so the scan reads each file's `general.architecture` and leaves out GGUFs that none of Lemonade's llama.cpp builds can run, such as the diffusion and audio models stable-diffusion.cpp and other engines load. Shard 1 of a split model decides for the whole set; `mmproj` files are not checked. A file whose header cannot be read is still listed. Leaving a file out does not rename the models next to it.
 
-Lemonade cannot know which architectures a llama.cpp build of your own supports. If llama.cpp may run from one, files under `chat/`, `embeddings/` or `reranking/` are listed whatever their architecture; elsewhere the check still applies. This covers `llamacpp.backend` set to `system`, any `llamacpp.*_bin` set to something other than `builtin`, and, with `llamacpp.prefer_system` on, a `llama-server` on the `PATH`.
+Lemonade cannot know which architectures a llama.cpp build of your own supports. If llama.cpp may run from one, files under `chat/`, `embeddings/` or `reranking/` are listed whatever their architecture; elsewhere the check still applies. This covers `llamacpp.backend` set to `system`, any `llamacpp.*_bin` set to something other than `builtin`, and, on Linux, a `llama-server` on the `PATH` of `lemond`, which a single model can select with `llamacpp_backend=system`.
 
 New downloads go to `models_dir`. Point `extra_models_dir` at files you already have:
 
