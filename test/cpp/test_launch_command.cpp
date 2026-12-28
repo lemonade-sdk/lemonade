@@ -7,12 +7,19 @@
 
 #include "lemon/wrapped_server.h"
 
+#include "lemon/utils/aixlog.hpp"
+
 #include <httplib.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -65,8 +72,53 @@ public:
 
 }  // namespace lemon
 
-int main() {
+int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
+#ifdef _WIN32
+    if (argc == 2 && std::string_view(argv[1]) == "--failing-backend") {
+        const std::string prefix(4090, 'x');
+        std::fwrite(prefix.data(), 1, prefix.size(), stderr);
+        std::fputs("error loading model: private-model-path", stderr);
+        return 73;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--ready-backend") {
+        std::fputs("llama_model_load: error loading model: private-model-path\n", stderr);
+        std::fflush(stderr);
+        httplib::Client parent("127.0.0.1", std::stoi(argv[2]));
+        if (!parent.Post("/child-started")) return 74;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto response = parent.Get("/child-may-write");
+            if (response && response->status == 200) {
+                const std::string burst(1024 * 1024, 'x');
+                if (std::fwrite(burst.data(), 1, burst.size(), stderr) != burst.size()) return 75;
+                if (std::fflush(stderr) || !parent.Post("/child-wrote")) return 76;
+                std::this_thread::sleep_for(std::chrono::seconds(10));
+                return 0;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return 0;
+    }
+#endif
+
     httplib::Server health;
+#ifdef _WIN32
+    std::atomic<bool> child_ready{false};
+    std::atomic<bool> child_may_write{false};
+    std::atomic<bool> child_wrote{false};
+    health.Get("/child-may-write", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = child_may_write.load() ? 200 : 503;
+    });
+    health.Post("/child-wrote", [&](const httplib::Request&, httplib::Response&) {
+        child_wrote.store(true);
+    });
+    health.Post("/child-started", [&child_ready](const httplib::Request&, httplib::Response&) {
+        child_ready.store(true);
+    });
+    health.Get("/child-health", [&child_ready](const httplib::Request&, httplib::Response& res) {
+        res.status = child_ready.load() ? 200 : 503;
+    });
+#endif
     health.Get("/health", [](const httplib::Request&, httplib::Response& res) {
         res.set_content("{}", "application/json");
     });
@@ -129,6 +181,65 @@ int main() {
         check("a failed start leaves no pid or command behind",
               failed.pid == 0 && failed.launch_command.empty());
     }
+
+#ifdef _WIN32
+    {
+        std::mutex log_mutex;
+        std::string logs;
+        bool cause_logged_at_error = false;
+        auto sink = std::make_shared<AixLog::SinkCallback>(
+            AixLog::Filter(),
+            [&](const AixLog::Metadata& metadata, const std::string& message) {
+                std::lock_guard<std::mutex> lock(log_mutex);
+                logs += message;
+                if (metadata.severity == AixLog::Severity::error &&
+                    message.find("error loading model") != std::string::npos) {
+                    cause_logged_at_error = true;
+                }
+            });
+        AixLog::Log::init({sink});
+        lemon::StubWrappedServer server;
+        const lemon::ProcessOutput quiet{false, true, {}, true};
+        command.program = std::filesystem::absolute(argv[0]).string();
+        command.args = {"--ready-backend", std::to_string(port)};
+        command.ready_endpoint = "/child-health";
+        try {
+            server.start_server(std::make_unique<lemon::NativeProcess>(quiet), command, 5);
+            check("quiet native backend reaches readiness", true);
+            child_may_write.store(true);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!child_wrote.load() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            check("quiet native backend drains stderr after readiness", child_wrote.load());
+        } catch (const std::runtime_error& e) {
+            check(std::string("quiet native backend reaches readiness: ") + e.what(), false);
+        }
+        server.stop_server();
+        {
+            std::lock_guard<std::mutex> lock(log_mutex);
+            check("quiet successful startup does not log the stderr diagnostic",
+                  logs.find("error loading model") == std::string::npos &&
+                      logs.find("private-model-path") == std::string::npos);
+            logs.clear();
+        }
+        command.args = {"--failing-backend"};
+        command.ready_endpoint = "/not-ready";
+        std::string error;
+        try {
+            server.start_server(std::make_unique<lemon::NativeProcess>(quiet), command, 5);
+        } catch (const std::runtime_error& e) {
+            error = e.what();
+        }
+        server.stop_server();
+        AixLog::Log::init();
+        std::lock_guard<std::mutex> lock(log_mutex);
+        check("early exit keeps the public error generic", error == "stub failed to start");
+        check("quiet native failure logs the child exit code", logs.find("code 73") != std::string::npos);
+        check("quiet native failure preserves the stderr cause", cause_logged_at_error);
+        check("quiet native failure does not log raw stderr", logs.find("private-model-path") == std::string::npos);
+    }
+#endif
 
     health.stop();
     health_thread.join();

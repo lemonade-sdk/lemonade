@@ -24,6 +24,7 @@ struct ProcessOutput {
     bool inherit = false;
     bool filter_health_logs = false;
     utils::ProcessLineClassifier classify_line;
+    bool inspect_startup_stderr = false;
 };
 
 // Destroying a ServerProcess stops its server, so a load that throws after
@@ -43,6 +44,8 @@ public:
     virtual bool running() const;
     virtual bool in_container() const { return false; }
 
+    void finish_startup(bool exited_early);
+
     utils::ProcessHandle handle() const { return handle_; }
     const std::vector<std::string>& command_line() const { return command_line_; }
 
@@ -55,6 +58,7 @@ protected:
 
 private:
     ProcessOutput output_;
+    std::shared_ptr<utils::StartupStderr> startup_stderr_;
 };
 
 class NativeProcess : public ServerProcess {

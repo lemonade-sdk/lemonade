@@ -635,6 +635,17 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
         }
     }
     std::string last_probe;
+    const auto check_startup_process = [this](bool ready) {
+        std::lock_guard<std::mutex> lock(process_mutex_);
+        if (!process_) return false;
+        if (!process_->running()) {
+            process_->finish_startup(true);
+            LOG(AixLog::Severity::error, "WrappedServer") << server_name_ << " process has terminated" << std::endl;
+            return false;
+        }
+        if (ready) process_->finish_startup(false);
+        return true;
+    };
 
     // Compare elapsed seconds rather than adding a potentially large legacy
     // timeout to a steady_clock time point (which can overflow).
@@ -648,8 +659,7 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
             return false;
         }
 
-        if (!process_running()) {
-            LOG(ERROR, "WrappedServer") << server_name_ << " process has terminated" << std::endl;
+        if (!check_startup_process(false)) {
             LOG(ERROR, "WrappedServer") << "This usually means:" << std::endl;
             LOG(ERROR, "WrappedServer") << "  - Missing required drivers or dependencies" << std::endl;
             LOG(ERROR, "WrappedServer") << "  - Incompatible model file" << std::endl;
@@ -660,6 +670,7 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
         // Try health endpoint
         if (utils::HttpClient::is_reachable(
                 health_url, 1, utils::HttpSecurityPolicy::TrustedLoopback, false, last_probe)) {
+            if (!check_startup_process(true)) return false;
             LOG(INFO, "WrappedServer") << server_name_ << " is ready at " << get_base_url() << std::endl;
             return true;
         }
@@ -685,7 +696,9 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
         }
     }
 
-    LOG(ERROR, "WrappedServer") << server_name_ + " failed to start within timeout" << std::endl;
+    if (check_startup_process(false)) {
+        LOG(AixLog::Severity::error, "WrappedServer") << server_name_ + " failed to start within timeout" << std::endl;
+    }
     // start_server() stops the container next, which removes it.
     if (!container_name.empty()) {
         std::string state;

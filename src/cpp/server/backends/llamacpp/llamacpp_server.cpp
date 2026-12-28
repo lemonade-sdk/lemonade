@@ -897,7 +897,7 @@ void LlamaCppServer::load(const std::string& model_name,
     LOG(INFO, "LlamaCpp") << "Starting llama-server..." << std::endl;
     bool inherit_llama_output = (log_level_ == "info") || is_debug();
     start_server(
-        std::make_unique<NativeProcess>(ProcessOutput{inherit_llama_output, true}, working_dir),
+        std::make_unique<NativeProcess>(ProcessOutput{inherit_llama_output, true, {}, true}, working_dir),
         command);
     if (!supports_embeddings && !supports_reranking && !decision_model_) {
         chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
