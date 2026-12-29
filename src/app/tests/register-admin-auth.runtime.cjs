@@ -60,7 +60,7 @@ const apiClass = source.statements.find(statement =>
   ts.isClassDeclaration(statement) && statement.name?.text === 'LemonadeAPI');
 assert.ok(apiClass);
 const members = ['apiKey', 'adminApiKey', 'explicitAdminApiKey', 'setSessionAdminApiKey', 'setSessionApiKey',
-  '_noteServerChange', '_headers', '_fetch', '_json'].flatMap(name => {
+  '_noteServerChange', '_headers', '_fetch', '_json', '_modelOptionsPath', 'saveModelOptions'].flatMap(name => {
   const found = apiClass.members.filter(member => member.name?.getText(source) === name);
   assert.ok(found.length, `${name} missing from LemonadeAPI`);
   return found.map(member => member.getText(source));
@@ -75,6 +75,7 @@ const clientProgram = ts.transpileModule(`class Client {
   _systemInfoFetchedAt = 0;
   _serverChangeListeners = new Set();
   sessionHeadersEnabled = false;
+  _notifyModelsChanged() {}
   ${members.join('\n')}
 }
 module.exports = Client;`, {
@@ -113,6 +114,17 @@ function makeClient() {
   assert.equal(client.explicitAdminApiKey, '', 'switching servers drops the previous server\'s admin key');
   await client._json('/internal/config', { auth: 'admin' });
   assert.deepEqual(requests.at(-1), { url: 'http://server-b:13305/internal/config', authorization: 'Bearer regular-rotated' });
+
+  client.setSessionAdminApiKey('admin-for-server-b');
+  for (const [changes, authorization] of [
+    [{ ctx_size: 8192 }, 'Bearer regular-rotated'],
+    [{ llamacpp_args: '--no-mmap' }, 'Bearer admin-for-server-b'],
+    [{ merge_args: true }, 'Bearer admin-for-server-b'],
+  ]) {
+    await client.saveModelOptions('Qwen3-4B-GGUF', changes);
+    assert.equal(requests.at(-1).authorization, authorization,
+      `saving ${JSON.stringify(changes)} sends the key lemond requires for it`);
+  }
 
   console.log('Model registration admin authorization checks passed.');
 })().catch(err => { console.error(err); process.exitCode = 1; });

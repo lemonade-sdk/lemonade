@@ -1696,9 +1696,11 @@ class LemonadeAPI {
   }
 
   async saveModelOptions(modelName: string, changes: Record<string, unknown>): Promise<ModelOptions> {
+    const changesBackendArgs = Object.keys(changes).some(key => key.endsWith('_args') || key === 'merge_args');
     const result = await this._json<ModelOptions>(this._modelOptionsPath(modelName), {
       method: 'POST',
       body: changes,
+      auth: changesBackendArgs ? 'admin' : 'api',
     });
     this._notifyModelsChanged();
     return result;
