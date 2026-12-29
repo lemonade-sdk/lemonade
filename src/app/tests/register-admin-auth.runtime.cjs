@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const ts = require('typescript');
 
 const file = path.resolve(__dirname, '../src/api.ts');
@@ -55,4 +56,63 @@ assert.equal(serverErrorCode('{"error":{"message":"Admin authorization is requir
 assert.equal(serverErrorCode('{"error":"Origin not allowed"}'), '');
 assert.equal(serverErrorCode('Forbidden'), '');
 
-console.log('Model registration admin authorization checks passed.');
+const apiClass = source.statements.find(statement =>
+  ts.isClassDeclaration(statement) && statement.name?.text === 'LemonadeAPI');
+assert.ok(apiClass);
+const members = ['apiKey', 'adminApiKey', 'explicitAdminApiKey', 'setSessionAdminApiKey', 'setSessionApiKey',
+  '_noteServerChange', '_headers', '_fetch', '_json'].flatMap(name => {
+  const found = apiClass.members.filter(member => member.name?.getText(source) === name);
+  assert.ok(found.length, `${name} missing from LemonadeAPI`);
+  return found.map(member => member.getText(source));
+});
+const clientProgram = ts.transpileModule(`class Client {
+  baseUrl = 'http://server-a:13305';
+  _sessionApiKey = '';
+  _sessionAdminApiKey = '';
+  _connectionId = 0;
+  _systemInfoGeneration = 0;
+  _systemInfoInFlight = null;
+  _systemInfoFetchedAt = 0;
+  _serverChangeListeners = new Set();
+  sessionHeadersEnabled = false;
+  ${members.join('\n')}
+}
+module.exports = Client;`, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  reportDiagnostics: true,
+});
+assert.deepEqual((clientProgram.diagnostics || []).filter(e => e.category === ts.DiagnosticCategory.Error), []);
+
+function makeClient() {
+  const requests = [];
+  const scope = {
+    module: { exports: {} },
+    Headers, FormData, ReadableStream, Blob, URL,
+    serverErrorMessage: text => text,
+    serverErrorCode,
+    originNotAllowedMessage: () => 'Origin not allowed',
+    fetch: async (url, init) => {
+      requests.push({ url, authorization: init.headers.Authorization });
+      return new Response('{}', { status: 200 });
+    },
+  };
+  vm.runInNewContext(clientProgram.outputText, scope);
+  return { client: new scope.module.exports(), requests };
+}
+
+(async () => {
+  const { client, requests } = makeClient();
+  client.setSessionApiKey('regular');
+  client.setSessionAdminApiKey('admin-for-server-a');
+  client.setSessionApiKey('regular-rotated');
+  assert.equal(client.adminApiKey, 'admin-for-server-a', 'a new regular key on the same server keeps the admin key');
+
+  const previous = client.baseUrl;
+  client.baseUrl = 'http://server-b:13305';
+  client._noteServerChange(previous);
+  assert.equal(client.explicitAdminApiKey, '', 'switching servers drops the previous server\'s admin key');
+  await client._json('/internal/config', { auth: 'admin' });
+  assert.deepEqual(requests.at(-1), { url: 'http://server-b:13305/internal/config', authorization: 'Bearer regular-rotated' });
+
+  console.log('Model registration admin authorization checks passed.');
+})().catch(err => { console.error(err); process.exitCode = 1; });

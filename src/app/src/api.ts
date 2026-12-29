@@ -954,6 +954,7 @@ class LemonadeAPI {
 
   private _noteServerChange(previous: string, previousKey = this._sessionApiKey): void {
     if (this.baseUrl === previous && this._sessionApiKey === previousKey) return;
+    if (this.baseUrl !== previous) this._sessionAdminApiKey = '';
     this._connectionId++;
     this._systemInfoGeneration++;
     this._systemInfoInFlight = null;
