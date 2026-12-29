@@ -1261,6 +1261,45 @@ class OllamaTests(ServerTestBase):
         self.assertIn("content_block_start", event_types)
         self.assertIn("message_stop", event_types)
 
+    def test_025a_anthropic_messages_streaming_usage(self):
+        """Test streamed Anthropic messages report the same token usage as non-streamed."""
+        self.ensure_model_pulled()
+
+        payload = {
+            "model": ENDPOINT_TEST_MODEL,
+            "messages": [{"role": "user", "content": "Say hello"}],
+            "max_tokens": 16,
+        }
+
+        response = requests.post(
+            f"{OLLAMA_BASE_URL}/v1/messages",
+            json=payload,
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self.assertEqual(response.status_code, 200)
+        expected_input_tokens = response.json()["usage"]["input_tokens"]
+        self.assertGreater(expected_input_tokens, 0)
+
+        response = requests.post(
+            f"{OLLAMA_BASE_URL}/v1/messages",
+            json={**payload, "stream": True},
+            timeout=TIMEOUT_MODEL_OPERATION,
+            stream=True,
+        )
+        self.assertEqual(response.status_code, 200)
+
+        message_delta = None
+        for raw_line in response.iter_lines():
+            line = raw_line.decode("utf-8")
+            if line.startswith("data: "):
+                event = json.loads(line[len("data: ") :])
+                if event["type"] == "message_delta":
+                    message_delta = event
+
+        self.assertIsNotNone(message_delta, "Expected a message_delta event")
+        self.assertEqual(message_delta["usage"]["input_tokens"], expected_input_tokens)
+        self.assertGreater(message_delta["usage"]["output_tokens"], 0)
+
     def test_026_anthropic_messages_tool_calling(self):
         """Test Anthropic-compatible tool calling maps to tool_use blocks."""
         # This is the heaviest Ollama compatibility test in the suite. Start it

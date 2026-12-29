@@ -33,12 +33,12 @@
         "{\"data\": {\"type\": \"string\"}, \"event\": \"message_stop\"}"
       ],
       "head": [
-        "event: message_start\ndata: {\"message\":{\"content\":[],\"id\":\"chatcmpl-u42IN0ayAIQFyl5zq2PDOvfz9jcE9Uce\",\"model\":\"Qwen3-0.6B-GGUF\",\"role\":\"assistant\",\"stop_reason\":null,\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}},\"type\":\"message_start\"}",
+        "event: message_start\ndata: {\"message\":{\"content\":[],\"id\":\"chatcmpl-c9zieDhfP3e6NTee7o3lKuONPakL6yPZ\",\"model\":\"Qwen3-0.6B-GGUF\",\"role\":\"assistant\",\"stop_reason\":null,\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}},\"type\":\"message_start\"}",
         "event: content_block_start\ndata: {\"content_block\":{\"text\":\"\",\"type\":\"text\"},\"index\":0,\"type\":\"content_block_start\"}",
         "event: content_block_delta\ndata: {\"delta\":{\"text\":\"The\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}"
       ],
       "tail": [
-        "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"type\":\"message_delta\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}",
+        "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"type\":\"message_delta\",\"usage\":{\"input_tokens\":19,\"output_tokens\":14}}",
         "event: message_stop\ndata: {\"type\":\"message_stop\"}"
       ],
       "count": 14

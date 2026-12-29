@@ -157,6 +157,9 @@ const RouteArg kMaxCompletionTokens{"max_completion_tokens", ArgIn::JsonBody, {{
 const RouteArg kEnableThinking{"enable_thinking", ArgIn::JsonBody, {{"type", "boolean"}}, false, Support::Available,
                                "Lemonade extension: `false` turns off reasoning on models that think. `thinking: "
                                "false` does the same, and `enable_thinking` wins when both are sent."};
+const RouteArg kStreamOptions{"stream_options", ArgIn::JsonBody, {{"type", "object"}}, false, Support::Partial,
+                              "With `stream: true`, `{\"include_usage\": true}` ends the stream with a chunk that "
+                              "carries the request's `usage`. Backends that don't report usage ignore it.", {}, true};
 const RouteArg kReasoningEffort{"reasoning_effort", ArgIn::JsonBody, {{"type", "string"}}, false, Support::Available,
                                 "Model-native reasoning effort. Use a value from the loaded model's "
                                 "`reasoning_effort_levels` in `/v1/health`, when available. Omit for model default."};
@@ -218,7 +221,7 @@ public:
             generation::kTemperature, openai::text::kRepeatPenalty, openai::text::kFrequencyPenalty,
             openai::text::kSeed, generation::kTopK, generation::kTopP, generation::kTools,
             kToolChoice, kResponseFormat, openai::text::kMaxTokens, kMaxCompletionTokens,
-            kEnableThinking, kReasoningEffort, openai::text::kRouteTrace, model_loading::kCtxSize
+            kEnableThinking, kStreamOptions, kReasoningEffort, openai::text::kRouteTrace, model_loading::kCtxSize
         };
 
         RouteResponse completion;

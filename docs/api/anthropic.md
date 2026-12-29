@@ -125,14 +125,14 @@ Errors use Anthropic's shape, `{"type": "error", "error": {"type", "message"}}`.
 
 ```text
 event: message_start
-data: {"type": "message_start", "message": {"content": [], "id": "chatcmpl-u42IN0ayAIQFyl5zq2PDOvfz9jcE9Uce", "model": "Qwen3-0.6B-GGUF", "role": "assistant", "stop_reason": null, "stop_sequence": null, "type": "message", "usage": {"input_tokens": 0, "output_tokens": 0}}}
+data: {"type": "message_start", "message": {"content": [], "id": "chatcmpl-c9zieDhfP3e6NTee7o3lKuONPakL6yPZ", "model": "Qwen3-0.6B-GGUF", "role": "assistant", "stop_reason": null, "stop_sequence": null, "type": "message", "usage": {"input_tokens": 0, "output_tokens": 0}}}
 event: content_block_start
 data: {"type": "content_block_start", "index": 0, "content_block": {"text": "", "type": "text"}}
 event: content_block_delta
 data: {"type": "content_block_delta", "index": 0, "delta": {"text": "The", "type": "text_delta"}}
 ...
 event: message_delta
-data: {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": {"input_tokens": 0, "output_tokens": 0}}
+data: {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": {"input_tokens": 19, "output_tokens": 14}}
 event: message_stop
 data: {"type": "message_stop"}
 ```
@@ -167,7 +167,7 @@ data: {"type": "message_stop"}
 - `index` - In `content_block_start`, `content_block_delta` and `content_block_stop`: the block's position in the message's `content`.
 - `content_block` - In `content_block_start`: the block, with empty `text`, `thinking` or `input`.
 - `delta` - In `content_block_delta`: `text_delta` text, `thinking_delta` reasoning, `signature_delta` signature or `input_json_delta` partial JSON. In `message_delta`: the `stop_reason` and `stop_sequence`.
-- `usage` - In `message_delta`: token counts. Both are `0` when the backend's stream carries no usage, as with llama.cpp.
+- `usage` - In `message_delta`: token counts. Both are `0` when the backend's stream carries no usage.
 - `warnings` - In `message_delta`: what Lemonade ignored while converting; present only when there is something to report.
 - `error` - In `error`, sent when the backend or provider fails after the stream started: the error's `type` and `message`.
 
