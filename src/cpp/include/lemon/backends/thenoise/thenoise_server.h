@@ -62,10 +62,13 @@ private:
     std::mutex mesh_request_mutex_;
     json image_job(const std::string& kind, json body);
 
-    nlohmann::json build_request(const nlohmann::json& request) const;
-
-    // Returns "" when no size is named anywhere.
-    std::string resolve_size(const nlohmann::json& request) const;
+    // One request builder for every medium ("text2image", "edit", "video",
+    // "mesh"). Precedence is request > stored recipe option > native default;
+    // the descriptor's placeholder defaults match no real model and are never
+    // forwarded. Unmapped request fields ride through untouched: TheNoise
+    // ignores unknown fields, so native knobs it grows later need no change
+    // here. Media mapping stays with each handler; this covers the scalars.
+    nlohmann::json build_request(const std::string& kind, const nlohmann::json& request) const;
 };
 
 namespace thenoise {

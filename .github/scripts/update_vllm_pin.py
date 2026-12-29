@@ -9,6 +9,12 @@
     update_vllm_pin.py validated RESULTS_JSON CHANNEL STEM
         exits 0 when that validate_vllm.py results file shows STEM passing on
         the GPU as CHANNEL's bundle
+    update_vllm_pin.py check [--base-ref REF]
+        exits 0 when AMD's host has each pin: its .sha256 file gives the pinned
+        checksum and its .tar.gz answers a HEAD request with a size. With
+        --base-ref, only the channels whose pin or checksum differs from REF
+        are checked. Exits 2 when all that went wrong is AMD's host not
+        answering, and 1 for anything else.
 
 Bundles are ranked by ROCm release, then vLLM version, then Python, then build
 date, all read from the file name. A pin only ever moves to a higher rank, so
@@ -22,6 +28,7 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -52,6 +59,7 @@ VERSION_RE = re.compile(
 # PEP 440 order: 1.0.dev1 < 1.0a1 < 1.0b1 < 1.0rc1 < 1.0 < 1.0.post1
 STAGE_ORDER = {"dev": 0, "a": 1, "b": 2, "rc": 3, None: 4, "post": 5}
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
+SIZE_RE = re.compile(r"[0-9]*[1-9][0-9]*")
 
 Fetch = Callable[[str], Optional[str]]
 
@@ -62,25 +70,65 @@ class Bundle(NamedTuple):
     date: str
 
 
+class Unreachable(Exception):
+    """A URL that neither answered nor was reported missing."""
+
+
 def warn(message: str) -> None:
     print(f"::warning::{message}", file=sys.stderr)
 
 
-def fetch(url: str) -> Optional[str]:
-    """Body of `url`, or None when it is missing. AMD's CDN answers a missing
-    file with 403, and now and then a present one too, so that is retried."""
-    for attempt in range(3):
+def fail(message: str) -> None:
+    print(f"::error::{message}", file=sys.stderr)
+
+
+def request(url: str, method: str, result: Callable, tries: int = 3):
+    """`result(response)` for `url`, or None when it is missing. AMD's CDN
+    answers a missing file with 403, and now and then a present one too, so
+    that is retried. Raises Unreachable when a try failed any other way."""
+    failure = None
+    for attempt in range(tries):
         try:
-            with urllib.request.urlopen(url, timeout=60) as response:
-                return response.read().decode("utf-8")
+            query = urllib.request.Request(url, method=method)
+            with urllib.request.urlopen(query, timeout=60) as response:
+                return result(response)
         except urllib.error.HTTPError as error:
             if error.code == 404:
                 return None
-        except (OSError, http.client.HTTPException, UnicodeDecodeError):
-            pass
-        if attempt < 2:
+            if error.code != 403:
+                failure = repr(error)
+        except (OSError, http.client.HTTPException, UnicodeDecodeError) as error:
+            failure = repr(error)
+        if attempt < tries - 1:
             time.sleep(5)
+    if failure is not None:
+        raise Unreachable(f"{url}: {failure}")
     return None
+
+
+def fetch(url: str) -> Optional[str]:
+    """Body of `url`, or None when it is missing or could not be read."""
+    try:
+        return request(url, "GET", lambda response: response.read().decode("utf-8"))
+    except Unreachable:
+        return None
+
+
+def read(url: str, tries: int = 3) -> Optional[str]:
+    """Body of `url`, or None when it is missing. Bytes that are not UTF-8
+    become U+FFFD: a file that arrived, however broken, is not Unreachable."""
+    return request(
+        url, "GET", lambda response: response.read().decode("utf-8", "replace"), tries
+    )
+
+
+def head(url: str) -> Optional[tuple]:
+    """(status, Content-Length header) of `url`, or None when it is missing."""
+    return request(
+        url,
+        "HEAD",
+        lambda response: (response.status, response.headers.get("Content-Length")),
+    )
 
 
 def version_key(version: str) -> Optional[tuple]:
@@ -233,6 +281,122 @@ def validated(results_path: str, channel: str, stem: str) -> bool:
     )
 
 
+def pinned(data: dict, channel: str) -> tuple[str, str]:
+    """(pin, checksum) of `channel`, with "" for what is absent and for a pin
+    that is not a string."""
+    key = f"rocm-{channel}"
+    try:
+        pin = data["vllm"][key]
+    except (KeyError, TypeError):
+        return "", ""
+    if not isinstance(pin, str):
+        return "", ""
+    try:
+        return pin, data["checksums"]["vllm"][key][pin][f"{pin}.tar.gz"]
+    except (KeyError, TypeError):
+        return pin, ""
+
+
+def other_channel(channel: str, pin: str, fetch_url: Callable) -> str:
+    """The channel whose host has `pin` when `channel`'s has not, or "". It only
+    adds a hint, so that host is asked once and no answer counts as not there."""
+    for other, index_url in CHANNELS.items():
+        if other == channel:
+            continue
+        try:
+            if fetch_url(f"{index_url}{pin}.tar.gz.sha256", tries=1):
+                return other
+        except Unreachable:
+            pass
+    return ""
+
+
+def check_channel(
+    channel: str, pin: str, checksum: str, fetch_url: Callable, head_url: Callable
+) -> tuple[list, str]:
+    """(what is wrong with `channel`'s pin on AMD's host, "" or the request that
+    host did not answer, after which no more is asked)."""
+    index_url = CHANNELS[channel]
+    name = f"vllm.rocm-{channel} pin '{pin}'"
+    if parse_bundle(pin) is None:
+        return [f"{name} is not a dated bundle name"], ""
+    sidecar_url = f"{index_url}{pin}.tar.gz.sha256"
+    tarball_url = f"{index_url}{pin}.tar.gz"
+    problems, unchecked = [], ""
+    try:
+        sidecar = fetch_url(sidecar_url)
+        sha256 = sidecar_sha256(index_url, pin, lambda _: sidecar)
+        if sidecar is None:
+            other = other_channel(channel, pin, fetch_url)
+            hint = f" (this bundle is on the {other} channel)" if other else ""
+            problems.append(f"{name}: AMD does not publish {sidecar_url}{hint}")
+        elif sha256 is None:
+            problems.append(f"{name}: {sidecar_url} is not a usable .sha256 file")
+        elif checksum != f"sha256:{sha256}":
+            problems.append(
+                f"{name}: pinned checksum '{checksum}' is not the sha256:{sha256}"
+                f" that {sidecar_url} gives"
+            )
+        answer = head_url(tarball_url)
+        if answer is None:
+            problems.append(f"{name}: AMD does not publish {tarball_url}")
+        elif answer[0] != 200 or not SIZE_RE.fullmatch(answer[1] or ""):
+            problems.append(
+                f"{name}: {tarball_url} answered HTTP {answer[0]} with"
+                f" Content-Length {answer[1]}, expected 200 and a size"
+            )
+    except Unreachable as error:
+        unchecked = f"{name} could not be checked, AMD's host did not answer: {error}"
+    return problems, unchecked
+
+
+def check(
+    base_ref: Optional[str] = None,
+    fetch_url: Callable = read,
+    head_url: Callable = head,
+) -> int:
+    """0 when AMD's host has every checked pin with its pinned checksum, 2 when
+    all that went wrong is that host not answering, 1 for anything else."""
+    try:
+        with open(VERSIONS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as error:
+        fail(f"Could not read {VERSIONS_PATH}: {error}")
+        return 1
+    channels = list(CHANNELS)
+    if base_ref is not None:
+        shown = subprocess.run(
+            ["git", "show", f"{base_ref}:{VERSIONS_PATH}"], capture_output=True
+        )
+        if shown.returncode != 0:
+            reason = " ".join(shown.stderr.decode("utf-8", "replace").split())
+            fail(f"Could not read {VERSIONS_PATH} at {base_ref}: {reason}")
+            return 1
+        try:
+            base = json.loads(shown.stdout)
+        except ValueError as error:
+            fail(f"{VERSIONS_PATH} at {base_ref} is not valid JSON: {error}")
+            return 1
+        channels = [c for c in channels if pinned(data, c) != pinned(base, c)]
+        if not channels:
+            print(f"No vLLM pin differs from {base_ref}; nothing to check")
+    wrong = unanswered = False
+    for channel in channels:
+        pin, checksum = pinned(data, channel)
+        problems, unchecked = check_channel(channel, pin, checksum, fetch_url, head_url)
+        for problem in problems:
+            fail(problem)
+        if unchecked:
+            fail(unchecked)
+        if problems:
+            wrong = True
+        elif unchecked:
+            unanswered = True
+        else:
+            print(f"vllm.rocm-{channel}: {pin} is on AMD's host with its checksum")
+    return 1 if wrong else 2 if unanswered else 0
+
+
 def main() -> None:
     if sys.argv[1:] == ["discover"]:
         for channel, (stem, sha256) in discover().items():
@@ -242,6 +406,12 @@ def main() -> None:
         write(sys.argv[2], sys.argv[3], sys.argv[4])
     elif sys.argv[1:2] == ["validated"] and len(sys.argv) == 5:
         raise SystemExit(0 if validated(*sys.argv[2:5]) else 1)
+    elif sys.argv[1:] == ["check"]:
+        raise SystemExit(check())
+    elif sys.argv[1:3] == ["check", "--base-ref"] and len(sys.argv) == 4:
+        if not sys.argv[3]:
+            raise SystemExit("check --base-ref needs a ref")
+        raise SystemExit(check(sys.argv[3]))
     else:
         raise SystemExit(__doc__)
 

@@ -490,6 +490,41 @@ int main() {
           rocm0.physical_total_gb == 0.0,
           "ROCm iGPU pool does not mistake GPU aperture for physical RAM");
 
+    GPUInfo uma_igpu = gpu(96.0, 0.0);
+    uma_igpu.virtual_gb = 16.0;
+    uma_igpu.virtual_used_gb = 0.0;
+    uma_igpu.hip_index = 1;
+    std::vector<GPUInfo> dgpu_first{gpu(16.0, 0.0)};
+    dgpu_first[0].hip_index = 0;
+#ifdef _WIN32
+    auto reversed_rocm0 = select_gpu_memory_pool(
+        GpuMemoryVendor::Amd, uma_igpu, dgpu_first, {}, unavailable, "ROCm0");
+    check(!reversed_rocm0.unified && reversed_rocm0.total_gb == 16.0 &&
+          reversed_rocm0.label == "AMD ROCm0",
+          "ROCm0 follows hip_index to a dGPU that HIP lists before the iGPU");
+    auto reversed_rocm1 = select_gpu_memory_pool(
+        GpuMemoryVendor::Amd, uma_igpu, dgpu_first, {}, unavailable, "ROCm1");
+    check(reversed_rocm1.unified && reversed_rocm1.total_gb == 112.0,
+          "ROCm1 follows hip_index to the iGPU");
+    auto reversed_both = select_gpu_memory_pool(
+        GpuMemoryVendor::Amd, uma_igpu, dgpu_first, {}, unavailable, "ROCm0,ROCm1");
+    check(!reversed_both.unified && reversed_both.total_gb == 16.0,
+          "a reversed ROCm list still uses the most constrained GPU");
+    check(select_gpu_memory_pool(GpuMemoryVendor::Amd, uma_igpu, dgpu_first, {},
+                                 unavailable, "ROCm2").total_gb == 0.0,
+          "a ROCm ordinal that no GPU reports selects no pool");
+    std::vector<GPUInfo> duplicate_ordinal{gpu(16.0, 0.0)};
+    duplicate_ordinal[0].hip_index = 1;
+    check(select_gpu_memory_pool(GpuMemoryVendor::Amd, uma_igpu, duplicate_ordinal, {},
+                                 unavailable, "ROCm1").total_gb == 0.0,
+          "two GPUs with the same hip_index select no pool");
+#else
+    auto linux_rocm0 = select_gpu_memory_pool(
+        GpuMemoryVendor::Amd, uma_igpu, dgpu_first, {}, unavailable, "ROCm0");
+    check(linux_rocm0.unified && linux_rocm0.total_gb == 112.0,
+          "Linux ROCm0 keeps iGPU-then-dGPU order, since a visibility mask renumbers hip_index");
+#endif
+
     auto cuda_list = select_gpu_memory_pool(
         gpu_memory_vendor_for_target("system", "CUDA0,CUDA1"), unavailable, amd, two_nvidia,
         unavailable, "CUDA0,CUDA1");
@@ -641,15 +676,25 @@ int main() {
           spans("Vulkan", "Vulkan0") &&
           spans("nathanw", ""),
           "Vulkan builds use both AMD iGPU heaps");
+#ifdef _WIN32
+    check(spans("rocm", "") &&
+          spans("rocm-stable", "ROCm0") &&
+          spans("system", "ROCm0"),
+          "Windows ROCm uses both AMD iGPU heaps");
+#else
     check(!spans("rocm", "") &&
-          !spans("rocm-stable", "ROCm0") &&
-          !spans("halobox", "") &&
+          !spans("rocm-stable", "ROCm0"),
+          "Linux ROCm does not combine the AMD iGPU heaps");
+#endif
+    check(!spans("halobox", "") &&
           !spans("hrx", ""),
-          "ROCm and HRX runtimes do not combine the AMD iGPU heaps");
+          "HRX runtimes do not combine the AMD iGPU heaps");
+#ifndef _WIN32
+    check(!spans("system", "ROCm0"), "Linux system llama-server on ROCm keeps one heap");
+#endif
     check(spans("system", "Vulkan0") &&
-          !spans("system", "ROCm0") &&
           !spans("system", ""),
-          "system llama-server combines the heaps only for a named Vulkan device");
+          "system llama-server combines the heaps only for a named GPU device");
     check(!spans("", "") &&
           !spans("cuda", "CUDA0") &&
           !spans("metal", ""),
@@ -658,6 +703,17 @@ int main() {
           !gpu_memory_spans_amd_heaps("vulkan", "Vulkan0", nvidia) &&
           gpu_memory_spans_amd_heaps("vulkan", "", {unavailable}),
           "an NVIDIA GPU may be the Vulkan device, so the AMD heaps are not combined");
+#ifdef _WIN32
+    check(gpu_memory_spans_amd_heaps("rocm", "", nvidia) &&
+          gpu_memory_spans_amd_heaps("rocm-stable", "ROCm0", nvidia) &&
+          gpu_memory_spans_amd_heaps("system", "ROCm0", nvidia),
+          "an NVIDIA GPU cannot take a Windows ROCm load, so the AMD heaps stay combined");
+#else
+    check(!gpu_memory_spans_amd_heaps("rocm", "", nvidia),
+          "Linux ROCm keeps one heap when an NVIDIA GPU is present");
+#endif
+    check(!gpu_memory_spans_amd_heaps("system", "Vulkan0", nvidia),
+          "system llama-server on Vulkan keeps one heap when an NVIDIA GPU is present");
 
     return failures == 0 ? 0 : 1;
 }

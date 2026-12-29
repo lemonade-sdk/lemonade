@@ -129,16 +129,7 @@ static json load_vllm_model_config(const std::string& config_path,
     return config;
 }
 
-// vLLM answers 404 to a request naming any model but its --served-model-name.
-// Clients may name the model by its public ID (a registration without its
-// "user." prefix), so forward the canonical name vLLM was started with.
-json VLLMServer::with_served_model_name(const json& request) const {
-    json modified_request = request;
-    modified_request["model"] = get_model_name();
-    return modified_request;
-}
-
-json VLLMServer::prepare_openai_request(const json& request) {
+json VLLMServer::prepare_completion_request(const json& request) {
     return JsonUtils::with_legacy_max_tokens_alias(fit_openai_max_tokens_to_context(request));
 }
 
@@ -348,7 +339,7 @@ InstallParams VLLMServer::get_install_params(const std::string& backend, const s
 }
 
 VLLMServer::VLLMServer(const std::string& log_level, ModelManager* model_manager, BackendManager* backend_manager)
-    : WrappedServer("vllm-server", log_level, model_manager, backend_manager) {
+    : OpenAIProxyServer("vllm-server", log_level, model_manager, backend_manager) {
 }
 
 VLLMServer::~VLLMServer() {
@@ -546,9 +537,8 @@ void VLLMServer::load(const std::string& model_name,
 
     bool inherit_output = (log_level_ == "info") || is_debug();
     try {
-        // vLLM can take longer to start (loading model, compiling kernels)
-        start_server(std::make_unique<NativeProcess>(ProcessOutput{inherit_output, true}), command,
-                     HttpClient::get_default_timeout());
+        // Cold vLLM model loads and ROCm JIT compilation can exceed 10 minutes.
+        start_server(std::make_unique<NativeProcess>(ProcessOutput{inherit_output, true}), command, 1800);
     } catch (const std::runtime_error& e) {
         cleanup_vllm_rocm_shim_dir(rocm_shim_dir_);
         max_model_len_ = 0;
@@ -557,8 +547,8 @@ void VLLMServer::load(const std::string& model_name,
         // A common cause on gfx1151 is a kernel without the CWSR fix, which makes
         // any GPU dispatch hang or fault. Point users to the docs in that case.
         if (needs_gfx1151_cwsr_fix()) {
-            err += ". Your kernel may be missing the gfx1151 CWSR fix — "
-                   "see https://lemonade-server.ai/gfx1151_linux.html";
+            err += std::string(". Your kernel may be missing the gfx1151 CWSR fix — see ") +
+                   kGfx1151CwsrGuideUrl;
         }
         if (host_c_toolchain_missing()) {
             err += ". vLLM needs the system C toolchain: install gcc "
@@ -580,50 +570,18 @@ void VLLMServer::unload() {
     cleanup_vllm_rocm_shim_dir(rocm_shim_dir_);
 }
 
-json VLLMServer::chat_completion(const json& request) {
-    return forward_request("/v1/chat/completions",
-                           prepare_openai_request(with_served_model_name(request)));
-}
-
-json VLLMServer::completion(const json& request) {
-    return forward_request("/v1/completions",
-                           prepare_openai_request(with_served_model_name(request)));
-}
-
-json VLLMServer::responses(const json& request) {
-    return forward_request("/v1/responses", with_served_model_name(request));
-}
-
 void VLLMServer::forward_streaming_request(const std::string& endpoint,
                                            const std::string& request_body,
                                            httplib::DataSink& sink,
                                            bool sse,
                                            long timeout_seconds,
                                            TelemetryCallback telemetry_callback) {
-    std::string body = request_body;
     const auto start = std::chrono::steady_clock::now();
-
-    try {
-        json request = with_served_model_name(json::parse(request_body));
-        body = request.dump();
-        if (sse && (endpoint == "/v1/chat/completions" || endpoint == "/v1/completions")) {
-            request = prepare_openai_request(request);
-            json& stream_options = request["stream_options"];
-            if (!stream_options.is_object()) {
-                stream_options = json::object();
-            }
-            stream_options["include_usage"] = true;
-            body = request.dump();
-        }
-    } catch (...) {
-        // Forward the request as far as it was prepared.
-    }
-
     StreamingProxy::TelemetryData telemetry;
     bool has_telemetry = false;
 
-    WrappedServer::forward_streaming_request(
-        endpoint, body, sink, sse, timeout_seconds,
+    OpenAIProxyServer::forward_streaming_request(
+        endpoint, request_body, sink, sse, timeout_seconds,
         [&telemetry, &has_telemetry](const StreamingProxy::TelemetryData& reported) {
             has_telemetry = true;
             telemetry = reported;
@@ -724,7 +682,7 @@ int64_t VLLMServer::count_openai_prompt_tokens(const json& request) {
     // This is a synchronous backend round trip on the request path. It only
     // runs for oversized max-token requests so vLLM receives a context-safe
     // limit before generation or streaming begins.
-    auto response = forward_request("/tokenize", tokenize_request);
+    auto response = forward_request("/tokenize", tokenize_request, 0);
     if (response.contains("error")) {
         LOG(DEBUG, "vLLM") << "Skipping max token fit; /tokenize returned error: "
                            << response.dump() << std::endl;

@@ -862,6 +862,7 @@ int main() {
     cfg["log_level"] = "error";
     cfg["disable_model_filtering"] = false;
     cfg["offline"] = false;
+    cfg["extra_models_dir"] = "";  // read while Loom resolves its models
 
     RuntimeConfig config(cfg);
     RuntimeConfig::set_global(&config);

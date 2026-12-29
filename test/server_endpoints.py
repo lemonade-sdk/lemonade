@@ -21,6 +21,7 @@ Usage:
 """
 
 import contextlib
+import errno
 import json
 import os
 import platform
@@ -783,6 +784,43 @@ class EndpointTests(ServerTestBase):
                 "AMD GPU advertised in system-info but absent from system-stats",
             )
         print(f"[OK] /system-stats reported {len(data['gpus'])} GPU(s)")
+
+    def test_002d_system_stats_npu_percent(self):
+        """/system-stats reports npu_percent as a percentage or null."""
+        response = requests.get(
+            f"{self.base_url}/system-stats", timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+
+        self.assertIn("npu_percent", data)
+        npu = data["npu_percent"]
+        if npu is not None:
+            self.assertIsInstance(npu, (int, float))
+            self.assertGreaterEqual(npu, 0.0)
+            self.assertLessEqual(npu, 100.0)
+
+        # On Windows, AMD GPU load and NPU load come from the same PDH GPU Engine
+        # counter, so an AMD GPU reading proves the counter works; with that, an
+        # NPU advertised in system-info must be measurable. Without it, null is
+        # the documented result. Linux can legitimately be null (an old amdxdna
+        # driver, or no access to /dev/accel).
+        engine_counter_works = any(
+            gpu.get("vendor") == "amd" and gpu.get("gpu_percent") is not None
+            for gpu in data.get("gpus", [])
+        )
+        if platform.system() == "Windows" and engine_counter_works:
+            info = requests.get(
+                f"{self.base_url}/system-info", timeout=TIMEOUT_DEFAULT
+            ).json()
+            npu_info = info.get("devices", {}).get("amd_npu", {})
+            if npu_info.get("available"):
+                self.assertIsNotNone(
+                    npu,
+                    "AMD NPU advertised in system-info and the PDH GPU Engine "
+                    "counter works, but npu_percent is null",
+                )
+        print(f"[OK] /system-stats npu_percent={npu}")
 
     def test_003_models_list(self):
         """Test listing available models via /models endpoint."""
@@ -10023,6 +10061,99 @@ class EndpointTests(ServerTestBase):
             timeout=TIMEOUT_DEFAULT,
         )
         self.assertEqual(resp.status_code, 200, f"/internal/set failed: {resp.text}")
+
+    def test_067_unknown_route_with_body_returns_404(self):
+        """A request body sent to an unknown route must not reset the connection.
+
+        On Windows a reset can hit about 1% of these, so the POST is repeated to
+        catch it in one run.
+        """
+        url = f"{self.base_url}/route-that-does-not-exist"
+        for attempt in range(300):
+            resp = requests.post(url, json={"dry_run": True}, timeout=TIMEOUT_DEFAULT)
+            self.assertEqual(resp.status_code, 404, f"POST attempt {attempt}")
+        self.assertEqual(resp.json()["error"]["type"], "not_found")
+
+        for method in ("PUT", "PATCH", "DELETE"):
+            resp = requests.request(
+                method, url, json={"dry_run": True}, timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(resp.status_code, 404, method)
+            self.assertEqual(resp.json()["error"]["type"], "not_found", method)
+
+    def test_068_unknown_route_with_content_encoding_returns_404(self):
+        """An unknown route answers 404 to an encoded body without decoding it.
+
+        The body is empty because an unread body can reset the connection on Windows.
+        """
+        url = f"{self.base_url}/route-that-does-not-exist"
+        for encoding in ("gzip", "zstd", "identity"):
+            resp = requests.post(
+                url,
+                data=b"",
+                headers={"Content-Encoding": encoding},
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(resp.status_code, 404, encoding)
+            self.assertEqual(resp.json()["error"]["type"], "not_found", encoding)
+
+    def test_069_unknown_route_closes_connection_when_body_is_left_unread(self):
+        """An unknown route that leaves the body unread must close the connection.
+
+        The body is sent only after the 404 arrives, and it is a whole request. A
+        server that kept the connection open would answer it as a second request.
+        httplib can apply a Range header to the 404 body, so one case sends one.
+        """
+        smuggled = b"GET /live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        auth = "".join(f"{k}: {v}\r\n" for k, v in _auth_headers().items())
+        for header in (
+            "Content-Encoding: gzip",
+            "Content-Type: multipart/form-data; boundary=x",
+            "Content-Encoding: gzip\r\nRange: bytes=10-",
+        ):
+            with socket.create_connection(
+                ("localhost", PORT), timeout=TIMEOUT_DEFAULT
+            ) as sock:
+                sock.sendall(
+                    (
+                        "POST /route-that-does-not-exist HTTP/1.1\r\n"
+                        f"Host: localhost\r\n{auth}{header}\r\n"
+                        f"Content-Length: {len(smuggled)}\r\n\r\n"
+                    ).encode()
+                )
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = sock.recv(65536)
+                    self.assertTrue(chunk, f"{header}: closed before the 404")
+                    data += chunk
+                head, _, rest = data.partition(b"\r\n\r\n")
+                self.assertTrue(head.startswith(b"HTTP/1.1 404 "), head)
+                self.assertIn(b"\r\nconnection: close", head.lower(), header)
+                length = int(
+                    head.lower().split(b"content-length:")[1].split(b"\r\n")[0]
+                )
+                while len(rest) < length:
+                    chunk = sock.recv(65536)
+                    self.assertTrue(chunk, f"{header}: closed during the 404 body")
+                    rest += chunk
+                self.assertEqual(
+                    json.loads(rest[:length])["error"]["type"], "not_found"
+                )
+                rest = rest[length:]
+
+                # The server has stopped reading, so this can reset the connection.
+                try:
+                    sock.sendall(smuggled)
+                    while chunk := sock.recv(65536):
+                        rest += chunk
+                except OSError as e:
+                    # macOS can fail send() with EPROTOTYPE while the socket closes.
+                    if (
+                        not isinstance(e, ConnectionError)
+                        and e.errno != errno.EPROTOTYPE
+                    ):
+                        raise
+                self.assertEqual(rest, b"", header)
 
 
 if __name__ == "__main__":

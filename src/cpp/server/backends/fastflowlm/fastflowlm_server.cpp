@@ -208,7 +208,7 @@ void FastFlowLMServer::load(const std::string& model_name,
         const bool inherit_output = (log_level_ == "info") || is_debug();
         start_server(std::make_unique<NativeProcess>(
                          ProcessOutput{inherit_output, true, FlmOutputClassifier{}}),
-                     command, 300);
+                     command);
     } catch (const std::runtime_error&) {
         if (load_cancelled()) throw;
         LOG(ERROR, "FastFlowLM") << "Troubleshooting tips:" << std::endl;

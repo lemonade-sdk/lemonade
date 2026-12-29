@@ -122,15 +122,15 @@ int main() {
 
     try {
         RuntimeConfig::validate_backend_choice("loom", "system");
-#ifdef __linux__
-        std::puts("[PASS] loom system backend is accepted on Linux");
+#if defined(__linux__) || defined(__APPLE__)
+        std::puts("[PASS] loom system backend is accepted on Linux and macOS");
 #else
         std::puts("[FAIL] loom system backend was accepted on an unsupported platform");
         ++failures;
 #endif
     } catch (const std::invalid_argument& error) {
-#ifdef __linux__
-        std::printf("[FAIL] loom system backend was rejected on Linux: %s\n", error.what());
+#if defined(__linux__) || defined(__APPLE__)
+        std::printf("[FAIL] loom system backend was rejected on Linux/macOS: %s\n", error.what());
         ++failures;
 #else
         std::puts("[PASS] loom system backend is rejected on unsupported platforms");

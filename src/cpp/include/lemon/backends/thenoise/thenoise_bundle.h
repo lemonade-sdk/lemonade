@@ -55,8 +55,7 @@ inline std::string join_path_list(const std::vector<std::string>& entries) {
 inline std::vector<std::pair<std::string, std::string>> env_vars_for(
     const std::string& bundle_root,
     const std::string& inherited_path,
-    const std::string& backend,
-    const std::string& inherited_dynamo_disable) {
+    const std::string& backend) {
     namespace fs = std::filesystem;
 
     const fs::path root(bundle_root);
@@ -92,12 +91,6 @@ inline std::vector<std::pair<std::string, std::string>> env_vars_for(
         {"MIOPEN_FIND_MODE", "FAST"},
         {"TRITON_DEFAULT_FP_FUSION", "1"},
     };
-    // Not set by the shim: Triton builds its HIP launch glue with the bundle's
-    // clang-cl, which needs an MSVC + Windows SDK install and dies without one.
-    // A value already in the environment wins, so a host that has one opts in.
-    if (inherited_dynamo_disable.empty()) {
-        env_vars.emplace_back("TORCHDYNAMO_DISABLE", "1");
-    }
     return env_vars;
 }
 
@@ -122,8 +115,7 @@ inline std::string bundle_root_of(const std::string& launcher_path) {
 
 inline Launch make_launch(const std::string& launcher_path,
                           const std::string& inherited_path,
-                          const std::string& backend,
-                          const std::string& inherited_dynamo_disable) {
+                          const std::string& backend) {
     Launch launch;
     launch.executable = bundle_python_exe(launcher_path);
     if (launch.executable.empty()) {
@@ -133,8 +125,7 @@ inline Launch make_launch(const std::string& launcher_path,
             "(reinstall the thenoise backend).");
     }
     launch.args = {"-s", "-m", "thenoise"};
-    launch.env_vars = env_vars_for(bundle_root_of(launcher_path), inherited_path, backend,
-                                   inherited_dynamo_disable);
+    launch.env_vars = env_vars_for(bundle_root_of(launcher_path), inherited_path, backend);
     return launch;
 }
 

@@ -19,7 +19,9 @@ Usage:
 """
 
 import asyncio
+import glob
 import os
+import sys
 import time
 import requests
 import numpy as np
@@ -28,6 +30,7 @@ import threading
 
 from utils.server_base import (
     ServerTestBase,
+    _auth_headers,
     run_server_tests,
     load_model,
     pull_model_with_retry,
@@ -56,6 +59,18 @@ from utils.test_models import (
     TIMEOUT_MODEL_OPERATION,
     TIMEOUT_DEFAULT,
 )
+
+
+def _linux_gpu_memory_measurable():
+    """On Linux, memory_used_bytes is null when the backend opens a GPU whose
+    driver is neither amdgpu nor NVIDIA (e.g. Intel i915/xe). True elsewhere."""
+    if not sys.platform.startswith("linux"):
+        return True
+    drivers = {
+        os.path.basename(os.path.realpath(path))
+        for path in glob.glob("/sys/class/drm/*/device/driver")
+    }
+    return drivers <= {"amdgpu", "nvidia"}
 
 
 class LLMTests(ServerTestBase):
@@ -170,6 +185,7 @@ class LLMTests(ServerTestBase):
             "llamacpp-hrx",
             "gufo",
             "loom",
+            "sglang",
             "vllm",
         }:
             context = getattr(completion, "x_lemonade_context", None)
@@ -273,7 +289,13 @@ class LLMTests(ServerTestBase):
 
         complete_response = ""
         chunk_count = 0
-        expect_context = get_current_config()[0] in {"llamacpp", "gufo", "loom", "vllm"}
+        expect_context = get_current_config()[0] in {
+            "llamacpp",
+            "gufo",
+            "loom",
+            "sglang",
+            "vllm",
+        }
         final_context = None
         for chunk in stream:
             context = getattr(chunk, "x_lemonade_context", None)
@@ -356,6 +378,7 @@ class LLMTests(ServerTestBase):
             prompt=TEST_PROMPT,
             stream=False,
             max_tokens=10,
+            extra_body=get_extra_body("completions"),
         )
 
         print(f"Response: {completion.choices[0].text}")
@@ -377,6 +400,7 @@ class LLMTests(ServerTestBase):
             prompt=TEST_PROMPT,
             stream=True,
             max_tokens=10,
+            extra_body=get_extra_body("completions"),
         )
 
         complete_response = ""
@@ -404,6 +428,7 @@ class LLMTests(ServerTestBase):
                 prompt=TEST_PROMPT,
                 stream=True,
                 max_tokens=10,
+                extra_body=get_extra_body("completions"),
             )
 
             complete_response = ""
@@ -518,6 +543,7 @@ class LLMTests(ServerTestBase):
             prompt="Just say 'I am Joe and I like apples'. Here we go: 'I am Joe and",
             stop=["apples"],
             max_tokens=10,
+            extra_body=get_extra_body("completions"),
         )
 
         print(f"Response: {completion.choices[0].text}")
@@ -563,6 +589,7 @@ class LLMTests(ServerTestBase):
             prompt=prompt,
             echo=True,
             max_tokens=10,
+            extra_body=get_extra_body("completions"),
         )
 
         print(f"Response: {completion.choices[0].text}")
@@ -1009,6 +1036,46 @@ class LLMTests(ServerTestBase):
         model_names = {m["model_name"] for m in health_data["all_models_loaded"]}
         self.assertIn(model1, model_names)
         self.assertIn(model2, model_names)
+
+    @skip_if_unsupported("memory_used_bytes")
+    def test_019c_memory_used_exceeds_model_size(self):
+        """A loaded model's memory_used_bytes exceeds its size on disk."""
+        wrapped_server, backend, _ = get_current_config()
+        headers = _auth_headers()
+        system_info = requests.get(
+            f"{self.base_url}/system-info", headers=headers, timeout=TIMEOUT_DEFAULT
+        ).json()
+        backends = system_info["recipes"][wrapped_server]["backends"]
+        if backends.get(backend, {}).get("format") == "container":
+            self.skipTest("memory_used_bytes is not measured for container backends")
+
+        model = self.get_test_model("llm")
+        response = requests.post(
+            f"{self.base_url}/load",
+            json={"model_name": model},
+            headers=headers,
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        info = requests.get(
+            f"{self.base_url}/models/{model}", headers=headers, timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(info.status_code, 200, info.text)
+        model_bytes = info.json()["size"] * 2**30
+
+        health = requests.get(
+            f"{self.base_url}/health", headers=headers, timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(health.status_code, 200, health.text)
+        loaded = next(
+            m for m in health.json()["all_models_loaded"] if m["model_name"] == model
+        )
+        used = loaded["memory_used_bytes"]
+        if used is None and not _linux_gpu_memory_measurable():
+            self.skipTest("memory_used_bytes is not measured on this GPU driver")
+        self.assertIsInstance(used, int, loaded)
+        self.assertGreater(used, model_bytes, loaded)
 
     @skip_if_unsupported("host_exclusive")
     def test_019b_host_exclusive(self):

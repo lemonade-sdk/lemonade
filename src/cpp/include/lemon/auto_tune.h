@@ -593,6 +593,11 @@ inline int64_t resolve_auto_ctx_size_for(const RecipeOptions& effective_options,
         physical_free_gb += carveout_free_gb;
     }
 
+    if (const auto tokens = backends::ops_for(recipe)->auto_context_tokens(
+            model_info, effective_options, available_gb, physical_free_gb)) {
+        return *tokens;
+    }
+
     if (available_gb <= 0) {
         if (gpu_split) return 0;
         const int64_t fallback = is_embedding ? EMBEDDING_CTX_SIZE :

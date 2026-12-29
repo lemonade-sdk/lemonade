@@ -1,9 +1,15 @@
+#include <lemon/utils/linux_processes.h>
 #include <lemon/utils/process_platform.h>
 #include <lemon/utils/aixlog.hpp>
 
-#include <stdexcept>
-#include <iostream>
+#include <filesystem>
 #include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
 
 #include <unistd.h>
 #include <sys/types.h>
@@ -117,19 +123,95 @@ static void preserve_capabilities_for_exec() {
 }
 #endif
 
-static bool is_zombie_by_proc(pid_t pid) {
-    std::ifstream stat_file("/proc/" + std::to_string(pid) + "/stat");
-    std::string stat_line;
-    if (!std::getline(stat_file, stat_line)) {
-        return false;
-    }
+namespace {
 
-    // Process state is the first field after the final ')' of comm.
-    const auto close_paren = stat_line.rfind(')');
-    return close_paren != std::string::npos &&
-           close_paren + 2 < stat_line.size() &&
-           stat_line[close_paren + 2] == 'Z';
+struct ProcStat {
+    char state = '?';
+    int ppid = 0;
+    unsigned long long start_time = 0;
+};
+
+std::optional<ProcStat> read_proc_stat(int pid) {
+    std::ifstream file("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (!std::getline(file, line)) return std::nullopt;
+    // comm may hold spaces and parentheses; the fields start after its last ')'.
+    const size_t comm_end = line.rfind(')');
+    if (comm_end == std::string::npos || comm_end + 2 >= line.size()) return std::nullopt;
+    std::istringstream fields(line.substr(comm_end + 2));
+    std::string state;
+    ProcStat stat;
+    fields >> state >> stat.ppid;
+    std::string skipped;
+    for (int field = 5; field < 22; ++field) fields >> skipped;
+    fields >> stat.start_time;
+    if (!fields || state.empty()) return std::nullopt;
+    stat.state = state[0];
+    return stat;
 }
+
+template <typename Visit>
+void for_each_pid(Visit visit) {
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (!name.empty() && std::all_of(name.begin(), name.end(), ::isdigit)) {
+            visit(std::stoi(name));
+        }
+    }
+}
+
+}  // namespace
+
+static bool is_zombie_by_proc(pid_t pid) {
+    const auto stat = read_proc_stat(pid);
+    return stat && stat->state == 'Z';
+}
+
+namespace linux_processes {
+
+std::vector<ProcessId> descendants(int root) {
+    std::multimap<int, ProcessId> children;
+    for_each_pid([&](int pid) {
+        if (auto stat = read_proc_stat(pid)) children.insert({stat->ppid, {pid, stat->start_time}});
+    });
+    std::vector<ProcessId> found;
+    std::vector<int> pending = {root};
+    while (!pending.empty()) {
+        const int parent = pending.back();
+        pending.pop_back();
+        auto range = children.equal_range(parent);
+        for (auto it = range.first; it != range.second; ++it) {
+            found.push_back(it->second);
+            pending.push_back(it->second.pid);
+        }
+    }
+    return found;
+}
+
+std::vector<ProcessId> with_env_entry(const std::string& entry) {
+    const std::string needle = entry + '\0';
+    std::vector<ProcessId> found;
+    for_each_pid([&](int pid) {
+        std::ifstream file("/proc/" + std::to_string(pid) + "/environ", std::ios::binary);
+        if (!file) return;
+        const std::string environ_block((std::istreambuf_iterator<char>(file)),
+                                        std::istreambuf_iterator<char>());
+        if (environ_block.compare(0, needle.size(), needle) != 0 &&
+            environ_block.find('\0' + needle) == std::string::npos) {
+            return;
+        }
+        if (auto stat = read_proc_stat(pid)) found.push_back({pid, stat->start_time});
+    });
+    return found;
+}
+
+bool is_running(const ProcessId& process) {
+    const auto stat = read_proc_stat(process.pid);
+    return stat && stat->start_time == process.start_time && stat->state != 'Z';
+}
+
+}  // namespace linux_processes
 
 class LinuxProcessPlatform : public ProcessPlatform {
 public:

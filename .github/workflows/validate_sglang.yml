@@ -1,0 +1,185 @@
+name: Validate SGLang
+
+# Runs the LLM suite against sglang:rocm on a Linux Strix Halo runner. The backend
+# installs only from the gfx1151 profile pinned in sglang_rocm_profiles.json, so the
+# hardware jobs are skipped while that profile is null. The release test with the
+# 43 GB suggested model runs only when started by hand with `release` checked.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Also run the release test with Qwen4-35B-A3B-W4A16-SGLang (a 43 GB model)'
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - 'src/cpp/server/backends/sglang/**'
+      - 'src/cpp/include/lemon/backends/sglang/**'
+      - 'src/cpp/server/backends/openai_proxy_server.cpp'
+      - 'src/cpp/include/lemon/backends/openai_proxy_server.h'
+      - 'src/cpp/server/backends/python_env.cpp'
+      - 'src/cpp/include/lemon/backends/python_env.h'
+      - 'src/cpp/resources/sglang_rocm_profiles.json'
+      - 'src/cpp/resources/uv.json'
+      - 'test/server_llm.py'
+      - 'test/utils/capabilities.py'
+      - '.github/workflows/validate_sglang.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  LEMONADE_CI_MODE: "True"
+  PYTHONIOENCODING: utf-8
+  HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+
+jobs:
+  profile:
+    name: Check for a pinned gfx1151 build
+    runs-on: ubuntu-latest
+    outputs:
+      pinned: ${{ steps.check.outputs.pinned }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: src/cpp/resources
+
+      - id: check
+        run: |
+          pinned=$(python3 -c 'import json; t = json.load(open("src/cpp/resources/sglang_rocm_profiles.json"))["targets"]["gfx1151"]; print("true" if t.get("profile") else "false")')
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          if [ "$pinned" != true ]; then
+            echo "::notice::sglang_rocm_profiles.json pins no gfx1151 build, so sglang:rocm cannot install and hardware validation is skipped."
+          fi
+
+  build:
+    name: Build (Linux)
+    needs: profile
+    if: needs.profile.outputs.pinned == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build lemond
+        run: |
+          set -e
+          ./setup.sh
+          cmake -DBUILD_WEB_APP=OFF --preset default
+          cmake --build --preset default --target lemond
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sglang-build
+          path: |
+            build/lemond
+            build/resources/
+          retention-days: 7
+
+  validate:
+    name: Validate sglang (rocm)
+    needs: build
+    runs-on: [self-hosted, stx-halo, Linux, X64, lemon-prod]
+    timeout-minutes: ${{ inputs.release && 180 || 90 }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          clean: true
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: sglang-build
+          path: build
+
+      - name: Setup Python and virtual environment
+        uses: ./.github/actions/setup-venv
+        with:
+          venv-name: '.venv'
+          python-version: '3.10'
+          requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
+
+      - name: Run the LLM suite
+        run: |
+          set -euo pipefail
+          chmod +x build/lemond
+          # The checkout clean wipes the workspace; weights and uv's wheel cache, Python
+          # and binary persist outside it so a run does not download several GB again.
+          export HF_HOME="$HOME/.cache/lemonade-ci/huggingface"
+          UV_ROOT="$HOME/.cache/lemonade-ci/uv"
+          CACHE_DIR="$PWD/ci-cache-sglang"
+          LOGS_DIR="$PWD/server-logs-sglang"
+          mkdir -p "$HF_HOME" "$UV_ROOT" "$CACHE_DIR/bin" "$PWD/ci-config-sglang" "$LOGS_DIR"
+          ln -sfn "$UV_ROOT" "$CACHE_DIR/bin/uv"
+          exec 9>"$UV_ROOT.lock"
+          flock -w 3600 9
+
+          PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          ./build/lemond "$CACHE_DIR" "$PWD/ci-config-sglang" --port "$PORT" --host 127.0.0.1 9>&- \
+            > "$LOGS_DIR/lemond.stdout.log" 2> "$LOGS_DIR/lemond.stderr.log" &
+          echo "LEMOND_PID=$!" >> "$GITHUB_ENV"
+          echo "LEMONADE_TEST_PORT=$PORT" >> "$GITHUB_ENV"
+          for _ in $(seq 1 30); do
+            curl -sf "http://127.0.0.1:$PORT/live" > /dev/null && break
+            sleep 2
+          done
+          curl -sf "http://127.0.0.1:$PORT/live" > /dev/null || { echo "lemond did not start"; exit 1; }
+
+          LEMONADE_TEST_PORT="$PORT" .venv/bin/python test/server_llm.py --wrapped-server sglang --backend rocm
+
+          # Without the plugin the suite still passes on upstream kernels, several times slower.
+          grep -hE "lemonade-sglang-rocm .* on gfx1151: applied" "$LOGS_DIR"/lemond.*.log
+
+      - name: Run the release test
+        if: github.event_name == 'workflow_dispatch' && inputs.release
+        run: >-
+          .venv/bin/python test/validate_sglang_release.py
+          --logs-dir server-logs-sglang --output server-logs-sglang/release.json
+
+      - name: Check that no installed file changed
+        # Environments hard-link their files from uv's shared cache: a file that
+        # SGLang, a JIT or the plugin rewrote in place would change it everywhere.
+        run: |
+          set -euo pipefail
+          root=ci-cache-sglang/bin/sglang/rocm
+          env_dir=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["env"])' "$root/active.json")
+          python3 -I - "$root/envs/$env_dir" <<'EOF'
+          import base64, csv, hashlib, sys
+          from pathlib import Path
+
+          site = next(Path(sys.argv[1]).glob("venv/lib/python*/site-packages"))
+          changed = []
+          for record in site.glob("*.dist-info/RECORD"):
+              for row in csv.reader(record.open()):
+                  if len(row) < 2 or not row[1].startswith("sha256="):
+                      continue
+                  digest = hashlib.sha256((site / row[0]).read_bytes()).digest()
+                  if base64.urlsafe_b64encode(digest).rstrip(b"=").decode() != row[1][7:]:
+                      changed.append(row[0])
+          print("\n".join(changed) or "no installed file changed")
+          sys.exit(1 if changed else 0)
+          EOF
+
+      - name: Stop lemond
+        if: always()
+        run: |
+          if [ -n "${LEMOND_PID:-}" ]; then
+            kill "$LEMOND_PID" 2>/dev/null || true
+            sleep 5
+            kill -9 "$LEMOND_PID" 2>/dev/null || true
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: server-logs-sglang
+          path: server-logs-sglang/
+          if-no-files-found: ignore
+
+      - name: Cleanup
+        if: always()
+        uses: ./.github/actions/cleanup-processes-linux
