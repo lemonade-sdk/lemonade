@@ -342,10 +342,14 @@ The SDK is C++20 (Lemonade's core is C++17). Linux can use system OpenSSL,
 libsodium, nlohmann_json, spdlog and cpp-httplib, with pinned sources as the
 fallback; Windows and macOS bundle them. Linux desktop builds also need
 `libudev-dev`. `LEMONADE_NEXUS_CMAKE_ARGS` passes extra arguments to the SDK
-configure step. Offline builds set `LEMONADE_NEXUS_CARGO_VENDOR_DIR` to a
-`cargo vendor` directory that holds every locked crate; the Debian package
-fills `debian/rust-vendor` with `debian/vendor-rust-crates` before
-`dpkg-buildpackage`, and the directory is never committed.
+configure step. Offline builds either set `LEMONADE_NEXUS_CARGO_VENDOR_DIR` to a `cargo vendor`
+directory or configure `CARGO_HOME` and `CARGO_NET_OFFLINE=true`. The Debian
+package uses `dh-cargo` (`/usr/share/cargo/bin/cargo prepare-debian`) with
+`debian/rust-vendor` (populated by `debian/vendor-rust-crates` for Launchpad
+PPA and CI builds while `boringtun` and `smoltcp` are not yet packaged in
+Debian/Ubuntu) or `--link-from-system` and `dh-cargo-built-using` when system
+`librust-*-dev` packages are installed; `debian/rust-vendor` is never
+committed.
 
 `src/LemonadeNexusSDK/UPSTREAM.json` pins one Nexus commit. Lemonade-only
 changes are `git format-patch` files in `src/LemonadeNexusSDK/patches/`,

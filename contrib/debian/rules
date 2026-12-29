@@ -1,32 +1,68 @@
 #!/usr/bin/make -f
 
+include /usr/share/dpkg/architecture.mk
+include /usr/share/dpkg/pkg-info.mk
+include /usr/share/dpkg/buildflags.mk
+include /usr/share/rustc/architecture.mk
+
 DEB_BUILD_DIR := obj-$(DEB_HOST_GNU_TYPE)
+NEXUS_CRATES := src/LemonadeNexusSDK/crates/boringtun-ffi src/LemonadeNexusSDK/crates/virtual-netstack
+DH_CARGO_BUILT_USING := $(firstword $(wildcard /usr/share/cargo/bin/dh-cargo-built-using /usr/bin/dh-cargo-built-using))
+
+export CARGO_HOME = $(CURDIR)/debian/cargo_home
+export CARGO_NET_OFFLINE = true
+export DEB_CARGO_CRATE = lemonade_$(DEB_VERSION_UPSTREAM)
+export DEB_HOST_RUST_TYPE DEB_HOST_GNU_TYPE
+export CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 
 %:
 	dh $@ --buildsystem=cmake+ninja
 
+override_dh_auto_clean:
+	dh_auto_clean
+	rm -rf debian/cargo_home debian/cargo_registry
+	for crate in $(NEXUS_CRATES); do \
+		name=$$(basename "$$crate"); \
+		if [ -f "debian/$$name.Cargo.lock.bak" ]; then \
+			mv "debian/$$name.Cargo.lock.bak" "$$crate/Cargo.lock"; \
+		fi; \
+	done
+
 override_dh_auto_configure:
+	# Configure Cargo offline via dh-cargo's wrapper.
+	# Launchpad PPA and CI builds populate debian/rust-vendor via
+	# debian/vendor-rust-crates until the missing crates (boringtun, smoltcp,
+	# etc.) are packaged in Debian/Ubuntu. Once system librust-*-dev packages
+	# are installed, dh-cargo links /usr/share/cargo/registry directly.
+	if [ -d debian/rust-vendor ]; then \
+		/usr/share/cargo/bin/cargo prepare-debian debian/rust-vendor; \
+	else \
+		/usr/share/cargo/bin/cargo prepare-debian debian/cargo_registry --link-from-system; \
+		for crate in $(NEXUS_CRATES); do \
+			name=$$(basename "$$crate"); \
+			if [ -f "$$crate/Cargo.lock" ] && [ ! -f "debian/$$name.Cargo.lock.bak" ]; then \
+				cp "$$crate/Cargo.lock" "debian/$$name.Cargo.lock.bak"; \
+			fi; \
+			rm -f "$$crate/Cargo.lock"; \
+			cargo generate-lockfile --offline --manifest-path "$$crate/Cargo.toml"; \
+		done; \
+	fi
 	# BUILD_TESTING=OFF: override_dh_auto_test is a no-op and no test binary is
 	# packaged, so the unit-test targets would be built and discarded.
-	# Offline Rust crates come from debian/rust-vendor (PPA / CI builds created
-	# with debian/vendor-rust-crates) or Debian's system /usr/share/cargo/registry
-	# when librust-*-dev packages are installed.
-	if [ -d debian/rust-vendor ]; then \
-		NEXUS_CARGO_ARG="-DLEMONADE_NEXUS_CARGO_VENDOR_DIR=$(CURDIR)/debian/rust-vendor"; \
-	elif [ -d /usr/share/cargo/registry ]; then \
-		NEXUS_CARGO_ARG="-DLEMONADE_NEXUS_CARGO_REGISTRY_DIR=/usr/share/cargo/registry"; \
-	else \
-		echo "Need debian/rust-vendor (run debian/vendor-rust-crates) or /usr/share/cargo/registry" >&2; \
-		exit 1; \
-	fi; \
-	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF \
-		"$$NEXUS_CARGO_ARG"
+	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF
 
 override_dh_auto_test:
 	# No tests configured
 
 override_dh_install:
 	dh_install
+
+override_dh_gencontrol:
+	if [ -d debian/cargo_registry ] && [ -n "$(DH_CARGO_BUILT_USING)" ]; then \
+		CARGO_BUILT_USING_TARGET_DIR=$(CURDIR)/$(DEB_BUILD_DIR)/nexus-sdk/cargo \
+			$(DH_CARGO_BUILT_USING) lemonade-server; \
+	fi
+	dh_gencontrol
 
 # #2125: ship per-user lemond.service DISABLED to avoid port conflicts with
 # the system service in every --user session.
