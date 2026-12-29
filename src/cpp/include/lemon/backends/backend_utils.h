@@ -7,7 +7,9 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+#include <nlohmann/json_fwd.hpp>
 #include "lemon/backends/backend_descriptor.h"
+#include "lemon/utils/long_path.h"
 
 namespace fs = std::filesystem;
 
@@ -26,7 +28,9 @@ namespace lemon::backends {
 
         bool is_complete(const std::string& root) const {
             for (const auto& file : required_files) {
-                if (!fs::is_regular_file(fs::path(root) / directory / file)) return false;
+                if (!fs::is_regular_file(utils::long_path(fs::path(root) / directory / file))) {
+                    return false;
+                }
             }
             return !required_files.empty();
         }
@@ -57,6 +61,10 @@ namespace lemon::backends {
 
         using InstallParamsFn = InstallParams(*)(const std::string& backend, const std::string& version);
         InstallParamsFn install_params_fn;  // nullptr for backends with no auto-install
+        using ResolveAssetFn = std::string(*)(const std::string& backend,
+                                              const std::string& version,
+                                              const std::string& asset_pattern);
+        ResolveAssetFn resolve_asset_fn = nullptr;
         using AdditionalAssetsFn = std::vector<BackendAsset>(*)(const std::string& backend,
                                                                const std::string& version);
         AdditionalAssetsFn additional_assets_fn = nullptr;
@@ -65,6 +73,16 @@ namespace lemon::backends {
 
         using BuildMatchesFn = bool(*)(const std::filesystem::path&, const std::string& asset);
         BuildMatchesFn build_matches;
+        // Replaces the archive download for a backend whose install is not one
+        // archive (sglang builds a locked Python environment). It owns gating,
+        // offline handling, progress and cancellation via `progress_cb`.
+        using CustomInstallFn = void(*)(const std::string& backend, bool force,
+                                        DownloadProgressCallback progress_cb);
+        CustomInstallFn custom_install_fn = nullptr;
+        // Replaces removing the install directory, for an install that other
+        // processes may be running from.
+        using CustomUninstallFn = void(*)(const std::string& backend);
+        CustomUninstallFn custom_uninstall_fn = nullptr;
 
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
                     bool split = false, BuildMatchesFn matches = nullptr)
@@ -333,6 +351,23 @@ namespace lemon::backends {
         /** Get the install directory for the backend. Generally only used internally by BackendUtils */
         static std::string get_install_directory(const std::string& dir_name, const std::string& backend);
 
+        /** The channel directory the install in <recipe_dir>/rocm belongs in:
+         *  rocm-nightly when its version.txt starts with `nightly_version_prefix`,
+         *  otherwise `active_backend`. */
+        static std::string unchanneled_rocm_install_backend(
+            const std::string& recipe_dir, const std::string& active_backend,
+            const std::string& nightly_version_prefix);
+
+        /** A recipe that gains ROCm channels installed into <recipe_dir>/rocm before.
+         *  Move that install to <recipe_dir>/<channel_backend> so it keeps working and
+         *  is upgraded in place. If that directory already exists, nothing can reach
+         *  the old install any more, so it is removed. An install that
+         *  `configured_bin` (the recipe's rocm_bin setting) points into is left
+         *  alone, since moving it would break that path. Never throws. */
+        static void adopt_unchanneled_rocm_install(const std::string& recipe_dir,
+                                                   const std::string& channel_backend,
+                                                   const std::string& configured_bin = "");
+
         /** Find the executable in the installation directory. Generally only used internally by BackendUtils */
         static std::string find_executable_in_install_dir(const std::string& install_dir, const std::string& binary_name);
 
@@ -402,6 +437,35 @@ namespace lemon::backends {
             const std::string& selection,
             const std::vector<std::pair<int, std::string>>& hip_gpus,
             int available_gpu_count);
+
+        struct RocmGpu {
+            int hip_index = -1;  // -1 when HIP's device order is unknown
+            std::string family;
+            std::string uuid;
+            std::string pci_bus_id;
+        };
+
+        static std::vector<RocmGpu> available_rocm_gpus(const nlohmann::json& system_info);
+
+        struct RocmGpuSelection {
+            std::string selection;  // rocmN
+            RocmGpu gpu;
+            std::vector<std::pair<std::string, std::string>> env;
+        };
+
+        // The GPU that `selection` (rocmN, a ROCr uuid or a PCI address) names,
+        // and the environment that pins a ROCm subprocess to it.
+        static RocmGpuSelection select_rocm_gpu(const std::string& selection,
+                                                const std::vector<RocmGpu>& gpus);
+
+        // GPU visibility variables in lemond's own environment that a ROCm
+        // subprocess started with `env` still applies. They filter what the
+        // subprocess sees, so they can hide or renumber the GPU `env` selects.
+        static std::vector<std::string> inherited_rocm_visibility(
+            const std::vector<std::pair<std::string, std::string>>& env = {});
+        static void warn_inherited_rocm_visibility(
+            const std::string& log_tag,
+            const std::vector<std::pair<std::string, std::string>>& env);
 
         // Parses ggml `--list-devices` output: one "name<TAB>description" line per
         // device, in the order the backend's own runtime enumerates them.

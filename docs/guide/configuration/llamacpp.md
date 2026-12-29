@@ -140,6 +140,8 @@ After changing channels, you'll need to reinstall the ROCm backend:
 lemonade backends install llamacpp:rocm
 ```
 
+`rocm_channel` is one setting for every ROCm backend: it also selects the [vLLM bundle](./vllm.md#rocm-channels).
+
 ### Reusing a System-Installed ROCm (Windows and Linux)
 
 On the stable channel Lemonade normally downloads its own ROCm runtime. By default it installs the ROCm runtime from AMD's pip wheels into a lemonade-managed virtual environment (under `therock-wheels/<arch>-<version>/` in the cache), and falls back to the TheRock tarball (under `therock/<arch>-<version>/`) when Python/venv/pip is unavailable or the wheel install can't serve your GPU. See [`rocm_install_method`](#choosing-the-rocm-install-method) to force one path. When the pinned ROCm version changes, Lemonade deletes older runtimes from both folders at startup unless another running Lemonade server is using them, so a dev build that pins a different ROCm version should use its own cache by setting `LEMONADE_CACHE_DIR` (or passing a cache directory as the first argument to `lemond`).

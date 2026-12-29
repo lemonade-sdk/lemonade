@@ -12,6 +12,7 @@
 #include "lemon/utils/github_api.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/json_utils.h"
+#include "lemon/utils/long_path.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
 #include "lemon/utils/safe_fs.h"
@@ -513,6 +514,79 @@ namespace lemon::backends {
         return ret.make_preferred().string();
     }
 
+    std::string BackendUtils::unchanneled_rocm_install_backend(
+        const std::string& recipe_dir, const std::string& active_backend,
+        const std::string& nightly_version_prefix) {
+        std::ifstream file(utils::path_from_utf8(recipe_dir) / "rocm" / "version.txt");
+        std::string version;
+        std::getline(file, version);
+        if (!nightly_version_prefix.empty() && version.rfind(nightly_version_prefix, 0) == 0) {
+            return "rocm-nightly";
+        }
+        return active_backend;
+    }
+
+    void BackendUtils::adopt_unchanneled_rocm_install(const std::string& recipe_dir,
+                                                      const std::string& channel_backend,
+                                                      const std::string& configured_bin) {
+        if (channel_backend.rfind("rocm-", 0) != 0) {
+            return;
+        }
+        const fs::path root = utils::path_from_utf8(recipe_dir);
+        const fs::path legacy = root / "rocm";
+        const fs::path target = root / channel_backend;
+        std::error_code ec;
+
+        // Leftovers of an interrupted install into the old directory.
+        fs::remove_all(root / "rocm.staging", ec);
+        fs::remove_all(root / "rocm.old", ec);
+
+        if (!fs::is_directory(legacy, ec)) {
+            return;
+        }
+        if (utils::looks_like_path(configured_bin)) {
+            const auto is_inside = [](const fs::path& path, const fs::path& dir) {
+                if (path.empty() || dir.empty()) {
+                    return false;
+                }
+                const fs::path relative = path.lexically_relative(dir);
+                return !relative.empty() && *relative.begin() != "..";
+            };
+            // As written and with symlinks resolved: a link inside the old install
+            // resolves out of it, and a linked cache directory resolves into it.
+            const fs::path bin = utils::path_from_utf8(configured_bin);
+            if (is_inside(fs::absolute(bin, ec).lexically_normal(),
+                          fs::absolute(legacy, ec).lexically_normal()) ||
+                is_inside(fs::weakly_canonical(bin, ec), fs::weakly_canonical(legacy, ec))) {
+                LOG(INFO, "BackendUtils") << "Keeping " << utils::path_to_utf8(legacy)
+                                          << ": the configured rocm_bin points into it"
+                                          << std::endl;
+                return;
+            }
+        }
+        if (fs::exists(target, ec)) {
+            fs::remove_all(legacy, ec);
+            if (ec) {
+                LOG(WARNING, "BackendUtils") << "Could not remove the unused install at "
+                                             << utils::path_to_utf8(legacy) << ": " << ec.message()
+                                             << std::endl;
+            } else {
+                LOG(INFO, "BackendUtils") << "Removed the unused install at "
+                                          << utils::path_to_utf8(legacy) << std::endl;
+            }
+            return;
+        }
+        fs::rename(legacy, target, ec);
+        if (ec) {
+            LOG(WARNING, "BackendUtils") << "Could not move " << utils::path_to_utf8(legacy) << " to "
+                                         << utils::path_to_utf8(target) << ": " << ec.message()
+                                         << std::endl;
+        } else {
+            LOG(INFO, "BackendUtils") << "Moved " << utils::path_to_utf8(legacy) << " to "
+                                      << utils::path_to_utf8(target) << std::endl;
+        }
+    }
+
     void BackendUtils::build_bin_config_key(const std::string& recipe,
                                               const std::string& backend,
                                               std::string& out_section,
@@ -875,7 +949,11 @@ namespace lemon::backends {
             // version in sd-cpp's Darwin asset) to the concrete published name
             // before building any download URL. No-op when there is no wildcard.
             const std::string filename = url.empty()
-                ? resolve_asset_wildcard(repo, expected_version, asset_pattern, spec)
+                ? (spec.resolve_asset_fn
+                       ? (asset_pattern.find('*') != std::string::npos
+                              ? spec.resolve_asset_fn(backend, expected_version, asset_pattern)
+                              : asset_pattern)
+                       : resolve_asset_wildcard(repo, expected_version, asset_pattern, spec))
                 : asset_pattern;
 
             // Stage the new install in a sibling directory so the currently
@@ -885,16 +963,23 @@ namespace lemon::backends {
             // interrupted download never destroys a working binary.
             const std::string staging_dir = install_dir + ".staging";
             std::error_code staging_ec;
-            fs::remove_all(staging_dir, staging_ec);  // clear any leftover from a prior aborted install
-            fs::remove_all(install_dir + ".old", staging_ec);  // and any orphaned swap backup
+            utils::remove_all_long(staging_dir, staging_ec);  // a leftover from a prior attempt
+            std::error_code backup_ec;
+            utils::remove_all_long(install_dir + ".old", backup_ec);  // and an orphaned swap backup
+            if (backup_ec) {
+                // Best effort: the swap needs that name free either way.
+                LOG(DEBUG, spec.log_name()) << "Could not clear " << install_dir
+                                            << ".old: " << backup_ec.message() << std::endl;
+            }
             // If a stale staging tree could not be cleared (e.g. a locked file on
             // Windows), fail rather than extracting into it — a leftover binary
             // could otherwise satisfy verification and get promoted as a stale or
             // mixed install over the working one.
-            if (fs::exists(staging_dir)) {
-                throw std::runtime_error("Could not clear stale staging directory: " + staging_dir);
+            if (fs::exists(utils::long_path(staging_dir))) {
+                throw std::runtime_error("Could not clear stale staging directory: " + staging_dir +
+                                         (staging_ec ? " (" + staging_ec.message() + ")" : ""));
             }
-            fs::create_directories(staging_dir);
+            fs::create_directories(utils::long_path(staging_dir));
 
             // Remove the staging tree on any early exit (exception) before the
             // swap, so a failed download/extraction never leaves a half-built
@@ -905,7 +990,7 @@ namespace lemon::backends {
                 ~StagingGuard() {
                     if (active) {
                         std::error_code ec;
-                        fs::remove_all(dir, ec);
+                        utils::remove_all_long(dir, ec);
                     }
                 }
             } staging_guard{staging_dir};
@@ -1624,46 +1709,6 @@ namespace lemon::backends {
     }  // namespace
 
     namespace {
-        // The \\?\ prefix below turns off Win32 path normalization, so a "." or
-        // ".." component left in the path makes every call against it fail.
-        // fs::absolute() does not remove them; lexically_normal() does.
-        fs::path normalized_absolute(const fs::path& p) {
-            std::error_code ec;
-            fs::path absolute = fs::absolute(p, ec);
-            if (ec) {
-                absolute = p;
-            }
-            return absolute.lexically_normal().make_preferred();
-        }
-
-        // MSVC's std::filesystem never applies the Win32 long-path prefix, so
-        // both walking and deleting stop at MAX_PATH.
-        // The prefix requires an absolute, backslashed path.
-        fs::path long_path(const fs::path& p) {
-#ifdef _WIN32
-            static const std::wstring kPrefix = L"\\\\?\\";
-            if (p.native().rfind(kPrefix, 0) == 0) {
-                return p;
-            }
-            const std::wstring native = normalized_absolute(p).native();
-            // \\server\share has to take the UNC form; prefixing it as-is would
-            // produce \\?\\\server, which Windows rejects.
-            if (native.rfind(L"\\\\", 0) == 0) {
-                return fs::path(kPrefix + L"UNC" + native.substr(1));
-            }
-            return fs::path(kPrefix + native);
-#else
-            return p;
-#endif
-        }
-
-        void remove_rocm_tree(const fs::path& dir, std::error_code& ec) {
-            ec.clear();
-            fs::remove_all(long_path(dir), ec);
-        }
-    }  // namespace
-
-    namespace {
         // OS-level lock keyed by TheRock version, held by every lemond for the
         // runtime it was built against. The kernel drops it when the process
         // exits, so a crash can never leave a runtime pinned forever.
@@ -1830,9 +1875,9 @@ namespace lemon::backends {
                     if (!leftover) {
                         fs::path renamed = entry_path;
                         renamed += ".deleting";
-                        fs::remove_all(long_path(renamed), ec);
+                        fs::remove_all(utils::long_path(renamed), ec);
                         ec.clear();
-                        fs::rename(long_path(entry_path), long_path(renamed), ec);
+                        fs::rename(utils::long_path(entry_path), utils::long_path(renamed), ec);
                         if (ec) {
                             LOG(WARNING, "BackendUtils")
                                 << "Could not rename old TheRock directory "
@@ -1843,7 +1888,7 @@ namespace lemon::backends {
                         target = renamed;
                     }
 
-                    remove_rocm_tree(target, ec);
+                    utils::remove_all_long(target, ec);
                     if (ec) {
                         LOG(WARNING, "BackendUtils")
                             << "Failed to remove old TheRock directory "
@@ -1871,7 +1916,7 @@ namespace lemon::backends {
 #ifdef _WIN32
         std::string resolved_cache_dir(const std::string& cache_dir) {
             const std::string raw = cache_dir.empty() ? utils::get_cache_dir() : cache_dir;
-            return utils::path_to_utf8(normalized_absolute(utils::path_from_utf8(raw)));
+            return utils::path_to_utf8(utils::normalized_absolute(utils::path_from_utf8(raw)));
         }
 #endif
 
@@ -1880,7 +1925,7 @@ namespace lemon::backends {
         // on the spelling.
         fs::path therock_root(const std::string& arch, const std::string& version,
                               bool wheel_layout) {
-            return normalized_absolute(utils::path_from_utf8(
+            return utils::normalized_absolute(utils::path_from_utf8(
                 wheel_layout ? BackendUtils::get_therock_wheel_dir(arch, version)
                              : BackendUtils::get_therock_install_dir(arch, version)));
         }
@@ -1891,20 +1936,20 @@ namespace lemon::backends {
         // install that is actually too deep.
         void write_rocblas_depth(const fs::path& root, size_t depth) {
             const fs::path tmp = root / (std::string(kRocblasDepthFile) + ".tmp");
-            std::ofstream f(long_path(tmp), std::ios::trunc);
+            std::ofstream f(utils::long_path(tmp), std::ios::trunc);
             f << depth;
             f.close();
             if (!f) {
                 return;
             }
             std::error_code ec;
-            if (!utils::atomic_replace_file(long_path(tmp), long_path(root / kRocblasDepthFile),
+            if (!utils::atomic_replace_file(utils::long_path(tmp), utils::long_path(root / kRocblasDepthFile),
                                             ec)) {
                 LOG(WARNING, "BackendUtils")
                     << "Could not record the rocBLAS path depth (" << ec.message()
                     << "); it will be measured again on the next load" << std::endl;
                 std::error_code rm_ec;
-                fs::remove(long_path(tmp), rm_ec);
+                fs::remove(utils::long_path(tmp), rm_ec);
             }
         }
 #endif
@@ -1938,7 +1983,7 @@ namespace lemon::backends {
             // Prefixed before the existence check as well: an install directory
             // that is itself past MAX_PATH would otherwise look absent, and
             // "absent" reads as a pass.
-            const fs::path scan_root = long_path(root);
+            const fs::path scan_root = utils::long_path(root);
             std::error_code ec;
             const fs::file_status root_status = fs::status(scan_root, ec);
             if (root_status.type() == fs::file_type::not_found ||
@@ -2041,7 +2086,7 @@ namespace lemon::backends {
         }
         if (*depth == 0) {
             std::error_code ec;
-            if (fs::is_directory(long_path(root), ec)) {
+            if (fs::is_directory(utils::long_path(root), ec)) {
                 // Not fatal: rocBLAS finds its own files relative to its module,
                 // so inference may well work. We just cannot vouch for the
                 // lengths. CI fails on this condition so the layout gets fixed.
@@ -2087,7 +2132,7 @@ namespace lemon::backends {
         // Unsynchronised on purpose: measure_rocblas_max_path() holds the lock
         // for the scan, and two threads racing here just write the same value.
         size_t depth = 0;
-        std::ifstream f(long_path(root / kRocblasDepthFile));
+        std::ifstream f(utils::long_path(root / kRocblasDepthFile));
         if (!(f >> depth) || depth == 0) {
             std::error_code scan_ec;
             const std::optional<size_t> measured =
@@ -2181,7 +2226,7 @@ namespace lemon::backends {
                     // mismatch reinstall on every load.
                     if (method == "wheel") {
                         std::error_code ec;
-                        remove_rocm_tree(
+                        utils::remove_all_long(
                             utils::path_from_utf8(get_therock_install_dir(arch, version)), ec);
                     }
                     return;
@@ -2209,7 +2254,7 @@ namespace lemon::backends {
         if (method == "tarball" || !wheels_fit) {
             std::error_code ec;
             const fs::path wheel_dir = utils::path_from_utf8(get_therock_wheel_dir(arch, version));
-            remove_rocm_tree(wheel_dir, ec);
+            utils::remove_all_long(wheel_dir, ec);
             if (ec) {
                 LOG(WARNING, "BackendUtils")
                     << "Could not remove the superseded ROCm wheel runtime at "
@@ -3115,6 +3160,84 @@ namespace lemon::backends {
         return {{"HIP_VISIBLE_DEVICES", "0"}};
     }
 
+    namespace {
+        std::vector<std::pair<int, std::vector<std::string>>> rocm_gpu_ids(
+                const std::vector<BackendUtils::RocmGpu>& gpus) {
+            std::vector<std::pair<int, std::vector<std::string>>> ids;
+            for (const auto& gpu : gpus) {
+                if (gpu.hip_index >= 0) ids.push_back({gpu.hip_index, {gpu.uuid, gpu.pci_bus_id}});
+            }
+            return ids;
+        }
+    }  // namespace
+
+    std::vector<BackendUtils::RocmGpu> BackendUtils::available_rocm_gpus(const json& system_info) {
+        std::vector<RocmGpu> gpus;
+        const auto devices = system_info.find("devices");
+        if (devices == system_info.end() || !devices->is_object()) return gpus;
+        const auto amd = devices->find("amd_gpu");
+        if (amd == devices->end() || !amd->is_array()) return gpus;
+        for (const auto& gpu : *amd) {
+            if (!gpu.is_object() || !gpu.value("available", false)) continue;
+            RocmGpu entry;
+            entry.hip_index = gpu.value("hip_index", -1);
+            entry.family = gpu.value("family", "");
+            entry.uuid = gpu.value("uuid", "");
+            entry.pci_bus_id = gpu.value("pci_bus_id", "");
+            gpus.push_back(entry);
+        }
+        return gpus;
+    }
+
+    BackendUtils::RocmGpuSelection BackendUtils::select_rocm_gpu(
+            const std::string& selection,
+            const std::vector<RocmGpu>& gpus) {
+        std::vector<std::pair<int, std::string>> hip_gpus;
+        for (const auto& gpu : gpus) {
+            if (gpu.hip_index >= 0) hip_gpus.emplace_back(gpu.hip_index, gpu.uuid);
+        }
+        const int index = parse_gpu_device_index(
+            canonical_gpu_selection(selection, "rocm", rocm_gpu_ids(gpus)), "rocm");
+        RocmGpuSelection chosen;
+        chosen.selection = "rocm" + std::to_string(index);
+        chosen.env = rocm_device_env_for_selection(chosen.selection, hip_gpus,
+                                                   static_cast<int>(gpus.size()));
+        for (const auto& gpu : gpus) {
+            if (gpu.hip_index == index || (gpu.hip_index < 0 && gpus.size() == 1)) {
+                chosen.gpu = gpu;
+                return chosen;
+            }
+        }
+        throw std::invalid_argument("Selected GPU " + selection + " is not available");
+    }
+
+    std::vector<std::string> BackendUtils::inherited_rocm_visibility(
+            const std::vector<std::pair<std::string, std::string>>& env) {
+        const auto sets = [&env](const std::string& name) {
+            return std::any_of(env.begin(), env.end(),
+                               [&name](const auto& entry) { return entry.first == name; });
+        };
+        std::vector<std::string> names;
+        for (const char* name : {"ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES",
+                                 "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"}) {
+            const char* value = std::getenv(name);
+            if (value == nullptr || *value == '\0' || sets(name)) continue;
+            // HIP reads CUDA_VISIBLE_DEVICES only when HIP_VISIBLE_DEVICES is unset.
+            if (std::string(name) == "CUDA_VISIBLE_DEVICES" && sets("HIP_VISIBLE_DEVICES")) continue;
+            names.push_back(name);
+        }
+        return names;
+    }
+
+    void BackendUtils::warn_inherited_rocm_visibility(
+            const std::string& log_tag,
+            const std::vector<std::pair<std::string, std::string>>& env) {
+        for (const auto& name : inherited_rocm_visibility(env)) {
+            LOG(WARNING, log_tag) << name << "=" << std::getenv(name.c_str())
+                                  << " is set and may hide the selected GPU" << std::endl;
+        }
+    }
+
     std::vector<std::pair<std::string, std::string>> BackendUtils::parse_ggml_device_list(
             const std::string& output) {
         std::vector<std::pair<std::string, std::string>> devices;
@@ -3179,21 +3302,23 @@ namespace lemon::backends {
         const bool rocm = backend == "rocm" || backend.rfind("rocm-", 0) == 0;
         if (!cuda && !rocm) return selection;
 
-        std::vector<std::pair<int, std::vector<std::string>>> gpus;
         const json system_info = SystemInfoCache::get_system_info_with_cache();
-        const char* list = cuda ? "nvidia_gpu" : "amd_gpu";
-        if (system_info.contains("devices") && system_info["devices"].contains(list) &&
-            system_info["devices"][list].is_array()) {
+        if (rocm) {
+            return canonical_gpu_selection(selection, "rocm", rocm_gpu_ids(available_rocm_gpus(system_info)));
+        }
+        std::vector<std::pair<int, std::vector<std::string>>> gpus;
+        if (system_info.contains("devices") && system_info["devices"].contains("nvidia_gpu") &&
+            system_info["devices"]["nvidia_gpu"].is_array()) {
             int ordinal = 0;
-            for (const auto& gpu : system_info["devices"][list]) {
+            for (const auto& gpu : system_info["devices"]["nvidia_gpu"]) {
                 const int position = ordinal++;
                 if (!gpu.value("available", false)) continue;
-                const int index = cuda ? gpu.value("index", position) : gpu.value("hip_index", -1);
+                const int index = gpu.value("index", position);
                 if (index < 0) continue;
                 gpus.push_back({index, {gpu.value("uuid", ""), gpu.value("pci_bus_id", "")}});
             }
         }
-        return canonical_gpu_selection(selection, cuda ? "cuda" : "rocm", gpus);
+        return canonical_gpu_selection(selection, "cuda", gpus);
     }
 
     void BackendUtils::apply_accelerator_device_env_vars(
@@ -3238,28 +3363,13 @@ namespace lemon::backends {
         }
         if (backend == "rocm" || backend == "rocm-stable") {
             if (!automatic) {
-                const json system_info = SystemInfoCache::get_system_info_with_cache();
-                int available_count = 0;
-                std::vector<std::pair<int, std::string>> hip_gpus;
-                if (system_info.contains("devices") && system_info["devices"].contains("amd_gpu") &&
-                    system_info["devices"]["amd_gpu"].is_array()) {
-                    for (const auto& gpu : system_info["devices"]["amd_gpu"]) {
-                        if (!gpu.value("available", false)) continue;
-                        ++available_count;
-                        if (gpu.value("hip_index", -1) >= 0) {
-                            hip_gpus.emplace_back(gpu["hip_index"].get<int>(), gpu.value("uuid", ""));
-                        }
-                    }
-                }
-                for (const auto& [name, value] : rocm_device_env_for_selection(selection, hip_gpus, available_count)) {
+                const RocmGpuSelection chosen = select_rocm_gpu(
+                    selection, available_rocm_gpus(SystemInfoCache::get_system_info_with_cache()));
+                for (const auto& [name, value] : chosen.env) {
                     env_vars.emplace_back(name, value);
                     LOG(INFO, log_tag) << "Selecting " << selection << " via " << name << "=" << value << std::endl;
                 }
-                // GPU_DEVICE_ORDINAL filters below these masks and would renumber them.
-                if (const char* ordinal = std::getenv("GPU_DEVICE_ORDINAL"); ordinal && *ordinal) {
-                    LOG(WARNING, log_tag) << "GPU_DEVICE_ORDINAL=" << ordinal
-                                          << " is set and may hide the selected GPU" << std::endl;
-                }
+                warn_inherited_rocm_visibility(log_tag, chosen.env);
             }
             return;
         }

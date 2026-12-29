@@ -192,8 +192,10 @@ Server::Server(std::shared_ptr<RuntimeConfig> config,
 
     config_effects_ = std::make_unique<ConfigEffects>(ctx_);
     ctx_.config_effects = config_effects_.get();
-    utils::HttpClient::set_default_timeout(config_->global_timeout());
     utils::HttpClient::set_download_rate_limit(config_->download_rate_limit_bytes_per_second());
+    utils::HttpClient::set_legacy_global_timeout_seconds(config_->legacy_global_timeout_seconds());
+    utils::HttpClient::set_inference_io_idle_timeout_seconds(
+        config_->inference_io_idle_timeout_seconds());
 
     cloud_registry_ = std::make_unique<CloudProviderRegistry>();
     // Seed installed providers from config.json. Runtime keys stay empty
@@ -220,6 +222,7 @@ Server::Server(std::shared_ptr<RuntimeConfig> config,
 
     backend_manager_ = std::make_unique<BackendManager>();
     BackendManager::set_global(backend_manager_.get());
+    BackendManager::adopt_unchanneled_rocm_installs();
 
     router_ = std::make_unique<Router>(config_.get(),
                                        model_manager_.get(),
@@ -300,6 +303,7 @@ Server::Server(std::shared_ptr<RuntimeConfig> config,
             middleware_->install(server);
             registry_->apply(server);
             web_ui_->register_routes(server);
+            middleware_->install_not_found_routes(server);
         },
         [this]() { stop(); }, middleware_->api_key_set(), middleware_->admin_api_key_set());
     ctx_.listener = listener_.get();

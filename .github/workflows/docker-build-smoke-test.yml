@@ -67,6 +67,8 @@ jobs:
           # name via `docker exec` (i.e. on PATH), not just by absolute path.
           docker exec lemonade-test sh -lc 'command -v lemonade && command -v lemond'
           docker exec lemonade-test sh -lc 'lemonade status'
+          # The production image includes the client, not a nested Podman engine.
+          docker exec lemonade-test podman-remote --version
 
       - name: Load model
         run: |

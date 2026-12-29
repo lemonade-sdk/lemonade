@@ -52,7 +52,7 @@ Tier and format are set per backend. Examples:
 - `vllm:rocm`: experimental, python
 - `halogen:rocm`: guest, container
 
-Models specific to a guest backend should not be displayed in `/v1/models?show_all=true` until the backend has been installed.
+Models of recipes with only supported experimental or guest backends should not be displayed in `/v1/models?show_all=true` until one of those backends has been installed.
 
 > Note: tier replaces the descriptor's `experimental` boolean. `/system-info` keeps each recipe's `experimental` field, `true` when its `default_backend` has the `experimental` or `guest` tier.
 

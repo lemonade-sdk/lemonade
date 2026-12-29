@@ -169,6 +169,10 @@ struct BackendDescriptor {
     // Engines with native selection (llama.cpp, sd.cpp) keep their own path.
     bool common_gpu_visibility = false;
 
+    // True if the backend's ROCm artifacts ship their own ROCm runtime, so its
+    // rocm-stable channel must not install TheRock alongside it.
+    bool rocm_bundles_runtime = false;
+
     // Re-exported backend metrics are named lemonade_<prefix>_<name>. Every backend scraped
     // before this field existed was published as lemonade_llamacpp_*, and dashboards query
     // those names, so the default keeps them.

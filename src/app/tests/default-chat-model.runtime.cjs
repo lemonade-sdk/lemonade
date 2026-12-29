@@ -98,7 +98,7 @@ assert.match(chatSource, /resolveLastReadyChatModel\(knownModelInfos, lastReadyM
 assert.match(chatSource, /const currentModel = fallbackModelOverride\s*\|\| selectedModel/,
   'an explicitly selected deferred default must not be displaced by a background health refresh');
 assert.match(chatSource, /\|\| preferredDefaultModelName/);
-assert.match(chatSource, /const preparedSnapshot = await ensureChatModelReady\(currentModel, currentKnownModelInfo, convoId\)/);
+assert.match(chatSource, /const \{ snapshot: preparedSnapshot, loadedModels: preparedLoadedModels \}\s*=\s*await ensureChatModelReady\(currentModel, currentKnownModelInfo, convoId\)/);
 assert.match(chatSource, /await api\.pullModel\(modelName/);
 assert.match(chatSource, /if \(!sawDownload\) return false;[\s\S]*terminal\?\.status === 'error'/,
   'a previous failed download must remain retryable on the next send');
