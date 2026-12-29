@@ -1,0 +1,232 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/vulkan": "b13171"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.52.0",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "OpenBMB/MiniCPM-V-4.6-gguf:MiniCPM-V-4_6-Q4_K_M.gguf",
+        "mmproj": "OpenBMB/MiniCPM-V-4.6-gguf:mmproj-model-f16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "MiniCPM-V-4.6-GGUF",
+      "results": [
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 1465.494793,
+                "mean": 1445.7228686666667,
+                "min": 1433.758943,
+                "p50": 1437.91487,
+                "p95": 1462.7368007000002
+              },
+              "failed_runs": 0,
+              "input_tokens": 3216,
+              "memory_peak_gb": 5.7,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 3185.9911493641393,
+                "mean": 3149.7636787035917,
+                "method": "backend",
+                "min": 3088.8001221689597,
+                "p50": 3174.499764577676,
+                "p95": 3184.8420108854934,
+                "samples": 3
+              },
+              "tps": {
+                "max": 45.439435211735805,
+                "mean": 45.37890673890579,
+                "method": "backend",
+                "min": 45.28434996699009,
+                "p50": 45.4129350379915,
+                "p95": 45.43678519436138,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 1041.181,
+                "mean": 1021.2243333333332,
+                "method": "backend_prefill",
+                "min": 1009.419,
+                "p50": 1013.073,
+                "p95": 1038.3702,
+                "samples": 3
+              },
+              "vram_peak_gb": 2.1646194458007812
+            }
+          ]
+        },
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 5277.348619,
+                "mean": 5268.041257333333,
+                "min": 5261.900361,
+                "p50": 5264.874792,
+                "p95": 5276.1012363
+              },
+              "failed_runs": 0,
+              "input_tokens": 24796,
+              "memory_peak_gb": 6.1,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 5170.355239853522,
+                "mean": 5164.08134693338,
+                "method": "backend",
+                "min": 5153.31935616345,
+                "p50": 5168.569444783166,
+                "p95": 5170.176660346487,
+                "samples": 3
+              },
+              "tps": {
+                "max": 43.17661736199958,
+                "mean": 42.98291734686841,
+                "method": "backend",
+                "min": 42.85930193475912,
+                "p50": 42.91283274384653,
+                "p95": 43.15023890018428,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 4811.656,
+                "mean": 4801.639,
+                "method": "backend_prefill",
+                "min": 4795.802,
+                "p50": 4797.459,
+                "p95": 4810.2363000000005,
+                "samples": 3
+              },
+              "vram_peak_gb": 2.594493865966797
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-29T04:15:30Z",
+      "accuracy": {
+        "passed": 32,
+        "total": 45,
+        "score": 0.7111,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-batball",
+            "response": " cents).\n\nThe total cost is $1.10, which is 110 cents. So, we have the equation:\n\n\\[ b + (b + 10) = 110 \\]\n\nSimplify the equation:\n\n\\[ 2b + 10 = 110 \\]\n\nSubtract 10 from both sides:\n\n\\[ 2b = 100 \\]\n\nDivide both sides by 2:\n\n\\[ b = 50 \\]\n\nSo, the ball costs 50 cents.\n\nAnswer: The ball costs 50 cents.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-sisters",
+            "response": "ion is specifically about how many sisters each of Alice's brothers have. So, each brother has Alice as a sister, and since Alice is the only other sister, the answer is that each of Alice's brothers has one sister, which is Alice.\n\nAnswer: Each of Alice's brothers has Alice as one of their sisters.",
+            "cut_off": false
+          },
+          {
+            "id": "code-typeof",
+            "response": "Let's analyze the JavaScript code. The expression `typeof null` checks the type of the null object. In JavaScript, `null` is a special object that does not have a type, so `typeof null` returns \"null\". Therefore, the console.log will output \"null\".\n\nAnswer: The code prints \"null\".",
+            "cut_off": false
+          },
+          {
+            "id": "unit-fahrenheit",
+            "response": "To convert Fahrenheit to Celsius, we use the formula:\n\n\u00b0C = (\u00b0F - 32) \u00d7 5/9\n\nFor 100\u00b0F:\n\n\u00b0C = (100 - 32) \u00d7 5/9  \n\u00b0C = 68 \u00d7 5/9  \n\u00b0C = 350/9  \n\u00b0C \u2248 38.888...\n\nRounded to the nearest whole number, that's 39.\n\nAnswer: 39",
+            "cut_off": false
+          },
+          {
+            "id": "fmt-count-r",
+            "response": " let's go through it:\n1. 'r' appears in \"straw\" \u2192 first 'r'\n2. \"berry\" has two 'r's? Let's check: b-e-r-r-y \u2192 there are two 'r's.\n\nSo, counting: \n- First 'r' in \"straw\"\n- Then two 'r's in \"berry\"\n\nThus, the letter 'r' appears 4 times.\n\nAnswer: The letter 'r' appears 4 times in the word 'strawberry'.",
+            "cut_off": false
+          },
+          {
+            "id": "fmt-abc",
+            "response": "Let's think step by step. The first letter of the English alphabet is \"a\", which is already in lowercase. We need the first three letters in lowercase. So, we take \"a\", \"b\", and \"c\". Therefore, the first three letters of the English alphabet in lowercase are a, b, c. So, answer is a,b,c.",
+            "cut_off": false
+          },
+          {
+            "id": "json-primes",
+            "response": "[\"2\", \"3\", \"5\", \"7\", \"11\"]",
+            "cut_off": false
+          },
+          {
+            "id": "turn-list",
+            "response": "milk, eggs, cheese. So the third item is \"eggs\".\n\nBut the question asks for the third item on the list now, after removing bread and adding cheese. So the list is apples, milk, eggs, cheese. The third item is \"eggs\".\n\nAnswer: The third item on the list after removing bread and adding cheese is eggs.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-uppercase",
+            "response": "Let's analyze the question. THE CAPITAL OF FRANCE IS PARIS. NOW, I'll provide the final answer.\n\nAnswer: THE CAPITAL OF FRANCE IS PARIS.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-correction",
+            "response": "Based on the information provided, your flight leaves at 3pm. However, considering the earlier correction, it actually leaves two hours later than initially stated.\n\nAnswer: Your flight leaves at 3pm, but it actually leaves two hours later than initially mentioned.",
+            "cut_off": false
+          },
+          {
+            "id": "py-palindrome",
+            "response": "```python\ndef is_palindrome(s):\n    cleaned = ''.join(char for char in s if char.isalnum())\n    return cleaned == cleaned[::-1]\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-anagram",
+            "response": "```python\ndef is_anagram(a, b):\n    # Remove spaces and convert to lower case\n    cleaned_a = a.replace(\" \", \"\").lower()\n    cleaned_b = b.replace(\" \", \"\").lower()\n    # Check if the cleaned strings are equal\n    return cleaned_a == cleaned_b\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-roman",
+            "response": "rger numeral\n        if i > 0 and roman_map[s[i]] > roman_map[s[i-1]]:\n            # Subtract the value of the previous numeral\n            integer -= roman_map[s[i-1]]\n        else:\n            # Add the value of the current numeral\n            integer += roman_map[s[i]]\n    \n    return integer\n```",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-29T04:15:30Z",
+  "fork_id": "llamacpp-upstream-vulkan",
+  "fork_label": "llama.cpp Vulkan (upstream reference)",
+  "fork_repo": "ggml-org/llama.cpp",
+  "fork_version": "b13792",
+  "rocm_version": null,
+  "fork_backend": "vulkan",
+  "experimental": false,
+  "run_id": "52431219219",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/52431219219",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.52.0",
+  "runner": "ephemeral-devlab-x2-la03-s04-d03-162191019699"
+}
