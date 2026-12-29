@@ -31,6 +31,7 @@ struct BenchScenario {
     int minimum_ctx_size = 0;  // From optional context.target_tokens
     int warmup_runs = 0;
     int measurement_runs = 3;
+    std::string thinking;      // "on", "off", or empty for the model's default
 };
 
 inline constexpr int kBenchMetricsVersion = 2;
@@ -225,6 +226,7 @@ struct BenchCliOptions {
     int timeout = 300;
     bool submit = false;
     std::string submit_file;
+    std::string thinking;
 };
 
 // ============================================================
@@ -253,6 +255,7 @@ struct BenchConfig {
     int timeout = 300;
     bool submit = false;
     std::string submit_file;
+    std::string thinking;  // "on", "off", or empty for the model's default
 };
 
 // Main entry point for bench command
