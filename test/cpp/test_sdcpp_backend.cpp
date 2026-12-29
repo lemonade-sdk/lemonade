@@ -62,8 +62,8 @@ bool has_image(const lemon::json& result) {
 }
 
 void test_image_requests_outlive_the_global_timeout() {
-    const long previous_timeout = lemon::utils::HttpClient::get_default_timeout();
-    lemon::utils::HttpClient::set_default_timeout(kGlobalTimeoutSeconds);
+    const long previous_timeout = lemon::utils::HttpClient::legacy_global_timeout_seconds();
+    lemon::utils::HttpClient::set_legacy_global_timeout_seconds(kGlobalTimeoutSeconds);
     {
         SlowImageBackend backend;
         FakeSdServer sd(backend.port);
@@ -74,7 +74,7 @@ void test_image_requests_outlive_the_global_timeout() {
         check("variations: the image comes back after the global timeout",
               has_image(sd.image_variations(lemon::json::object())));
     }
-    lemon::utils::HttpClient::set_default_timeout(previous_timeout);
+    lemon::utils::HttpClient::set_legacy_global_timeout_seconds(previous_timeout);
 }
 
 // Answers each poll with the next of `reports` while generating, then the finished clip.

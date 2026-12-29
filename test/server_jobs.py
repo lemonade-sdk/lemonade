@@ -250,7 +250,7 @@ class JobEngineTests(unittest.TestCase):
         self.fail(f"job {job_id} cursor did not reach '{target_cursor}'")
 
     def installed_llamacpp_backend(self):
-        r = requests.get(f"{BASE}/system-info", timeout=10)
+        r = requests.get(f"{BASE}/system-info", timeout=(10, 60))
         self.assertEqual(r.status_code, 200, r.text)
         backends = r.json().get("recipes", {}).get("llamacpp", {}).get("backends", {})
         for name, info in backends.items():

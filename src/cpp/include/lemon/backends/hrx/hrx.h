@@ -50,9 +50,10 @@ inline const BackendDescriptor descriptor = {
     },
     /*support*/ {
         {"hrx", BackendTier::Experimental, BackendFormat::Native, {"linux"},
-         {{"amd_gpu", {"gfx1100", "gfx1151"}}},
-         "AMD GPUs (gfx1100, gfx1151)",
+         {{"amd_gpu", {"gfx1100", "gfx1150", "gfx1151"}}},
+         "AMD GPUs (gfx1100, gfx1150, gfx1151)",
          {{"gfx1100", {/*os*/ {"linux"}, /*channels*/ {}}},
+          {"gfx1150", {/*os*/ {"linux"}, /*channels*/ {}}},
           {"gfx1151", {/*os*/ {"linux"}, /*channels*/ {}}}}},
     },
     /*about*/ {

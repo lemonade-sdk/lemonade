@@ -743,7 +743,7 @@ int main() {
 #endif
         httplib::Server svr;
         svr.Post("/stream", [](const httplib::Request& req, httplib::Response& res) {
-            res.set_content_provider(
+            res.set_chunked_content_provider(
                 "text/event-stream",
                 [](size_t offset, httplib::DataSink& sink) {
                     sink.write("data: hello\n\n", 13);
@@ -808,7 +808,9 @@ int main() {
     {
         httplib::Server svr;
         svr.Post("/stream", [](const httplib::Request&, httplib::Response& res) {
-            res.set_content_provider("text/event-stream", [](size_t, httplib::DataSink& sink) {
+            // End the HTTP response with a zero-length chunk, independently of
+            // connection keep-alive and the inference inactivity timeout.
+            res.set_chunked_content_provider("text/event-stream", [](size_t, httplib::DataSink& sink) {
                 const std::string created = "data: {\"type\":\"response.created\"}\n\n";
                 const std::string delta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n";
                 const std::string done = "data: [DONE]\n\n";
@@ -828,11 +830,16 @@ int main() {
         sink.write = [](const char*, size_t) { return true; };
         sink.done = []() {};
         double ttft = -1;
+        std::string error_msg;
         lemon::StreamingProxy::forward_sse_stream(
             "http://127.0.0.1:" + std::to_string(port) + "/stream", "{}", sink,
-            [&ttft](const lemon::StreamingProxy::TelemetryData& tel) { ttft = tel.time_to_first_token; }, 5);
+            [&ttft, &error_msg](const lemon::StreamingProxy::TelemetryData& tel) {
+                ttft = tel.time_to_first_token;
+                error_msg = tel.error_message;
+            }, 5);
         svr.stop();
         server_thread.join();
+        check_eq("forward_sse_stream: TTFT stream completes without error", error_msg, "");
         check_bool("forward_sse_stream: TTFT waits for first output text", ttft >= 0.25, true);
     }
 

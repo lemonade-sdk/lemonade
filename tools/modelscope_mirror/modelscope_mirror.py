@@ -74,6 +74,9 @@ USER_AGENT = "lemonade-modelscope-mirror"
 VLLM_FAMILIES = ["gfx110X", "gfx120X", "gfx1150", "gfx1151"]
 # AMD's vLLM bundle is not a GitHub release; lemond always downloads it from AMD.
 VLLM_AMD_BUNDLE_PREFIX = "vllm-portable-"
+# Their pin names no GitHub release: lemond installs every file from the URL and
+# SHA-256 a profile resource pins (sglang_rocm_profiles.json), for every source.
+OWN_URL_BACKENDS = {"sglang"}
 THEROCK_DATACENTER = {"gfx908", "gfx90a", "gfx94X-dcgpu", "gfx950-dcgpu"}
 THEROCK_OS = ["windows", "linux"]
 
@@ -276,6 +279,7 @@ def pinned_releases(
     for recipe, variants in versions.items():
         if (
             recipe in NOT_BACKENDS
+            or recipe in OWN_URL_BACKENDS
             or not isinstance(variants, dict)
             or is_container_recipe(variants)
         ):

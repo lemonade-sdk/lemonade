@@ -132,6 +132,9 @@ jobs:
       - name: Run the version and source archive unit tests
         run: python -m unittest test.test_version test.test_source_archive -v
 
+      - name: Run the SGLang profile tool unit tests
+        run: python -m unittest test.test_sglang_rocm_profile -v
+
       - name: Run the registry-throttle retry unit tests
         run: |
           pip install requests openai
