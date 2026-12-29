@@ -12,8 +12,10 @@
 #include "lemon/jobs/job_manager.h"
 #include "lemon/model_manager.h"
 #include "lemon/model_types.h"
+#include "lemon/nexus_manager.h"
 #include "lemon/router.h"
 #include "lemon/server/model_json.h"
+#include "lemon/server/route_registry.h"
 #include "lemon/server/server_context.h"
 #include "lemon/server.h"
 #include "lemon/utils/json_utils.h"
@@ -175,6 +177,19 @@ nlohmann::json call_mcp_server_capability(ServerContext& ctx,
                             const std::string& path,
                             const nlohmann::json& body,
                             httplib::Response& response) {
+        // An attributed mesh peer entering /mcp holds svc:mcp, which must not escalate
+        // to another route family (e.g. svc:backends for install or svc:models_manage
+        // for pull/delete) when an MCP tool dispatches in-process.
+        if (nexus_access::request_from_mesh_peer()) {
+            const auto target_family = ctx.registry ? ctx.registry->family_for(method, path) : std::nullopt;
+            if (!target_family || !nexus_access::peer_allows_family(*target_family)) {
+                response.status = 403;
+                response.set_content(
+                    nlohmann::json{{"error", "Mesh peer lacks permission for this tool's target operation"}}.dump(),
+                    "application/json");
+                return;
+            }
+        }
         httplib::Request request;
         request.method = method;
         request.path = path;

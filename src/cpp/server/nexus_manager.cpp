@@ -32,8 +32,12 @@
 #include <netinet/in.h>
 #include <unistd.h>
 #endif
+#if defined(LEMONADE_ENABLE_NEXUS) && LEMONADE_ENABLE_NEXUS
 #include <LemonadeNexusSDK/lemonade_nexus.h>
+#endif
 #include <curl/curl.h>
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
 
 namespace lemon {
 namespace {
@@ -55,6 +59,36 @@ constexpr const char* kPeerKeyHeader = "X-Nexus-Peer-Key";
 constexpr const char* kPeerPermissionsHeader = "X-Nexus-Peer-Permissions";
 constexpr const char* kFamilyHeader = "X-Nexus-Family";
 constexpr const char* kCatalogVersionHeader = "X-Nexus-Catalog-Version";
+constexpr const char* kBridgeTokenHeaderName = "X-Nexus-Bridge-Token";
+constexpr size_t kBridgeTokenBytes = 32;
+
+std::string generate_bridge_token() {
+    std::array<unsigned char, kBridgeTokenBytes> bytes{};
+    if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1) {
+        throw std::runtime_error("Failed to generate Nexus bridge token");
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string token;
+    token.reserve(bytes.size() * 2);
+    for (unsigned char b : bytes) {
+        token.push_back(kHex[b >> 4]);
+        token.push_back(kHex[b & 0x0f]);
+    }
+    OPENSSL_cleanse(bytes.data(), bytes.size());
+    return token;
+}
+
+json parse_peer_permissions(const std::string& names) {
+    json permissions = json::array();
+    size_t start = 0;
+    while (start < names.size()) {
+        const auto end = names.find(',', start);
+        permissions.push_back(names.substr(start, end == std::string::npos ? end : end - start));
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return permissions;
+}
 constexpr int kDefaultServerPort = 9100;
 constexpr size_t kMaxNameBytes = 128;
 constexpr size_t kMaxHierarchyDepth = 128;
@@ -1106,8 +1140,9 @@ std::string ingress_denied_log_line(const json& event) {
         column(field::catalog_version, kLogShortLimit)});
 }
 
+const char* const kBridgeTokenHeader = kBridgeTokenHeaderName;
 const std::vector<std::string> kPeerHeaders = {kPeerNodeHeader, kPeerKeyHeader, kPeerPermissionsHeader, kFamilyHeader,
-    kCatalogVersionHeader};
+    kCatalogVersionHeader, kBridgeTokenHeaderName};
 
 namespace {
 thread_local PeerContext g_request_peer;
@@ -1115,12 +1150,15 @@ thread_local PeerContext g_request_peer;
 
 void accept_peer_headers(httplib::Request& req, bool mesh_ingress) {
     g_request_peer = PeerContext{};
-    if (mesh_ingress) {
-        g_request_peer.node_id = req.get_header_value(kPeerNodeHeader);
-        g_request_peer.family = parse_family(req.get_header_value(kFamilyHeader));
-        return;
-    }
+    if (mesh_ingress) return;
     for (const auto& name : kPeerHeaders) req.headers.erase(name);
+}
+
+void set_request_peer(const httplib::Request& req) {
+    g_request_peer = PeerContext{};
+    g_request_peer.node_id = req.get_header_value(kPeerNodeHeader);
+    g_request_peer.family = parse_family(req.get_header_value(kFamilyHeader));
+    g_request_peer.permissions = parse_peer_permissions(req.get_header_value(kPeerPermissionsHeader));
 }
 
 const PeerContext& request_peer() {
@@ -1491,6 +1529,11 @@ std::pair<int, std::string> service_access(const json& permissions, RouteFamily 
 }
 }
 
+bool peer_allows_family(RouteFamily family) {
+    if (!request_from_mesh_peer()) return true;
+    return service_access(request_peer().permissions, family, family == RouteFamily::Management).first == 0;
+}
+
 json route_permissions(const nlohmann::ordered_json& routes) {
     json result = {{field::roles, json::array()}, {field::routes, json::array()}};
     for (const auto role : kRoles) {
@@ -1527,8 +1570,13 @@ json route_permissions(const nlohmann::ordered_json& routes) {
     return result;
 }
 
-std::pair<int, std::string> mesh_request_access(const httplib::Request& req, bool management) {
+std::pair<int, std::string> mesh_request_access(const httplib::Request& req, bool management,
+                                                const std::string& bridge_token) {
     if (!local_address(req.remote_addr)) return {403, kMsgIdentityNotFromIngress};
+    if (bridge_token.empty() || req.get_header_value_count(kBridgeTokenHeaderName) != 1 ||
+        !constant_time_equals(req.get_header_value(kBridgeTokenHeaderName), bridge_token)) {
+        return {403, kMsgIdentityNotFromIngress};
+    }
     for (const auto& name : kPeerHeaders) {
         if (req.get_header_value_count(name) != 1 || req.get_header_value(name).empty()) {
             return {403, kMsgCallerIdentityRequired};
@@ -1536,22 +1584,15 @@ std::pair<int, std::string> mesh_request_access(const httplib::Request& req, boo
     }
     const auto family = parse_family(req.get_header_value(kFamilyHeader));
     if (!family) return {403, kMsgUnknownFamily};
-    json permissions = json::array();
-    const auto names = req.get_header_value(kPeerPermissionsHeader);
-    size_t start = 0;
-    while (start < names.size()) {
-        const auto end = names.find(',', start);
-        permissions.push_back(names.substr(start, end == std::string::npos ? end : end - start));
-        if (end == std::string::npos) break;
-        start = end + 1;
-    }
+    const auto permissions = parse_peer_permissions(req.get_header_value(kPeerPermissionsHeader));
     return service_access(permissions, *family, management);
 }
 
-std::pair<int, std::string> route_access(NexusListener listener, const httplib::Request& req, Operation operation) {
+std::pair<int, std::string> route_access(NexusListener listener, const httplib::Request& req, Operation operation,
+                                         const std::string& bridge_token) {
     const bool loopback = local_address(req.remote_addr);
     if (listener == NexusListener::MeshIngress) {
-        const auto access = mesh_request_access(req, true);
+        const auto access = mesh_request_access(req, true, bridge_token);
         if (access.first != 0) return access;
         return remote_operation(operation) ? std::make_pair(0, std::string()) :
             std::make_pair(403, std::string(kMsgLocalControllerOnly));
@@ -1718,6 +1759,7 @@ bool genesis_discovery_short(const std::string& message) {
     return message.find(kGenesisDiscoveryNeeds) != std::string::npos && message.find(kGenesisDiscoveryAgreeing) != std::string::npos;
 }
 }
+#if defined(LEMONADE_ENABLE_NEXUS) && LEMONADE_ENABLE_NEXUS
 SdkFailure sdk_failure(int code, const json& reply, int rejected_status) {
     const auto fallback = fill(kMsgSdkRequestFailed, {std::to_string(code)});
     const auto message = reply.is_object() ? reply.value(field::error, fallback) : fallback;
@@ -1793,6 +1835,7 @@ struct NexusManager::Session {
     std::chrono::seconds store_retry_delay{kRetryDelayInitial};
     std::filesystem::path root;
     int ingress_port;
+    std::string bridge_token;
     int local_service_port;
     int mesh_port;
     bool genesis_key_set{false};
@@ -1825,10 +1868,10 @@ struct NexusManager::Session {
     const nlohmann::ordered_json catalog;  // mesh route catalog for vport 13305, or null
     std::string catalog_error;             // the SDK refused the catalog at the last join
 
-    Session(const std::string& data_root, int port, int local_port, int mesh_listener_port, nlohmann::ordered_json service_catalog,
+    Session(const std::string& data_root, int port, std::string ingress_bridge_token, int local_port, int mesh_listener_port, nlohmann::ordered_json service_catalog,
             const ProcessRole& role, std::shared_ptr<ClientSlot> slot)
         : client_publication{std::move(slot)}, source(nexus_access::identity_source(role)), root(utils::path_from_utf8(data_root)),
-          ingress_port(port), local_service_port(local_port), mesh_port(mesh_listener_port), catalog(std::move(service_catalog)) {
+          ingress_port(port), bridge_token(std::move(ingress_bridge_token)), local_service_port(local_port), mesh_port(mesh_listener_port), catalog(std::move(service_catalog)) {
         std::filesystem::create_directories(root);
 #ifndef _WIN32
         std::filesystem::permissions(root, std::filesystem::perms::owner_all);
@@ -2407,6 +2450,12 @@ struct NexusManager::Session {
             return false;
         }
         const auto text = catalog.dump();
+        const auto token_code = ln_mesh_service_set_bridge_token(client.get(), kMeshServicePort, bridge_token.c_str());
+        if (token_code != LN_OK) {
+            catalog_error = fill(kMsgCatalogRefused, {std::to_string(token_code)});
+            LOG(WARNING, kLogTag) << catalog_error << std::endl;
+            return false;
+        }
         const auto code = ln_mesh_service_set_catalog(client.get(), kMeshServicePort, text.c_str());
         if (code != LN_OK) {
             catalog_error = fill(kMsgCatalogRefused, {std::to_string(code)});
@@ -2512,7 +2561,9 @@ struct NexusManager::Session {
         const auto port = mesh_udp_port();
         const auto config = json{{field::listen_port, port}}.dump();
         const auto service = kLoopbackTcpServicePrefix + std::to_string(ingress_port);
-        const bool started = (port == 0 ? ln_mesh_enable(client.get()) : ln_mesh_enable_config(client.get(), config.c_str())) == LN_OK &&
+        const bool started = ingress_port > 0 &&
+            ln_mesh_service_set_bridge_token(client.get(), kMeshServicePort, bridge_token.c_str()) == LN_OK &&
+            (port == 0 ? ln_mesh_enable(client.get()) : ln_mesh_enable_config(client.get(), config.c_str())) == LN_OK &&
             ln_mesh_expose_service(client.get(), kMeshServicePort, service.c_str()) == LN_OK;
         const auto failure = nexus_access::mesh_transport_failure(started, port, mesh_status());
         if (failure.empty()) return;
@@ -2978,7 +3029,7 @@ void route_sdk_log() {
 
 NexusManager::NexusManager(const std::string& config_dir,
                            const std::function<void(httplib::Server&)>& install_policy,
-                           const std::function<void(httplib::Server&)>& install_api,
+                           const std::function<void(httplib::Server&, const std::string&)>& install_api,
                            int mesh_port,
                            nlohmann::ordered_json service_catalog,
                            std::optional<ProcessRole> process_role,
@@ -2986,25 +3037,15 @@ NexusManager::NexusManager(const std::string& config_dir,
                            json route_permissions)
     : data_root_(utils::path_to_utf8(utils::path_from_utf8(config_dir) / kNexusDataDir)), catalog_(std::move(service_catalog)),
       route_permissions_(std::move(route_permissions)),
-      role_(process_role ? *process_role : nexus_access::current_process_role()), selection_port_(mesh_port) {
+      role_(process_role ? *process_role : nexus_access::current_process_role()),
+      install_api_(install_api), bridge_token_(generate_bridge_token()), selection_port_(mesh_port) {
     route_sdk_log();
     if (!catalog_.is_object()) {
         LOG(INFO, kLogTag) << kLogNoCatalog << std::endl;
     } else if (!nexus_access::route_policy_available()) {
         LOG(INFO, kLogTag) << kLogNoCatalogExport << std::endl;
     }
-    // Built once and never rebound: a main-port rebind leaves the mesh listener alone.
-    register_routes(mesh_server_, NexusListener::MeshIngress);
-    install_api(mesh_server_);
-    mesh_server_.set_read_timeout(kMeshListenerReadTimeoutSeconds, 0);
-    mesh_server_.set_write_timeout(kMeshListenerWriteTimeoutSeconds, 0);
-    ingress_port_ = std::max(mesh_server_.bind_to_any_port(kLoopbackAddress), 0);
-    if (ingress_port_ > 0) {
-        mesh_thread_ = std::thread([this] { mesh_server_.listen_after_bind(); });
-        mesh_server_.wait_until_ready();
-    } else {
-        LOG(WARNING, kLogTag) << kLogMeshListenerUnbound << std::endl;
-    }
+    // The mesh ingress listener is bound only while a Nexus session runs (see start_ingress_locked).
     register_routes(management_server_, NexusListener::Management);
     if (install_local_api) install_local_api(management_server_);
     install_policy(management_server_);
@@ -3024,7 +3065,54 @@ NexusManager::NexusManager(const std::string& config_dir,
     worker_ = std::thread(&NexusManager::supervise, this);
 }
 
-NexusManager::~NexusManager() { stop(); }
+NexusManager::~NexusManager() {
+    stop();
+    if (!bridge_token_.empty()) {
+        OPENSSL_cleanse(bridge_token_.data(), bridge_token_.size());
+        bridge_token_.clear();
+    }
+}
+
+int NexusManager::ingress_port() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return ingress_port_;
+}
+
+bool NexusManager::start_ingress_locked() {
+    if (mesh_server_) return ingress_port_ > 0;
+    auto server = std::make_unique<httplib::Server>();
+    register_routes(*server, NexusListener::MeshIngress);
+    if (install_api_) install_api_(*server, bridge_token_);
+    server->set_read_timeout(kMeshListenerReadTimeoutSeconds, 0);
+    server->set_write_timeout(kMeshListenerWriteTimeoutSeconds, 0);
+    const int port = std::max(server->bind_to_any_port(kLoopbackAddress), 0);
+    if (port <= 0) {
+        LOG(WARNING, kLogTag) << kLogMeshListenerUnbound << std::endl;
+        return false;
+    }
+    auto* raw = server.get();
+    mesh_server_ = std::move(server);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ingress_port_ = port;
+    }
+    mesh_thread_ = std::thread([raw] { raw->listen_after_bind(); });
+    raw->wait_until_ready();
+    return true;
+}
+
+void NexusManager::stop_ingress_locked() {
+    if (mesh_server_) {
+        mesh_server_->stop();
+    }
+    if (mesh_thread_.joinable()) {
+        mesh_thread_.join();
+    }
+    mesh_server_.reset();
+    std::lock_guard<std::mutex> lock(mutex_);
+    ingress_port_ = 0;
+}
+
 void NexusManager::stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -3034,11 +3122,12 @@ void NexusManager::stop() {
     if (worker_.joinable()) worker_.join();
     management_server_.stop();
     if (management_thread_.joinable()) management_thread_.join();
-    mesh_server_.stop();
-    if (mesh_thread_.joinable()) mesh_thread_.join();
     std::lock_guard<std::mutex> session_lock(session_mutex_);
-    std::lock_guard<std::mutex> lock(mutex_);
-    session_.reset();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        session_.reset();
+    }
+    stop_ingress_locked();
 }
 NexusManager::json NexusManager::status() const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -3110,7 +3199,10 @@ bool NexusManager::enable_locked(std::string& error) {
             if (stopping_) throw std::runtime_error(kMsgShuttingDown);
         }
         std::unique_ptr<Session> fresh;
-        if (!session_) fresh = std::make_unique<Session>(data_root_, ingress_port_, management_port_, selection_port_, catalog_, role_, client_slot_);
+        if (!session_) {
+            start_ingress_locked();
+            fresh = std::make_unique<Session>(data_root_, ingress_port_, bridge_token_, management_port_, selection_port_, catalog_, role_, client_slot_);
+        }
         const auto snapshot = (fresh ? fresh : session_)->status();
         std::lock_guard<std::mutex> lock(mutex_);
         if (fresh) session_ = std::move(fresh);
@@ -3120,24 +3212,30 @@ bool NexusManager::enable_locked(std::string& error) {
         update_snapshot_locked(snapshot);
         return true;
     } catch (const std::exception& e) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!startup_retry_at_) enabled_ = false;
-        failed = std::move(session_);
-        error = e.what();
-        snapshot_[field::error] = error;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!startup_retry_at_) enabled_ = false;
+            failed = std::move(session_);
+            error = e.what();
+            snapshot_[field::error] = error;
+        }
+        stop_ingress_locked();
         return false;
     }
 }
 void NexusManager::disable() {
     std::lock_guard<std::mutex> session_lock(session_mutex_);
-    std::lock_guard<std::mutex> lock(mutex_);
-    enabled_ = false;
-    startup_retry_at_.reset();
-    session_.reset();
-    active_invite_ = nullptr;
-    update_snapshot_locked({{field::status, nexus_access::name(SessionStatus::Disabled)}, {field::locked, true}, {field::mesh_up, false},
-        {field::members, json::array()}});
-    persist_enabled_locked();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        enabled_ = false;
+        startup_retry_at_.reset();
+        session_.reset();
+        active_invite_ = nullptr;
+        update_snapshot_locked({{field::status, nexus_access::name(SessionStatus::Disabled)}, {field::locked, true}, {field::mesh_up, false},
+            {field::members, json::array()}});
+        persist_enabled_locked();
+    }
+    stop_ingress_locked();
 }
 std::pair<int, NexusManager::json> NexusManager::control(Operation operation, const std::string& method, const std::string& node_id,
                                                        const json& body, const std::string& caller_key) {
@@ -3361,7 +3459,7 @@ void NexusManager::relay(const httplib::Request& req, httplib::Response& res) {
 
 void NexusManager::register_routes(httplib::Server& server, NexusListener listener) {
     const auto dispatch = [this, listener](const httplib::Request& req, httplib::Response& res, Operation operation) {
-        const auto access = nexus_access::route_access(listener, req, operation);
+        const auto access = nexus_access::route_access(listener, req, operation, bridge_token_);
         if (access.first != 0) { reply_error(res, access.first, access.second); return; }
         // A loopback or local-network operator on the public port is told to keep using that
         // port: it is the one port an SSH tunnel, a VM or a container forwards, unlike the
@@ -3381,11 +3479,100 @@ void NexusManager::register_routes(httplib::Server& server, NexusListener listen
     }
     const auto relayed = std::string(kNexusPrefix) + kRelayRoutePrefix + kNodeIdPattern + kRelayTailPattern;
     const auto relay_route = [this, listener](const httplib::Request& req, httplib::Response& res) {
-        const auto access = nexus_access::route_access(listener, req, Operation::Relay);
+        const auto access = nexus_access::route_access(listener, req, Operation::Relay, bridge_token_);
         if (access.first != 0) { reply_error(res, access.first, access.second); return; }
         relay(req, res);
     };
     server.Get(relayed, relay_route);
     server.Post(relayed, relay_route);
 }
+#else
+SdkFailure sdk_failure(int code, const json& reply, int) {
+    const auto fallback = fill(kMsgSdkRequestFailed, {std::to_string(code)});
+    return {501, reply.is_object() ? reply.value(field::error, fallback) : fallback, false};
+}
+bool route_policy_available() { return false; }
+std::pair<int, std::string> handoff_failure(int) { return {501, "Lemonade Nexus is not enabled in this build"}; }
+}
+
+struct NexusManager::Session {};
+
+NexusManager::NexusManager(const std::string& config_dir,
+                           const std::function<void(httplib::Server&)>&,
+                           const std::function<void(httplib::Server&, const std::string&)>&,
+                           int mesh_port,
+                           nlohmann::ordered_json service_catalog,
+                           std::optional<ProcessRole> process_role,
+                           const std::function<void(httplib::Server&)>&,
+                           json route_permissions)
+    : data_root_(utils::path_to_utf8(utils::path_from_utf8(config_dir) / kNexusDataDir)),
+      catalog_(std::move(service_catalog)),
+      route_permissions_(std::move(route_permissions)),
+      role_(process_role ? *process_role : nexus_access::current_process_role()),
+      selection_port_(mesh_port) {}
+
+NexusManager::~NexusManager() = default;
+int NexusManager::ingress_port() const { return 0; }
+bool NexusManager::start_ingress_locked() { return false; }
+void NexusManager::stop_ingress_locked() {}
+void NexusManager::stop() {}
+NexusManager::json NexusManager::status() const {
+    return {{field::status, nexus_access::name(SessionStatus::Disabled)},
+            {field::enabled, false},
+            {field::locked, true},
+            {field::mesh_up, false},
+            {field::available, false},
+            {field::remote_management, false},
+            {field::members, json::array()}};
+}
+bool NexusManager::enable(std::string& error) {
+    error = "Lemonade Nexus is not enabled in this build";
+    return false;
+}
+void NexusManager::disable() {}
+void NexusManager::supervise() {}
+bool NexusManager::enable_locked(std::string& error) { return enable(error); }
+void NexusManager::persist_enabled_locked() {}
+void NexusManager::retry_startup_enable_locked(const std::string&) {}
+void NexusManager::update_snapshot_locked(const json&) {}
+void NexusManager::emit_locked(nexus_access::EventType, const json&) {}
+void NexusManager::handle(const httplib::Request&, httplib::Response& res, nexus_access::Operation, bool,
+                          const std::string&) {
+    reply_error(res, 501, "Lemonade Nexus is not enabled in this build");
+}
+void NexusManager::relay(const httplib::Request&, httplib::Response& res) {
+    reply_error(res, 501, "Lemonade Nexus is not enabled in this build");
+}
+std::pair<int, NexusManager::json> NexusManager::control(nexus_access::Operation, const std::string&,
+                                                         const std::string&, const json&, const std::string&) {
+    return {501, {{field::error, "Lemonade Nexus is not enabled in this build"}}};
+}
+void NexusManager::register_routes(httplib::Server& server, NexusListener listener) {
+    for (const auto& route : nexus_access::nexus_routes()) {
+        auto pattern = std::string(kNexusPrefix) + route.path;
+        const auto parameter = pattern.find(kNodeIdParameter);
+        if (parameter != std::string::npos) pattern.replace(parameter, kNodeIdParameter.size(), kNodeIdPattern);
+        const auto handler = [this, listener, op = route.operation](const httplib::Request& req, httplib::Response& res) {
+            const auto access = nexus_access::route_access(listener, req, op, bridge_token_);
+            if (access.first != 0) { reply_error(res, access.first, access.second); return; }
+            if (op == Operation::Status) {
+                res.status = 200;
+                res.set_content(status().dump(), kJsonContentType);
+                return;
+            }
+            reply_error(res, 501, "Lemonade Nexus is not enabled in this build");
+        };
+        if (route.method == HttpMethod::Get) server.Get(pattern, handler);
+        else server.Post(pattern, handler);
+    }
+    const auto relayed = std::string(kNexusPrefix) + kRelayRoutePrefix + kNodeIdPattern + kRelayTailPattern;
+    const auto relay_route = [this, listener](const httplib::Request& req, httplib::Response& res) {
+        const auto access = nexus_access::route_access(listener, req, Operation::Relay, bridge_token_);
+        if (access.first != 0) { reply_error(res, access.first, access.second); return; }
+        reply_error(res, 501, "Lemonade Nexus is not enabled in this build");
+    };
+    server.Get(relayed, relay_route);
+    server.Post(relayed, relay_route);
+}
+#endif
 }

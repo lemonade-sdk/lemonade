@@ -334,8 +334,13 @@ from 5 s to 60 s.
 
 ## Build and update the SDK
 
-Every build carries the Nexus client SDK; there is no option to leave it out.
-CMake needs Cargo 1.85 or newer, found in `PATH` or in `/usr/lib/rust-1.*/bin`
+Builds carry the Nexus client SDK by default (`-DLEMONADE_ENABLE_NEXUS=ON`).
+Distribution packagers that cannot yet ship the Rust transport crates can pass
+`-DLEMONADE_ENABLE_NEXUS=OFF` (or Debian build profile
+`DEB_BUILD_PROFILES=pkg.lemonade.nonexus`) to build without Cargo, libsodium,
+or spdlog; in that mode `lemond` reports `available: false` on
+`/v1/nexus/status` and does not open any Nexus listeners.
+When Nexus is enabled, CMake needs Cargo 1.85 or newer, found in `PATH` or in `/usr/lib/rust-1.*/bin`
 (`cmake/NexusRustToolchain.cmake`); set `LEMONADE_CARGO_EXECUTABLE` to choose
 one. Ubuntu 24.04's `cargo` is 1.75; its `cargo-1.85` package builds the crates.
 The SDK is C++20 (Lemonade's core is C++17). Linux can use system OpenSSL,

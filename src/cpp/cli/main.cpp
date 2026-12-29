@@ -1334,7 +1334,16 @@ static lemon_cli::ServerTarget local_server_target(const CliConfig& config) {
 
 static nlohmann::json read_mesh_status(const lemon_cli::ServerTarget& server, std::string& error) {
     try {
-        lemonade::LemonadeClient client(server.host, server.port, "", server.is_ssl);
+        // Use only the local environment key (never a remote --api-key) so a remote
+        // target's credential is never sent to localhost while still authenticating
+        // when the local server sets LEMONADE_API_KEY / LEMONADE_ADMIN_API_KEY.
+        std::string local_key;
+        if (const char* admin = std::getenv("LEMONADE_ADMIN_API_KEY"); admin && *admin) {
+            local_key = admin;
+        } else if (const char* api = std::getenv("LEMONADE_API_KEY"); api && *api) {
+            local_key = api;
+        }
+        lemonade::LemonadeClient client(server.host, server.port, local_key, server.is_ssl);
         const auto route = lemon::nexus_access::nexus_route(lemon::nexus_access::Operation::Status);
         return nlohmann::json::parse(client.make_request(route, kMethodGet, "", "", kNexusStatusConnectTimeoutMs,
                                                          kNexusStatusReadTimeoutMs));

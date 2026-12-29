@@ -196,11 +196,15 @@ bool remote_operation(Operation operation);
 bool nexus_request(const httplib::Request& req);
 bool administers_tree(const nlohmann::json& path, const std::string& key);
 /// Only valid on the dedicated SDK ingress listener; public peer headers are untrusted.
-std::pair<int, std::string> mesh_request_access(const httplib::Request& req, bool management = false);
+/// `bridge_token` is the per-process secret shared with the SDK ingress front end.
+std::pair<int, std::string> mesh_request_access(const httplib::Request& req, bool management = false,
+    const std::string& bridge_token = {});
 /// {0, ""} runs the route, anything else is the HTTP error to answer (see NexusListener).
-/// On the public listener a loopback or RFC 1918 client is a local operator; any other
-/// client is refused. An API key never stands in for mesh caller authorization.
-std::pair<int, std::string> route_access(NexusListener listener, const httplib::Request& req, Operation operation);
+/// On the public listener a loopback or RFC 1918 client is a local operator (subject to
+/// RequestMiddleware's API-key checks whenever LEMONADE_API_KEY / LEMONADE_ADMIN_API_KEY
+/// is set); any other client is refused.
+std::pair<int, std::string> route_access(NexusListener listener, const httplib::Request& req, Operation operation,
+    const std::string& bridge_token = {});
 /// Header that carries the selected peer's API key through the relay. The relay sends it
 /// to that peer as Authorization and never forwards the caller's own Authorization.
 extern const char* const kPeerAuthorizationHeader;
@@ -221,16 +225,25 @@ nlohmann::ordered_json service_catalog(const nlohmann::ordered_json& routes, con
 nlohmann::json route_permissions(const nlohmann::ordered_json& routes);
 std::string ingress_denied_log_line(const nlohmann::json& event);
 extern const std::vector<std::string> kPeerHeaders;
+extern const char* const kBridgeTokenHeader;
 /// The peer the SDK attributed; `family` is empty when the X-Nexus-Family header names
 /// no family lemond knows.
 struct PeerContext {
     std::string node_id;
     std::optional<RouteFamily> family;
+    nlohmann::json permissions = nlohmann::json::array();
 };
+/// Clears thread-local peer context and, outside mesh ingress, strips every X-Nexus-*
+/// attribution header (including X-Nexus-Bridge-Token).
 void accept_peer_headers(httplib::Request& req, bool mesh_ingress);
+/// Populates the calling thread's PeerContext after mesh_request_access() verifies
+/// X-Nexus-Bridge-Token and the SDK attribution headers.
+void set_request_peer(const httplib::Request& req);
 /// The peer of the request the calling thread serves; empty outside a mesh ingress request.
 const PeerContext& request_peer();
 bool request_from_mesh_peer();
+/// True when no mesh peer is active or the active mesh peer's permissions grant `family`.
+bool peer_allows_family(RouteFamily family);
 bool route_policy_available();
 void relay_http(uint16_t port, const std::string& node_id, const std::string& path, const httplib::Request& req,
     httplib::Response& res, const std::string& peer_authorization, const std::string& body,
@@ -241,7 +254,7 @@ class NexusManager {
 public:
     NexusManager(const std::string& config_dir,
                  const std::function<void(httplib::Server&)>& install_policy,
-                 const std::function<void(httplib::Server&)>& install_api,
+                 const std::function<void(httplib::Server&, const std::string&)>& install_api,
                  int mesh_port,
                  nlohmann::ordered_json service_catalog = nullptr,
                  std::optional<ProcessRole> process_role = std::nullopt,
@@ -253,10 +266,14 @@ public:
     nlohmann::json status() const;
     bool enable(std::string& error);
     void disable();
+    const std::string& ingress_bridge_token() const { return bridge_token_; }
+    int ingress_port() const;
 private:
     using json = nlohmann::json;
     struct Session;
     void supervise();
+    bool start_ingress_locked();
+    void stop_ingress_locked();
     bool enable_locked(std::string& error);
     void persist_enabled_locked();
     void retry_startup_enable_locked(const std::string& error);
@@ -271,6 +288,8 @@ private:
     nlohmann::ordered_json catalog_;
     const json route_permissions_;
     ProcessRole role_;
+    std::function<void(httplib::Server&, const std::string&)> install_api_;
+    std::string bridge_token_;
     int ingress_port_{0};
     std::unique_ptr<Session> session_;
     // The running session's SDK client (an ln_client_t*), read by status() while
@@ -301,7 +320,7 @@ private:
     httplib::Server management_server_;
     std::thread management_thread_;
     int management_port_{0};
-    httplib::Server mesh_server_;
+    std::unique_ptr<httplib::Server> mesh_server_;
     std::thread mesh_thread_;
     int selection_port_{0};
 };

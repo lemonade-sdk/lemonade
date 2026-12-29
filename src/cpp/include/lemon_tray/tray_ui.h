@@ -19,7 +19,7 @@
 // The tray carries the signed-in user's Nexus device key to lemond on macOS and Linux,
 // where lemond may run outside the user's session. LemonadeServer.exe is the user's
 // process itself and loads the key directly.
-#ifndef _WIN32
+#if !defined(_WIN32) && defined(LEMONADE_ENABLE_NEXUS) && LEMONADE_ENABLE_NEXUS
 #define LEMONADE_TRAY_NEXUS_CARRIER 1
 #endif
 

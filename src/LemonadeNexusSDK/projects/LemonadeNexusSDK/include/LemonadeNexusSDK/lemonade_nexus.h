@@ -1176,6 +1176,16 @@ ln_error_t ln_mesh_service_set_catalog(ln_client_t* client, uint16_t vport, cons
  *  Thread-safe. */
 ln_error_t ln_mesh_service_catalog(ln_client_t* client, uint16_t vport, char** out_json);
 
+/** Set a per-process secret sent in `X-Nexus-Bridge-Token` on every allowed
+ *  request forwarded by the ingress front end of `vport` ("" clears it).
+ *  Client-supplied `X-Nexus-*` headers are always stripped first, so the local
+ *  service can authenticate the SDK bridge in constant time before trusting
+ *  any `X-Nexus-*` header. Works before a join; never logged.
+ *  @return LN_OK; LN_ERR_NULL_ARG for a NULL argument; LN_ERR_REJECTED for
+ *          vport 0, tokens longer than 256 bytes, or tokens containing
+ *          whitespace/control characters. Thread-safe. */
+ln_error_t ln_mesh_service_set_bridge_token(ln_client_t* client, uint16_t vport, const char* token);
+
 /** Called for every request an ingress front end refuses.
  *  event_json: {kind ("denied" | "unregistered" | "unattributed"), vport,
  *  peer_node_id, peer_key, peer_tunnel_ip, method, path, family, required

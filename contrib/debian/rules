@@ -3,16 +3,23 @@
 include /usr/share/dpkg/architecture.mk
 include /usr/share/dpkg/pkg-info.mk
 include /usr/share/dpkg/buildflags.mk
-include /usr/share/rustc/architecture.mk
 
 DEB_BUILD_DIR := obj-$(DEB_HOST_GNU_TYPE)
 NEXUS_CRATES := src/LemonadeNexusSDK/crates/boringtun-ffi src/LemonadeNexusSDK/crates/virtual-netstack
+
+ifneq ($(filter pkg.lemonade.nonexus,$(DEB_BUILD_PROFILES)),)
+LEMONADE_ENABLE_NEXUS := OFF
+else
+LEMONADE_ENABLE_NEXUS := ON
+include /usr/share/rustc/architecture.mk
 DH_CARGO_BUILT_USING := $(firstword $(wildcard /usr/share/cargo/bin/dh-cargo-built-using /usr/bin/dh-cargo-built-using))
 
 export CARGO_HOME = $(CURDIR)/debian/cargo_home
 export CARGO_NET_OFFLINE = true
 export DEB_CARGO_CRATE = lemonade_$(DEB_VERSION_UPSTREAM)
 export DEB_HOST_RUST_TYPE DEB_HOST_GNU_TYPE
+endif
+
 export CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 
 %:
@@ -29,6 +36,7 @@ override_dh_auto_clean:
 	done
 
 override_dh_auto_configure:
+ifeq ($(LEMONADE_ENABLE_NEXUS),ON)
 	# Configure Cargo offline via dh-cargo's wrapper.
 	# Launchpad PPA and CI builds populate debian/rust-vendor via
 	# debian/vendor-rust-crates until the missing crates (boringtun, smoltcp,
@@ -57,7 +65,10 @@ override_dh_auto_configure:
 	if [ -n "$$SYS_CARGO_VER" ] && [ "$$(printf '%s\n' 1.85 "$$SYS_CARGO_VER" | sort -V | head -n1)" = 1.85 ]; then \
 		CARGO_CMAKE_ARGS="-DLEMONADE_CARGO_EXECUTABLE=/usr/share/cargo/bin/cargo -DLEMONADE_NEXUS_CARGO_TARGET=$(DEB_HOST_RUST_TYPE)"; \
 	fi; \
-	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON $$CARGO_CMAKE_ARGS
+	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DLEMONADE_ENABLE_NEXUS=ON $$CARGO_CMAKE_ARGS
+else
+	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DLEMONADE_ENABLE_NEXUS=OFF
+endif
 
 override_dh_auto_test:
 	# No tests configured
@@ -66,10 +77,12 @@ override_dh_install:
 	dh_install
 
 override_dh_gencontrol:
+ifeq ($(LEMONADE_ENABLE_NEXUS),ON)
 	if [ -d debian/cargo_registry ] && [ -n "$(DH_CARGO_BUILT_USING)" ]; then \
 		CARGO_BUILT_USING_TARGET_DIR=$(CURDIR)/$(DEB_BUILD_DIR)/nexus-sdk/cargo/$(DEB_HOST_RUST_TYPE)/release \
 			$(DH_CARGO_BUILT_USING) lemonade-server; \
 	fi
+endif
 	dh_gencontrol
 
 # #2125: ship per-user lemond.service DISABLED to avoid port conflicts with

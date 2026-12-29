@@ -4285,7 +4285,12 @@ ${index}`;
   useEffect(() => {
     if (!modelPickerOpen) return undefined;
     const timers = modelPickerHostTimers.current;
-    return () => { timers.forEach(clearTimeout); timers.clear(); };
+    const requested = modelPickerHostsRequested.current;
+    return () => {
+      timers.forEach(clearTimeout);
+      timers.clear();
+      requested.clear();
+    };
   }, [modelPickerOpen]);
 
   const handleHostModelSelect = useCallback(async (hostId: string, model: HostModel) => {

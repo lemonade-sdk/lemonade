@@ -2,6 +2,7 @@
 #include "MeshProxy.hpp"
 
 #include <httplib.h>
+#include <sodium.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -20,6 +21,21 @@ constexpr size_t kMaxMethods = 16;
 constexpr size_t kMaxMethodLength = 16;
 constexpr size_t kMaxPathLength = 1024;
 constexpr size_t kMaxAppTextLength = 128;
+constexpr size_t kMaxBridgeTokenLength = 256;
+
+void wipe_string(std::string& value) {
+    if (!value.empty()) {
+        sodium_memzero(value.data(), value.size());
+        value.clear();
+    }
+}
+
+bool valid_bridge_token(std::string_view token) {
+    if (token.size() > kMaxBridgeTokenLength) return false;
+    return std::all_of(token.begin(), token.end(), [](unsigned char c) {
+        return c >= 0x21 && c <= 0x7e;
+    });
+}
 
 std::string upper(std::string_view text) {
     std::string result(text);
@@ -297,6 +313,9 @@ ServiceIngress::ServiceIngress(PeerSource peers) : peers_(std::move(peers)) {}
 
 ServiceIngress::~ServiceIngress() {
     stop();
+    for (auto& [vport, service] : services_) {
+        wipe_string(service.bridge_token);
+    }
     // No front end thread runs, so no callback runs either.
 }
 
@@ -324,6 +343,26 @@ json ServiceIngress::catalog(uint16_t vport) const {
     const auto it = services_.find(vport);
     if (it == services_.end() || !it->second.catalog) return json::object();
     return it->second.catalog->source;
+}
+
+StatusResult ServiceIngress::set_bridge_token(uint16_t vport, const std::string& token) {
+    StatusResult result;
+    if (vport == 0) {
+        result.http_status = 400;
+        result.error = "vport must be non-zero";
+        return result;
+    }
+    if (!valid_bridge_token(token)) {
+        result.http_status = 400;
+        result.error = "bridge token must be at most 256 printable ASCII characters without whitespace";
+        return result;
+    }
+    std::lock_guard lock(mutex_);
+    auto& slot = services_[vport].bridge_token;
+    wipe_string(slot);
+    slot = token;
+    result.ok = true;
+    return result;
 }
 
 ServiceIngress::BridgeTarget ServiceIngress::bridge_target(uint16_t vport, const std::string& target) {
@@ -438,6 +477,7 @@ void ServiceIngress::handle(uint16_t vport, const httplib::Request& req, httplib
         std::shared_ptr<MeshPortProxies> proxies;
         std::string host;
         uint16_t port = 0;
+        std::string bridge_token;
         std::optional<Source> source;
         {
             std::lock_guard lock(mutex_);
@@ -446,6 +486,7 @@ void ServiceIngress::handle(uint16_t vport, const httplib::Request& req, httplib
                 catalog = it->second.catalog;
                 host = it->second.host;
                 port = it->second.port;
+                bridge_token = it->second.bridge_token;
                 if (it->second.front_end) proxies = it->second.front_end->proxies;
                 // Only the netstack's bridge sockets are attributed. Any other
                 // loopback client of this port has no source.
@@ -518,6 +559,10 @@ void ServiceIngress::handle(uint16_t vport, const httplib::Request& req, httplib
         headers.emplace("X-Nexus-Peer-Permissions", permissions);
         headers.emplace("X-Nexus-Family", decision.family);
         headers.emplace("X-Nexus-Catalog-Version", std::to_string(catalog->version));
+        if (!bridge_token.empty()) {
+            headers.emplace("X-Nexus-Bridge-Token", bridge_token);
+            wipe_string(bridge_token);
+        }
         if (req.is_multipart_form_data()) {
             const auto [type, encoded] = multipart_body(req);
             headers.emplace("Content-Type", type);

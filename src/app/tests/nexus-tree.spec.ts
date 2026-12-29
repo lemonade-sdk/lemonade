@@ -108,10 +108,17 @@ test('nested branches stay aligned through collapse, growth, deep nesting and na
     fixture.branches[child.id] = { parent: child, children: [] };
     parent = child;
   }
-  await page.locator('.nexus-hierarchy').getByRole('button', { name: 'Refresh', exact: true }).click();
+  const refreshButton = page.locator('.nexus-hierarchy').getByRole('button', { name: 'Refresh', exact: true });
+  await refreshButton.click();
+  await expect(refreshButton).toBeEnabled();
   for (const name of ['Remote office', 'Team', 'Lab', ...Array.from({ length: 8 }, (_, i) => `Level ${i + 4}`)]) {
-    await row(name).click();
-    await row(name).press('ArrowRight');
+    const target = row(name);
+    await expect(target).toBeVisible();
+    if ((await target.getAttribute('aria-expanded')) !== 'true') {
+      await target.click();
+      await target.press('ArrowRight');
+    }
+    await expect(target).toHaveAttribute('aria-expanded', 'true');
   }
   await expect(row('Level 12')).toBeAttached();
   const level11 = (await row('Level 11').boundingBox())!;

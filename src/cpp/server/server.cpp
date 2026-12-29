@@ -301,8 +301,8 @@ Server::Server(std::shared_ptr<RuntimeConfig> config,
     nexus_manager_ = std::make_unique<NexusManager>(
         config_dir,
         [this](httplib::Server& server) { middleware_->install(server); },
-        [this](httplib::Server& server) {
-            middleware_->install(server, /*mesh_ingress=*/true);
+        [this](httplib::Server& server, const std::string& bridge_token) {
+            middleware_->install(server, /*mesh_ingress=*/true, bridge_token);
             // Mesh peers arrive on loopback, so the /internal/* control routes must not
             // exist on this listener rather than rely on an admin key that is usually unset.
             registry_->apply_without_internal(server);

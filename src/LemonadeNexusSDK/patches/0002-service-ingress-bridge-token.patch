@@ -1,0 +1,226 @@
+From f1c958f7923db2e0ee5a136d92e104997af90699 Mon Sep 17 00:00:00 2001
+From: geramyloveless <gloveless@jqluv.com>
+Date: Tue, 29 Dec 2026 13:28:16 -0800
+Subject: [PATCH] sdk: add per-service ingress bridge token
+ (X-Nexus-Bridge-Token)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add ServiceIngress::set_bridge_token(), LemonadeNexusClient::set_service_bridge_token(), and ln_mesh_service_set_bridge_token() so a local service behind the SDK ingress front end can authenticate the loopback bridge in constant time before trusting any X-Nexus-* header.
+
+Client-supplied X-Nexus-* headers are stripped before X-Nexus-Bridge-Token is injected. The token is validated (<= 256 printable non-whitespace ASCII bytes), never logged, and zeroized on overwrite or destruction.
+
+Validated with test_sdk_service_ingress (BridgeTokenIsInjectedAndForgedCopiesAreStripped, BridgeTokenIsValidatedAndAccepted, AnAllowedRequestReachesTheServiceWithTheTrustedHeaders, NullArgumentsAreRefused — 4/4 passed) and LemonadeNexusSDKShared build.
+---
+ .../LemonadeNexusSDK/LemonadeNexusClient.hpp  |  6 +++
+ .../LemonadeNexusSDK/ServiceIngress.hpp       | 10 +++++
+ .../include/LemonadeNexusSDK/lemonade_nexus.h | 10 +++++
+ projects/LemonadeNexusSDK/src/CApi.cpp        | 10 +++++
+ .../src/LemonadeNexusClient.cpp               |  4 ++
+ .../LemonadeNexusSDK/src/ServiceIngress.cpp   | 45 +++++++++++++++++++
+ 6 files changed, 85 insertions(+)
+
+diff --git a/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/LemonadeNexusClient.hpp b/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/LemonadeNexusClient.hpp
+index a38df44a..7f6ca839 100644
+--- a/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/LemonadeNexusClient.hpp
++++ b/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/LemonadeNexusClient.hpp
+@@ -845,6 +845,12 @@ public:
+     /// The catalog registered for `vport`, as given, or {} when none.
+     [[nodiscard]] nlohmann::json service_catalog(uint16_t vport) const;
+ 
++    /// Set a per-process secret sent in `X-Nexus-Bridge-Token` on every allowed
++    /// request forwarded by the ingress front end of `vport` (empty clears it).
++    /// Rejects vport 0, tokens longer than 256 bytes, or tokens with whitespace
++    /// or control characters (http_status 400). Never logged.
++    [[nodiscard]] StatusResult set_service_bridge_token(uint16_t vport, const std::string& token);
++
+     /// Callback type for ingress refusals.
+     using IngressDeniedCallback = ServiceIngress::DeniedCallback;
+ 
+diff --git a/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/ServiceIngress.hpp b/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/ServiceIngress.hpp
+index 3c496fab..af46126f 100644
+--- a/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/ServiceIngress.hpp
++++ b/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/ServiceIngress.hpp
+@@ -166,6 +166,15 @@ public:
+     /// The catalog of `vport` as registered, or {} when none.
+     [[nodiscard]] nlohmann::json catalog(uint16_t vport) const;
+ 
++    /// Set a per-process secret token sent in the `X-Nexus-Bridge-Token` header
++    /// on every allowed request forwarded for `vport` (empty clears it).
++    /// Client-supplied `X-Nexus-*` headers are always stripped first, so the
++    /// local service can verify in constant time that the request came from
++    /// this SDK ingress rather than another local process.
++    /// Rejects vport 0, tokens longer than 256 bytes, or tokens containing
++    /// whitespace/control characters (http_status 400). Never logged.
++    [[nodiscard]] StatusResult set_bridge_token(uint16_t vport, const std::string& token);
++
+     /// The bridge target for an exposure of `vport` to `target`. Without a
+     /// catalog, `target` itself. With a catalog, the front end of `vport`,
+     /// started on first use and kept across netstack restarts; `target` must
+@@ -200,6 +209,7 @@ private:
+         std::shared_ptr<const ServiceCatalog>  catalog;
+         std::string                            host;   // service target host; "" until exposed
+         uint16_t                               port{0};
++        std::string                            bridge_token;
+         std::unique_ptr<FrontEnd>              front_end;
+         std::unordered_map<uint16_t, Source>   sources;  // bridge port -> peer source
+     };
+diff --git a/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/lemonade_nexus.h b/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/lemonade_nexus.h
+index ea79a2ce..cef8ee9d 100644
+--- a/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/lemonade_nexus.h
++++ b/projects/LemonadeNexusSDK/include/LemonadeNexusSDK/lemonade_nexus.h
+@@ -1176,6 +1176,16 @@ ln_error_t ln_mesh_service_set_catalog(ln_client_t* client, uint16_t vport, cons
+  *  Thread-safe. */
+ ln_error_t ln_mesh_service_catalog(ln_client_t* client, uint16_t vport, char** out_json);
+ 
++/** Set a per-process secret sent in `X-Nexus-Bridge-Token` on every allowed
++ *  request forwarded by the ingress front end of `vport` ("" clears it).
++ *  Client-supplied `X-Nexus-*` headers are always stripped first, so the local
++ *  service can authenticate the SDK bridge in constant time before trusting
++ *  any `X-Nexus-*` header. Works before a join; never logged.
++ *  @return LN_OK; LN_ERR_NULL_ARG for a NULL argument; LN_ERR_REJECTED for
++ *          vport 0, tokens longer than 256 bytes, or tokens containing
++ *          whitespace/control characters. Thread-safe. */
++ln_error_t ln_mesh_service_set_bridge_token(ln_client_t* client, uint16_t vport, const char* token);
++
+ /** Called for every request an ingress front end refuses.
+  *  event_json: {kind ("denied" | "unregistered" | "unattributed"), vport,
+  *  peer_node_id, peer_key, peer_tunnel_ip, method, path, family, required
+diff --git a/projects/LemonadeNexusSDK/src/CApi.cpp b/projects/LemonadeNexusSDK/src/CApi.cpp
+index 93cdc377..81ac1fc8 100644
+--- a/projects/LemonadeNexusSDK/src/CApi.cpp
++++ b/projects/LemonadeNexusSDK/src/CApi.cpp
+@@ -1825,6 +1825,16 @@ ln_error_t ln_mesh_service_catalog(ln_client_t* client, uint16_t vport, char** o
+     }
+ }
+ 
++ln_error_t ln_mesh_service_set_bridge_token(ln_client_t* client, uint16_t vport, const char* token) {
++    if (!client || !token) return LN_ERR_NULL_ARG;
++    try {
++        const auto result = client->client.set_service_bridge_token(vport, token);
++        return result.ok ? LN_OK : LN_ERR_REJECTED;
++    } catch (...) {
++        return LN_ERR_INTERNAL;
++    }
++}
++
+ ln_error_t ln_mesh_open_egress(ln_client_t* client, const char* dst_ip,
+                                uint16_t dst_port, uint16_t* out_port) {
+     if (!client || !dst_ip || !out_port) return LN_ERR_NULL_ARG;
+diff --git a/projects/LemonadeNexusSDK/src/LemonadeNexusClient.cpp b/projects/LemonadeNexusSDK/src/LemonadeNexusClient.cpp
+index 3a5a54f5..1c4b9b7f 100644
+--- a/projects/LemonadeNexusSDK/src/LemonadeNexusClient.cpp
++++ b/projects/LemonadeNexusSDK/src/LemonadeNexusClient.cpp
+@@ -2233,6 +2233,10 @@ nlohmann::json LemonadeNexusClient::service_catalog(uint16_t vport) const {
+     return impl_->service_ingress.catalog(vport);
+ }
+ 
++StatusResult LemonadeNexusClient::set_service_bridge_token(uint16_t vport, const std::string& token) {
++    return impl_->service_ingress.set_bridge_token(vport, token);
++}
++
+ void LemonadeNexusClient::set_ingress_denied_callback(IngressDeniedCallback cb) {
+     impl_->service_ingress.set_denied_callback(std::move(cb));
+ }
+diff --git a/projects/LemonadeNexusSDK/src/ServiceIngress.cpp b/projects/LemonadeNexusSDK/src/ServiceIngress.cpp
+index 717bae2d..d33a619d 100644
+--- a/projects/LemonadeNexusSDK/src/ServiceIngress.cpp
++++ b/projects/LemonadeNexusSDK/src/ServiceIngress.cpp
+@@ -2,6 +2,7 @@
+ #include "MeshProxy.hpp"
+ 
+ #include <httplib.h>
++#include <sodium.h>
+ #include <spdlog/spdlog.h>
+ 
+ #include <algorithm>
+@@ -20,6 +21,21 @@ constexpr size_t kMaxMethods = 16;
+ constexpr size_t kMaxMethodLength = 16;
+ constexpr size_t kMaxPathLength = 1024;
+ constexpr size_t kMaxAppTextLength = 128;
++constexpr size_t kMaxBridgeTokenLength = 256;
++
++void wipe_string(std::string& value) {
++    if (!value.empty()) {
++        sodium_memzero(value.data(), value.size());
++        value.clear();
++    }
++}
++
++bool valid_bridge_token(std::string_view token) {
++    if (token.size() > kMaxBridgeTokenLength) return false;
++    return std::all_of(token.begin(), token.end(), [](unsigned char c) {
++        return c >= 0x21 && c <= 0x7e;
++    });
++}
+ 
+ std::string upper(std::string_view text) {
+     std::string result(text);
+@@ -297,6 +313,9 @@ ServiceIngress::ServiceIngress(PeerSource peers) : peers_(std::move(peers)) {}
+ 
+ ServiceIngress::~ServiceIngress() {
+     stop();
++    for (auto& [vport, service] : services_) {
++        wipe_string(service.bridge_token);
++    }
+     // No front end thread runs, so no callback runs either.
+ }
+ 
+@@ -326,6 +345,26 @@ json ServiceIngress::catalog(uint16_t vport) const {
+     return it->second.catalog->source;
+ }
+ 
++StatusResult ServiceIngress::set_bridge_token(uint16_t vport, const std::string& token) {
++    StatusResult result;
++    if (vport == 0) {
++        result.http_status = 400;
++        result.error = "vport must be non-zero";
++        return result;
++    }
++    if (!valid_bridge_token(token)) {
++        result.http_status = 400;
++        result.error = "bridge token must be at most 256 printable ASCII characters without whitespace";
++        return result;
++    }
++    std::lock_guard lock(mutex_);
++    auto& slot = services_[vport].bridge_token;
++    wipe_string(slot);
++    slot = token;
++    result.ok = true;
++    return result;
++}
++
+ ServiceIngress::BridgeTarget ServiceIngress::bridge_target(uint16_t vport, const std::string& target) {
+     BridgeTarget result;
+     std::lock_guard lock(mutex_);
+@@ -438,6 +477,7 @@ void ServiceIngress::handle(uint16_t vport, const httplib::Request& req, httplib
+         std::shared_ptr<MeshPortProxies> proxies;
+         std::string host;
+         uint16_t port = 0;
++        std::string bridge_token;
+         std::optional<Source> source;
+         {
+             std::lock_guard lock(mutex_);
+@@ -446,6 +486,7 @@ void ServiceIngress::handle(uint16_t vport, const httplib::Request& req, httplib
+                 catalog = it->second.catalog;
+                 host = it->second.host;
+                 port = it->second.port;
++                bridge_token = it->second.bridge_token;
+                 if (it->second.front_end) proxies = it->second.front_end->proxies;
+                 // Only the netstack's bridge sockets are attributed. Any other
+                 // loopback client of this port has no source.
+@@ -518,6 +559,10 @@ void ServiceIngress::handle(uint16_t vport, const httplib::Request& req, httplib
+         headers.emplace("X-Nexus-Peer-Permissions", permissions);
+         headers.emplace("X-Nexus-Family", decision.family);
+         headers.emplace("X-Nexus-Catalog-Version", std::to_string(catalog->version));
++        if (!bridge_token.empty()) {
++            headers.emplace("X-Nexus-Bridge-Token", bridge_token);
++            wipe_string(bridge_token);
++        }
+         if (req.is_multipart_form_data()) {
+             const auto [type, encoded] = multipart_body(req);
+             headers.emplace("Content-Type", type);
+-- 
+2.51.0
+

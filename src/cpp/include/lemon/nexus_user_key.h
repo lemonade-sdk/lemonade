@@ -3,7 +3,9 @@
 #include <cstdlib>
 #include <nlohmann/json.hpp>
 #include <string>
+#if defined(LEMONADE_ENABLE_NEXUS) && LEMONADE_ENABLE_NEXUS
 #include <LemonadeNexusSDK/lemonade_nexus.h>
+#endif
 
 #include "lemon/nexus_wire.h"
 
@@ -50,6 +52,7 @@ inline int controller_port(const nlohmann::json& status) {
     return port >= 1 && port <= kMaxPort ? static_cast<int>(port) : 0;
 }
 
+#if defined(LEMONADE_ENABLE_NEXUS) && LEMONADE_ENABLE_NEXUS
 inline std::string store_failure_text(int code) {
     switch (code) {
     case LN_ERR_NOT_FOUND: return kMsgNoStoredKey;
@@ -59,6 +62,7 @@ inline std::string store_failure_text(int code) {
     default: return kMsgStoreFailed + std::to_string(code) + ")";
     }
 }
+#endif
 
 }
 }

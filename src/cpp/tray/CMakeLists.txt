@@ -170,7 +170,9 @@ endfunction()
 # cmake/NexusSDK.cmake defines the imported target after this directory and adds the
 # runtime copy dependency and rpath for every target in its list, lemonade-tray included.
 function(apply_tray_nexus_sdk target_name)
-    target_link_libraries(${target_name} PRIVATE lemonade-nexus-sdk)
+    if(LEMONADE_ENABLE_NEXUS)
+        target_link_libraries(${target_name} PRIVATE lemonade-nexus-sdk)
+    endif()
 endfunction()
 
 # ============================================================

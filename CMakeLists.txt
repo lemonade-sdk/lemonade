@@ -34,11 +34,18 @@ set(LEMONADE_MSI_VERSION
 message(STATUS "Lemonade version: ${PROJECT_VERSION}")
 
 include(CTest)
-include(${CMAKE_SOURCE_DIR}/cmake/NexusRustToolchain.cmake)
-if(NOT _nexus_toolchain_found)
-    message(FATAL_ERROR "The Nexus client SDK requires Cargo 1.85 or newer, in PATH or as "
-        "/usr/lib/rust-1.*/bin/cargo. Install Rust with rustup or the cargo-1.85 package, "
-        "or set LEMONADE_CARGO_EXECUTABLE.")
+option(LEMONADE_ENABLE_NEXUS "Build with Lemonade Nexus mesh support (requires Cargo >= 1.85, libsodium, and spdlog)" ON)
+if(LEMONADE_ENABLE_NEXUS)
+    add_compile_definitions(LEMONADE_ENABLE_NEXUS=1)
+    include(${CMAKE_SOURCE_DIR}/cmake/NexusRustToolchain.cmake)
+    if(NOT _nexus_toolchain_found)
+        message(FATAL_ERROR "The Nexus client SDK requires Cargo 1.85 or newer, in PATH or as "
+            "/usr/lib/rust-1.*/bin/cargo. Install Rust with rustup or the cargo-1.85 package, "
+            "or set LEMONADE_CARGO_EXECUTABLE (or pass -DLEMONADE_ENABLE_NEXUS=OFF).")
+    endif()
+else()
+    add_compile_definitions(LEMONADE_ENABLE_NEXUS=0)
+    message(STATUS "Lemonade Nexus support disabled (-DLEMONADE_ENABLE_NEXUS=OFF)")
 endif()
 
 # Aggregate build target for the C++ tests selected by packaging CI.
@@ -2379,7 +2386,9 @@ if(UNIX AND NOT APPLE)
     include(CPack)
 endif()
 
-include(cmake/NexusSDK.cmake)
+if(LEMONADE_ENABLE_NEXUS)
+    include(cmake/NexusSDK.cmake)
+endif()
 
 # ============================================================
 # Embeddable Archive Target (Cross-Platform)
@@ -2428,7 +2437,10 @@ else()
         "${EMBEDDABLE_DIR_NAME}")
 endif()
 
-set(_embeddable_nexus_runtime COMMAND ${CMAKE_COMMAND} -E copy "${LEMONADE_NEXUS_RUNTIME}" "${EMBEDDABLE_STAGING_DIR}/")
+set(_embeddable_nexus_runtime)
+if(LEMONADE_ENABLE_NEXUS)
+    set(_embeddable_nexus_runtime COMMAND ${CMAKE_COMMAND} -E copy "${LEMONADE_NEXUS_RUNTIME}" "${EMBEDDABLE_STAGING_DIR}/")
+endif()
 set(EMBEDDABLE_HIP_PROBE_COPY)
 set(EMBEDDABLE_EXTRA_DEPENDS)
 if(TARGET lemonade-hip-probe)
@@ -4587,7 +4599,7 @@ if(BUILD_TESTING AND EXISTS "${_MODEL_SYNC_TEST_SRC}")
 endif()
 
 set(_NEXUS_MANAGER_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_nexus_manager.cpp")
-if(BUILD_TESTING AND EXISTS "${_NEXUS_MANAGER_TEST_SRC}")
+if(BUILD_TESTING AND LEMONADE_ENABLE_NEXUS AND EXISTS "${_NEXUS_MANAGER_TEST_SRC}")
     add_executable(test_nexus_manager test/cpp/test_nexus_manager.cpp)
     target_link_libraries(test_nexus_manager PRIVATE lemonade-server-core)
     add_cpp_ci_test(NexusManagerTest CI ON COMMAND test_nexus_manager)

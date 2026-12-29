@@ -26,9 +26,10 @@ public:
     // the active job holds the router's exclusive slot, which an unload waits for.
     void shutdown();
 
-    std::string create(const std::string& name, std::vector<StepRecord> steps, json inputs);
+    std::string create(const std::string& name, std::vector<StepRecord> steps, json inputs, bool mesh_peer = false);
     json list() const;
     std::optional<Job> get(const std::string& id) const;
+    bool is_mesh_peer(const std::string& id) const;
     bool pause(const std::string& id);
     bool interrupt(const std::string& id);
     bool resume(const std::string& id);

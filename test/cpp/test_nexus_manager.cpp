@@ -81,6 +81,10 @@ void listener_policy(httplib::Server& server) {
     });
 }
 
+void ingress_listener_policy(httplib::Server& server, const std::string&) {
+    listener_policy(server);
+}
+
 void set_environment(const char* name, const std::string& value) {
 #ifdef _WIN32
     _putenv_s(name, value.c_str());
@@ -91,12 +95,14 @@ void set_environment(const char* name, const std::string& value) {
 
 void check_route_access(const std::function<void(bool, const char*)>& check) {
     using lemon::NexusListener;
-    const auto route = [](NexusListener listener, const std::string& address, Operation operation,
-                          const httplib::Headers& headers = httplib::Headers{}) {
+    const std::string kTestBridgeToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const auto route = [&](NexusListener listener, const std::string& address, Operation operation,
+                           const httplib::Headers& headers = httplib::Headers{}) {
         httplib::Request req;
         req.remote_addr = address;
         req.headers = headers;
-        return access::route_access(listener, req, operation);
+        return access::route_access(listener, req, operation,
+                                    listener == NexusListener::MeshIngress ? kTestBridgeToken : std::string{});
     };
     check(access::constant_time_equals("secret", "secret"), "Equal secrets match");
     check(!access::constant_time_equals("secre", "secret") && !access::constant_time_equals("secrets", "secret"), "Length differences never match");
@@ -126,8 +132,16 @@ void check_route_access(const std::function<void(bool, const char*)>& check) {
             if (!permissions.empty()) permissions += ',';
             permissions += name.get<std::string>();
         }
-        const httplib::Headers identity = {{"X-Nexus-Peer-Node", "caller"}, {"X-Nexus-Peer-Key", "ed25519:caller"},
+        const httplib::Headers forged_no_token = {{"X-Nexus-Peer-Node", "caller"}, {"X-Nexus-Peer-Key", "ed25519:caller"},
             {"X-Nexus-Peer-Permissions", permissions}, {"X-Nexus-Family", "management"}, {"X-Nexus-Catalog-Version", "2"}};
+        check(route(NexusListener::MeshIngress, "127.0.0.1", Operation::Status, forged_no_token).first == 403,
+              "Mesh ingress rejects forged headers without bridge token");
+        httplib::Headers forged_bad_token = forged_no_token;
+        forged_bad_token.emplace("X-Nexus-Bridge-Token", "wrong-token");
+        check(route(NexusListener::MeshIngress, "127.0.0.1", Operation::Status, forged_bad_token).first == 403,
+              "Mesh ingress rejects forged headers with wrong bridge token");
+        httplib::Headers identity = forged_no_token;
+        identity.emplace("X-Nexus-Bridge-Token", kTestBridgeToken);
         for (const auto op : {Operation::Status, Operation::Members, Operation::MembersRole, Operation::TreePermissions,
                               Operation::TreeMove, Operation::Invites, Operation::RoutePermissions}) {
             check(route(NexusListener::MeshIngress, "127.0.0.1", op, identity).first == (role == Role::Administrator ? 0 : 403),
@@ -139,6 +153,25 @@ void check_route_access(const std::function<void(bool, const char*)>& check) {
             check(route(NexusListener::MeshIngress, "127.0.0.1", op, identity).first == 403,
                   "Even an administrator cannot remotely control local identity, lifecycle or relay");
         }
+    }
+    // Verify peer_allows_family blocks MCP escalation across route families.
+    {
+        httplib::Request mcp_only;
+        mcp_only.headers.emplace("X-Nexus-Peer-Node", "mod-peer");
+        mcp_only.headers.emplace("X-Nexus-Family", "mcp");
+        mcp_only.headers.emplace("X-Nexus-Peer-Permissions", "connect_private,svc:mcp");
+        access::set_request_peer(mcp_only);
+        check(access::peer_allows_family(lemon::RouteFamily::Mcp), "MCP-only peer allows MCP family");
+        check(!access::peer_allows_family(lemon::RouteFamily::Backends), "MCP-only peer cannot escalate to backends");
+        check(!access::peer_allows_family(lemon::RouteFamily::ModelsManage), "MCP-only peer cannot escalate to models_manage");
+        httplib::Request admin_peer;
+        admin_peer.headers.emplace("X-Nexus-Peer-Node", "admin-peer");
+        admin_peer.headers.emplace("X-Nexus-Family", "mcp");
+        admin_peer.headers.emplace("X-Nexus-Peer-Permissions", "admin");
+        access::set_request_peer(admin_peer);
+        check(access::peer_allows_family(lemon::RouteFamily::Backends), "Admin peer allows backends via MCP");
+        access::accept_peer_headers(admin_peer, false);
+        check(!access::request_from_mesh_peer(), "accept_peer_headers clears peer context");
     }
     check(route(NexusListener::MeshIngress, "127.0.0.1", Operation::Members).first == 403, "Missing caller identity is refused");
     check(route(NexusListener::Public, "127.0.0.1", Operation::Relay).first == 0, "Local operators retain the relay");
@@ -732,20 +765,34 @@ void check_peer_headers(const std::function<void(bool, const char*)>& check) {
     httplib::Request mesh;
     mesh.headers = spoofed;
     access::accept_peer_headers(mesh, true);
-    check(mesh.get_header_value("X-Nexus-Peer-Node") == "node-a" && access::request_peer().node_id == "node-a" &&
+    check(mesh.get_header_value("X-Nexus-Peer-Node") == "node-a" && !access::request_from_mesh_peer(),
+          "The mesh ingress listener keeps the headers until the bridge token is verified");
+    access::set_request_peer(mesh);
+    check(access::request_peer().node_id == "node-a" &&
           access::request_peer().family == RouteFamily::Inference && access::request_from_mesh_peer(),
-          "The mesh ingress listener keeps the headers and records the peer");
+          "Verified mesh ingress requests record the attributed peer");
     httplib::Request unknown_family;
     unknown_family.headers = {{"X-Nexus-Peer-Node", "node-a"}, {"X-Nexus-Family", "inference_extra"}};
     access::accept_peer_headers(unknown_family, true);
+    access::set_request_peer(unknown_family);
     check(access::request_peer().node_id == "node-a" && !access::request_peer().family.has_value(), "A family lemond does not know records no family");
     httplib::Request plain;
     access::accept_peer_headers(plain, false);
     check(access::request_peer().node_id.empty() && !access::request_peer().family.has_value(), "The next request clears the peer");
 
-    const auto install = [](httplib::Server& server, bool mesh_ingress) {
-        server.set_pre_routing_handler([mesh_ingress](const httplib::Request& req, httplib::Response&) {
+    const std::string bridge_token = "peer-headers-bridge-secret";
+    const auto install = [&](httplib::Server& server, bool mesh_ingress) {
+        server.set_pre_routing_handler([mesh_ingress, bridge_token](const httplib::Request& req, httplib::Response& res) {
             access::accept_peer_headers(const_cast<httplib::Request&>(req), mesh_ingress);
+            if (mesh_ingress) {
+                const auto denied = access::mesh_request_access(req, false, bridge_token);
+                if (denied.first != 0) {
+                    res.status = denied.first;
+                    res.set_content(denied.second, "text/plain");
+                    return httplib::Server::HandlerResponse::Handled;
+                }
+                access::set_request_peer(req);
+            }
             return httplib::Server::HandlerResponse::Unhandled;
         });
         server.Get("/echo", [](const httplib::Request& req, httplib::Response& res) {
@@ -770,9 +817,16 @@ void check_peer_headers(const std::function<void(bool, const char*)>& check) {
     std::thread ingress_worker([&] { ingress.listen_after_bind(); });
     ingress.wait_until_ready();
     httplib::Client peer("127.0.0.1", ingress_port);
-    auto attributed = peer.Get("/echo", spoofed);
+    auto unauthenticated = peer.Get("/echo", spoofed);
+    check(unauthenticated && unauthenticated->status == 403,
+          "Mesh ingress rejects spoofed peer headers without the bridge token");
+    httplib::Headers bridged = spoofed;
+    bridged.emplace(access::kBridgeTokenHeader, bridge_token);
+    bridged.erase("X-Nexus-Peer-Permissions");
+    bridged.emplace("X-Nexus-Peer-Permissions", "read,connect_private,svc:inference");
+    auto attributed = peer.Get("/echo", bridged);
     check(attributed && attributed->status == 200 && json::parse(attributed->body) == json({{"header", "node-a"}, {"peer", "node-a"}, {"family", "inference"}}),
-          "Routes on the mesh ingress listener see the peer the SDK attributed");
+          "Routes on the mesh ingress listener see the peer the SDK attributed after bridge verification");
     ingress.stop(); ingress_worker.join();
 }
 
@@ -793,7 +847,7 @@ void check_startup_enable_retry(const std::filesystem::path& root, const std::fu
         return started(manager);
     };
     set_environment("LEMONADE_NEXUS_PORT", "70000");
-    lemon::NexusManager manager(saved_enabled("startup-retry").string(), listener_policy, listener_policy, 0, nullptr, kSystemRole);
+    lemon::NexusManager manager(saved_enabled("startup-retry").string(), listener_policy, ingress_listener_policy, 0, nullptr, kSystemRole);
     const auto failed = manager.status();
     check(failed.at("enabled") == true && failed.at("mesh_up") == false && !started(manager) &&
           failed.value("error", std::string()).find("server port") != std::string::npos,
@@ -805,7 +859,7 @@ void check_startup_enable_retry(const std::filesystem::path& root, const std::fu
     manager.stop();
 
     set_environment("LEMONADE_NEXUS_PORT", "70000");
-    lemon::NexusManager withdrawn(saved_enabled("startup-retry-disabled").string(), listener_policy, listener_policy, 0, nullptr, kSystemRole);
+    lemon::NexusManager withdrawn(saved_enabled("startup-retry-disabled").string(), listener_policy, ingress_listener_policy, 0, nullptr, kSystemRole);
     withdrawn.disable();
     set_environment("LEMONADE_NEXUS_PORT", "9");
     check(!wait_for_start(withdrawn, std::chrono::seconds(7)) && withdrawn.status().at("enabled") == false,
@@ -817,7 +871,7 @@ void check_status_fields(const std::filesystem::path& root, const std::function<
     lemon::ServerContext ctx;
     lemon::RouteRegistry registry;
     registry.add(stub(ctx, "test.chat", "chat/completions", lemon::Prefixes::Quad, {"POST"}), lemon::RouteFamily::Inference);
-    lemon::NexusManager manager((root / "status").string(), listener_policy, listener_policy, 0,
+    lemon::NexusManager manager((root / "status").string(), listener_policy, ingress_listener_policy, 0,
         access::service_catalog(registry.list(), "2026.46.3"), kSystemRole);
     const auto status = manager.status();
     check(status.at("catalog_version") == 202604600300ULL + access::kCatalogRevision, "Status reports the catalog version");
@@ -831,11 +885,11 @@ void check_status_fields(const std::filesystem::path& root, const std::function<
     // Accounts from before `joined` was recorded always joined on their first unlock.
     std::filesystem::create_directories(root / "status-legacy" / "nexus");
     { std::ofstream legacy(root / "status-legacy" / "nexus" / "account.json"); legacy << R"({"unlock":"device_key","device_name":"Old laptop"})"; }
-    lemon::NexusManager migrated((root / "status-legacy").string(), listener_policy, listener_policy, 0, nullptr, kSystemRole);
+    lemon::NexusManager migrated((root / "status-legacy").string(), listener_policy, ingress_listener_policy, 0, nullptr, kSystemRole);
     check(migrated.enable(enable_error), "The migrated manager enables");
     check(migrated.status().at("has_network") == true, "A device-key account from an older lemond counts as joined");
     migrated.stop();
-    lemon::NexusManager bare((root / "status-bare").string(), listener_policy, listener_policy, 0, nullptr, kSystemRole);
+    lemon::NexusManager bare((root / "status-bare").string(), listener_policy, ingress_listener_policy, 0, nullptr, kSystemRole);
     const auto bare_status = bare.status();
     check(bare_status.at("catalog_version") == 0 && bare_status.at("route_policy") == "unavailable" &&
           bare_status.at("app") == json({{"name", "lemonade"}, {"version", LEMON_VERSION_STRING}}), "Without a catalog the route policy is unavailable");
@@ -903,11 +957,17 @@ void check_private_management(const std::filesystem::path& root, const std::func
         lemon::RouteRegistry registry;
         lemon::RequestMiddleware policy(&config, &registry);
         const auto install = [&](httplib::Server& server) { policy.install(server); };
+        const auto install_mesh = [&](httplib::Server& server, const std::string& token) {
+            policy.install(server, true, token);
+        };
         const auto ok = [](const auto&, auto& res) { res.set_content("{}", "application/json"); };
         lemon::NexusManager manager((root / (*key ? "private-access-keyed" : "private-access-unkeyed")).string(),
-                                   install, install, 0, nullptr, kSystemRole,
+                                   install, install_mesh, 0, nullptr, kSystemRole,
                                    [&](httplib::Server& local) { local.Get("/api/v1/models", ok); },
                                    access::route_permissions(registry.list()));
+        check(manager.ingress_port() == 0, "Mesh ingress listener is not bound while Nexus is disabled");
+        const std::string valid_admin_hdr = "Authorization: Bearer private-admin-key\r\n";
+        const std::string valid_api_hdr = *key ? "Authorization: Bearer private-test-key\r\n" : valid_admin_hdr;
         const int controller_port = std::stoi(manager.status().at("controller_url").get<std::string>().substr(std::string(lemon::nexus_user_key::kLoopbackUrlPrefix).size()));
         httplib::Client local_selection("127.0.0.1", controller_port);
         const auto local_models = local_selection.Get("/api/v1/models");
@@ -925,59 +985,79 @@ void check_private_management(const std::filesystem::path& root, const std::func
         server.Post("/mcp", ok);
         for (const auto* address : {"10.0.0.0", "10.255.255.255", "172.16.0.0", "172.31.255.255",
                                     "192.168.0.0", "192.168.255.255", "::ffff:192.168.1.2", "::FFFF:ac10:1"}) {
-            for (const auto* headers : {"", "Authorization: Bearer stale-key\r\n", "Authorization: Bearer private-admin-key\r\n"}) {
-                const auto status = server.request(address, "GET", "/v1/nexus/status", "", headers);
-                check(status.status == 200 && json::parse(status.body).contains("controller_url"),
-                      "A local-network client discovers Nexus without an API key and gets the public port as its controller");
+            for (const auto* bad_headers : {"", "Authorization: Bearer stale-key\r\n"}) {
+                check(server.request(address, "GET", "/v1/nexus/status", "", bad_headers).status == 401,
+                      "RFC 1918 Nexus status requires configured API/admin key");
                 for (const auto* operation : {"enable", "device", "passkey/register", "key/unlock", "account/delete"}) {
-                    check(server.request(address, "POST", std::string(access::kNexusPrefix) + operation, "[]", headers).status == 400,
-                          "Local-network Nexus setup on the public port reaches body validation without an API key");
+                    check(server.request(address, "POST", std::string(access::kNexusPrefix) + operation, "[]", bad_headers).status == 401,
+                          "RFC 1918 Nexus setup requires configured admin key");
                 }
-                check(server.request(address, "POST", "/v1/nexus/peers/gpu/api/v1/chat/completions", "{}", headers).status != 403,
-                      "A local-network client keeps the relay");
+                check(server.request(address, "POST", "/v1/nexus/peers/gpu/api/v1/chat/completions", "{}", bad_headers).status == 401,
+                      "RFC 1918 Nexus relay requires configured API/admin key");
+            }
+            const auto status = server.request(address, "GET", "/v1/nexus/status", "", valid_admin_hdr);
+            check(status.status == 200 && json::parse(status.body).contains("controller_url"),
+                  "Authenticated RFC 1918 client discovers Nexus and gets the public port as its controller");
+            for (const auto* operation : {"enable", "device", "passkey/register", "key/unlock", "account/delete"}) {
+                check(server.request(address, "POST", std::string(access::kNexusPrefix) + operation, "[]", valid_admin_hdr).status == 400,
+                      "Authenticated RFC 1918 Nexus setup reaches body validation");
+            }
+            check(server.request(address, "POST", "/v1/nexus/peers/gpu/api/v1/chat/completions", "{}", valid_api_hdr).status == 409,
+                  "Authenticated RFC 1918 client reaches the relay (409 while mesh is disabled)");
+            if (*key) {
+                check(server.request(address, "POST", "/v1/nexus/account/delete", "[]", valid_api_hdr).status == 401,
+                      "Non-admin API key cannot run Nexus control operations when admin key is separate");
             }
             for (const auto* retired : {"/api/v0/nexus/status", "/api/v1/nexus/status", "/v0/nexus/status", "/api/nexus/status"}) {
                 check(server.request(address, "GET", retired).status == (*key ? 401 : 404),
                       "Retired Nexus route prefixes are not served and get no local-network exemption");
             }
         }
-        check(server.request("192.168.1.2", "GET", "/v1/nexus/status", "", "Origin: https://untrusted.example\r\n").status == 403,
+        check(server.request("192.168.1.2", "GET", "/v1/nexus/status", "", valid_admin_hdr + "Origin: https://untrusted.example\r\n").status == 403,
               "Local-network management still checks the browser origin");
         for (const auto* address : {"9.255.255.255", "11.0.0.0", "172.15.255.255", "172.32.0.0",
                                     "192.167.255.255", "192.169.0.0", "100.64.0.1", "169.254.1.2", "203.0.113.1",
                                     "fc00::1", "2001:db8::1", "::ffff:203.0.113.1", "", "10.1.2.3.invalid"}) {
-            check(server.request(address, "GET", "/v1/nexus/status").status == 403,
-                  "Public remote Nexus requests require the authenticated mesh");
+            check(server.request(address, "GET", "/v1/nexus/status", "", valid_admin_hdr).status == 403,
+                  "Public remote Nexus requests require the authenticated mesh even with an API key");
             check(server.request(address, "GET", "/v1/nexus/status", "",
-                                 "X-Forwarded-For: 10.1.2.3\r\nForwarded: for=10.1.2.3\r\nX-Real-IP: 10.1.2.3\r\n").status == 403,
+                                 valid_admin_hdr + "X-Forwarded-For: 10.1.2.3\r\nForwarded: for=10.1.2.3\r\nX-Real-IP: 10.1.2.3\r\n").status == 403,
                   "Forwarded headers cannot grant local operator access");
         }
         for (const auto* path : {"/api/v1/models", "/v1/nexus-other/status"}) {
             check(server.request("192.168.1.2", "GET", path).status == (*key ? 401 : 200),
-                  "Private-network exemption is limited to Nexus routes");
+                  "API routes enforce LEMONADE_API_KEY");
         }
         check(server.request("192.168.1.2", "POST", "/mcp", "{}").status == (*key ? 401 : 200),
-              "Private Nexus access does not bypass MCP authentication");
+              "MCP enforces LEMONADE_API_KEY");
         check(server.request("192.168.1.2", "GET", "/internal/config").status == 401,
-              "Private Nexus access does not bypass the internal admin key");
+              "Internal routes enforce LEMONADE_ADMIN_API_KEY");
         RequestServer management;
         install(management);
         manager.register_routes(management, lemon::NexusListener::Management);
-        const auto routes = management.request("127.0.0.1", "GET", "/v1/nexus/route-permissions");
+        check(management.request("127.0.0.1", "GET", "/v1/nexus/route-permissions").status == 401,
+              "Local route metadata enforces configured admin key");
+        const auto routes = management.request("127.0.0.1", "GET", "/v1/nexus/route-permissions", "", valid_admin_hdr);
         check(routes.status == 200 && json::parse(routes.body).at("roles").size() == 3 &&
-            json::parse(routes.body).contains("route_policy"), "Local route metadata requires no API key");
-        check(server.request("203.0.113.1", "GET", "/v1/nexus/route-permissions", "", "Authorization: Bearer private-admin-key\r\n").status == 403,
+            json::parse(routes.body).contains("route_policy"), "Authenticated local route metadata succeeds");
+        check(server.request("203.0.113.1", "GET", "/v1/nexus/route-permissions", "", valid_admin_hdr).status == 403,
             "The route metadata endpoint grants no API-key bypass to a public client");
         for (const auto* address : {"127.0.0.1", "::1", "::ffff:127.0.0.1"}) {
-            for (const auto* headers : {"", "Authorization: Bearer stale-key\r\n"}) {
-                const auto status = server.request(address, "GET", "/v1/nexus/status", "", headers);
-                check(status.status == 200 && json::parse(status.body).contains("controller_url"),
-                      "Local Nexus discovery needs no API key and returns its controller");
-                check(server.request(address, "POST", "/v1/nexus/enable", "[]", headers).status == 400,
-                      "Local Nexus setup on the public port reaches body validation without an API key");
-                check(management.request(address, "POST", "/v1/nexus/enable", "[]", headers).status == 400,
-                      "The local Nexus controller reaches body validation without an API key");
+            for (const auto* bad_headers : {"", "Authorization: Bearer stale-key\r\n"}) {
+                check(server.request(address, "GET", "/v1/nexus/status", "", bad_headers).status == 401,
+                      "Loopback Nexus discovery enforces configured API/admin key");
+                check(server.request(address, "POST", "/v1/nexus/enable", "[]", bad_headers).status == 401,
+                      "Loopback Nexus setup enforces configured admin key");
+                check(management.request(address, "POST", "/v1/nexus/enable", "[]", bad_headers).status == 401,
+                      "Local Nexus controller enforces configured admin key");
             }
+            const auto status = server.request(address, "GET", "/v1/nexus/status", "", valid_admin_hdr);
+            check(status.status == 200 && json::parse(status.body).contains("controller_url"),
+                  "Authenticated loopback Nexus discovery returns its controller");
+            check(server.request(address, "POST", "/v1/nexus/enable", "[]", valid_admin_hdr).status == 400,
+                  "Authenticated loopback Nexus setup reaches body validation");
+            check(management.request(address, "POST", "/v1/nexus/enable", "[]", valid_admin_hdr).status == 400,
+                  "Authenticated local Nexus controller reaches body validation");
             for (const auto* retired : {"/api/v0/nexus/status", "/api/v1/nexus/status", "/v0/nexus/status", "/api/nexus/status"}) {
                 check(server.request(address, "GET", retired).status == (*key ? 401 : 404),
                       "Retired Nexus route prefixes are not served and get no loopback exemption");
@@ -988,72 +1068,114 @@ void check_private_management(const std::filesystem::path& root, const std::func
                   "Local Nexus access does not exempt MCP");
             check(server.request(address, "GET", "/internal/config").status == 401,
                   "Local Nexus access does not exempt the internal admin key");
-            check(server.request(address, "GET", "/v1/nexus/status", "", "Origin: https://untrusted.example\r\n").status == 403,
+            check(server.request(address, "GET", "/v1/nexus/status", "", valid_admin_hdr + "Origin: https://untrusted.example\r\n").status == 403,
                   "Local Nexus access still validates browser origins");
         }
         check(!manager.status().at("enabled"), "Malformed local-network setup requests leave Nexus disabled");
         RequestServer mesh;
-        policy.install(mesh, true);
+        const std::string bridge_token = manager.ingress_bridge_token();
+        policy.install(mesh, true, bridge_token);
         manager.register_routes(mesh, lemon::NexusListener::MeshIngress);
         for (const auto* address : {"127.0.0.1", "192.168.1.2"}) {
             check(mesh.request(address, "GET", "/v1/nexus/status").status == 403,
-                  "Mesh ingress never receives the private-network API-key exemption");
-            check(mesh.request(address, "GET", "/v1/nexus/status", "", "Authorization: Bearer private-admin-key\r\n").status == 403,
-                  "Mesh ingress refuses management regardless of the source address");
+                  "Mesh ingress refuses unattributed requests");
+            check(mesh.request(address, "GET", "/v1/nexus/status", "", valid_admin_hdr).status == 403,
+                  "Mesh ingress refuses management without bridge token and peer attribution");
         }
         mesh.Get("/api/v1/models", ok);
         mesh.Post("/mcp", ok);
-        const auto attributed = [](const std::string& permissions, const std::string& family) {
+        const auto forged_attributed = [](const std::string& permissions, const std::string& family) {
             return "X-Nexus-Peer-Node: caller\r\nX-Nexus-Peer-Key: ed25519:caller\r\nX-Nexus-Catalog-Version: 2\r\n" +
                 std::string("X-Nexus-Peer-Permissions: ") + permissions + "\r\nX-Nexus-Family: " + family + "\r\n";
         };
+        const auto attributed = [&](const std::string& permissions, const std::string& family) {
+            return forged_attributed(permissions, family) + "X-Nexus-Bridge-Token: " + bridge_token + "\r\n";
+        };
+        // Forged X-Nexus-* headers from another local process must be rejected even with a valid API key.
+        check(mesh.request("127.0.0.1", "GET", "/api/v1/models", "", forged_attributed("admin", "inference") + valid_admin_hdr).status == 403,
+              "Mesh ingress rejects forged peer headers missing X-Nexus-Bridge-Token");
+        check(mesh.request("127.0.0.1", "GET", "/api/v1/models", "",
+                           forged_attributed("admin", "inference") + "X-Nexus-Bridge-Token: wrong-token\r\n" + valid_admin_hdr).status == 403,
+              "Mesh ingress rejects forged peer headers with wrong X-Nexus-Bridge-Token");
         for (const auto role : access::kRoles) {
             std::string permissions;
             for (const auto& name : access::role_permissions(role)) {
                 if (!permissions.empty()) permissions += ',';
                 permissions += name.get<std::string>();
             }
-            for (const auto* authorization : {"", "Authorization: Bearer stale-key\r\n"}) {
-                const auto identity = attributed(permissions, "management") + authorization;
-                const auto status = mesh.request("127.0.0.1", "GET", "/v1/nexus/status", "", identity);
-                const auto routes = mesh.request("127.0.0.1", "GET", "/v1/nexus/route-permissions", "", identity);
-                check(routes.status == (role == Role::Administrator ? 200 : 403),
-                    "Only an attributed mesh administrator can read the route metadata remotely");
-                if (routes.status == 200) {
-                    const auto route_data = json::parse(routes.body);
-                    for (const auto& route : route_data.at("routes")) {
-                        for (const auto& item : route.at("paths")) {
-                            auto path = item.get<std::string>();
-                            const auto parameter = path.find("{node_id}");
-                            if (parameter != std::string::npos) path.replace(parameter, 9, "test-node");
-                            check(mesh.request("127.0.0.1", route.at("method"), path, "[]", identity).status == 400,
-                                "Every advertised Nexus method, path template and alias reaches the registered handler");
-                        }
+            // Without valid API/admin key, mesh ingress enforces LEMONADE_API_KEY / LEMONADE_ADMIN_API_KEY.
+            if (*key) {
+                check(mesh.request("127.0.0.1", "GET", "/api/v1/models", "", attributed(permissions, "inference")).status == 401,
+                      "Mesh ingress enforces LEMONADE_API_KEY on inference");
+                check(mesh.request("127.0.0.1", "POST", "/mcp", "{}", attributed(permissions, "mcp")).status ==
+                      (role == Role::User ? 403 : 401),
+                      "Mesh ingress enforces LEMONADE_API_KEY on MCP after checking role permissions");
+            }
+            check(mesh.request("127.0.0.1", "GET", "/v1/nexus/status", "", attributed(permissions, "management")).status ==
+                  (role == Role::Administrator ? 401 : 403),
+                  "Mesh ingress enforces configured API/admin key on Nexus status");
+            // With valid Authorization, authorized roles succeed.
+            const auto identity = attributed(permissions, "management") + valid_admin_hdr;
+            const auto status = mesh.request("127.0.0.1", "GET", "/v1/nexus/status", "", identity);
+            const auto routes = mesh.request("127.0.0.1", "GET", "/v1/nexus/route-permissions", "", identity);
+            check(routes.status == (role == Role::Administrator ? 200 : 403),
+                "Only an attributed mesh administrator can read the route metadata remotely");
+            if (routes.status == 200) {
+                const auto route_data = json::parse(routes.body);
+                for (const auto& route : route_data.at("routes")) {
+                    for (const auto& item : route.at("paths")) {
+                        auto path = item.get<std::string>();
+                        const auto parameter = path.find("{node_id}");
+                        if (parameter != std::string::npos) path.replace(parameter, 9, "test-node");
+                        check(mesh.request("127.0.0.1", route.at("method"), path, "[]", identity).status == 400,
+                            "Every advertised Nexus method, path template and alias reaches the registered handler");
                     }
                 }
-                check(status.status == (role == Role::Administrator ? 200 : 403),
-                      "Real middleware permits only SDK-attributed administrators to read Nexus status without an API key");
-                if (status.status == 200) check(!json::parse(status.body).contains("controller_url"), "Remote status hides the local controller");
-                check(mesh.request("127.0.0.1", "GET", "/api/v1/models", "", attributed(permissions, "inference") + authorization).status == 200,
-                      "All preset roles may use attributed inference without an API key");
-                check(mesh.request("127.0.0.1", "POST", "/mcp", "{}", attributed(permissions, "mcp") + authorization).status ==
-                      (role == Role::User ? 403 : 200), "Service grants distinguish user and moderator access");
-                check(server.request("203.0.113.1", "GET", "/v1/nexus/status", "", identity).status == 403,
-                      "Public listener rejects forged SDK identity headers");
-                check(mesh.request("127.0.0.1", "POST", "/v1/nexus/account/delete", "{}", identity).status == 403,
-                      "Remote callers cannot delete the server identity");
             }
+            check(status.status == (role == Role::Administrator ? 200 : 403),
+                  "Authenticated attributed administrators can read Nexus status remotely");
+            if (status.status == 200) check(!json::parse(status.body).contains("controller_url"), "Remote status hides the local controller");
+            check(mesh.request("127.0.0.1", "GET", "/api/v1/models", "", attributed(permissions, "inference") + valid_api_hdr).status == 200,
+                  "All preset roles may use attributed inference with valid API key");
+            check(mesh.request("127.0.0.1", "POST", "/mcp", "{}", attributed(permissions, "mcp") + valid_api_hdr).status ==
+                  (role == Role::User ? 403 : 200), "Service grants distinguish user and moderator access");
+            check(server.request("203.0.113.1", "GET", "/v1/nexus/status", "", identity).status == 403,
+                  "Public listener rejects forged SDK identity headers");
+            check(mesh.request("127.0.0.1", "POST", "/v1/nexus/account/delete", "{}", identity).status == 403,
+                  "Remote callers cannot delete the server identity");
         }
         for (const auto* permissions : {"svc:inference", "connect_private", "connect_shared,svc:inference", "connect_private,svc:inference_extra"}) {
-            check(mesh.request("127.0.0.1", "GET", "/api/v1/models", "", attributed(permissions, "inference")).status == 403,
+            check(mesh.request("127.0.0.1", "GET", "/api/v1/models", "", attributed(permissions, "inference") + valid_api_hdr).status == 403,
                   "Inference needs both exact private-connection and inference grants");
         }
-        check(mesh.request("127.0.0.1", "GET", "/v1/nexus/status", "", attributed("connect_private,svc:management", "management")).status == 403,
+        check(mesh.request("127.0.0.1", "GET", "/v1/nexus/status", "", attributed("connect_private,svc:management", "management") + valid_admin_hdr).status == 403,
               "A management service grant alone cannot administer Nexus");
         check(mesh.request("127.0.0.1", "GET", "/api/v1/models", "", attributed("admin", "inference") +
-                           "X-Nexus-Peer-Key: forged\r\n").status == 403, "Ambiguous peer attribution is refused");
-        check(mesh.request("127.0.0.1", "GET", "/api/v1/models", "", "Authorization: Bearer private-admin-key\r\n").status == 403,
+                           "X-Nexus-Peer-Key: forged\r\n" + valid_api_hdr).status == 403, "Ambiguous peer attribution is refused");
+        check(mesh.request("127.0.0.1", "GET", "/api/v1/models", "", valid_admin_hdr).status == 403,
               "An API key never bypasses missing mesh identity");
+        manager.stop();
+    }
+    // Verify unkeyed mode (both LEMONADE_API_KEY and LEMONADE_ADMIN_API_KEY unset) stays zero-friction locally.
+    {
+        set_environment("LEMONADE_API_KEY", "");
+        set_environment("LEMONADE_ADMIN_API_KEY", "");
+        lemon::RuntimeConfig config(json{{"host", "127.0.0.1"}});
+        lemon::RouteRegistry registry;
+        lemon::RequestMiddleware policy(&config, &registry);
+        const auto install = [&](httplib::Server& server) { policy.install(server); };
+        const auto install_mesh = [&](httplib::Server& server, const std::string& token) {
+            policy.install(server, true, token);
+        };
+        lemon::NexusManager manager((root / "private-access-open").string(),
+                                   install, install_mesh, 0, nullptr, kSystemRole);
+        RequestServer server;
+        install(server);
+        manager.register_routes(server);
+        check(server.request("127.0.0.1", "GET", "/v1/nexus/status").status == 200,
+              "Unkeyed loopback Nexus status works without a key");
+        check(server.request("192.168.1.2", "GET", "/v1/nexus/status").status == 200,
+              "Unkeyed RFC 1918 Nexus status works without a key");
         manager.stop();
     }
     set_environment("LEMONADE_API_KEY", saved_key);
@@ -1066,7 +1188,7 @@ void check_listener_isolation(const std::filesystem::path& root, const std::func
     set_environment("LEMONADE_ADMIN_API_KEY", "");
     set_environment("LEMONADE_API_KEY", "remote-test-key");
     {
-        lemon::NexusManager manager((root / "isolation").string(), listener_policy, listener_policy, 0, nullptr, kSystemRole);
+        lemon::NexusManager manager((root / "isolation").string(), listener_policy, ingress_listener_policy, 0, nullptr, kSystemRole);
         httplib::Server mesh;
         manager.register_routes(mesh, lemon::NexusListener::MeshIngress);
         const int mesh_port = mesh.bind_to_any_port("127.0.0.1");
@@ -1492,7 +1614,7 @@ void check_user_mode_fails_closed(const std::filesystem::path& root, const std::
     const auto user_dir = std::filesystem::path(store.value("dir", std::string()));
     const bool stored_before = !user_dir.empty() && std::filesystem::exists(user_dir / "identity.v2.json");
     {
-        lemon::NexusManager manager((root / "user-mode").string(), listener_policy, listener_policy, 0, nullptr, kUserRole);
+        lemon::NexusManager manager((root / "user-mode").string(), listener_policy, ingress_listener_policy, 0, nullptr, kUserRole);
         std::string error;
         check(manager.enable(error), "Enable succeeds without a usable keystore");
         const auto state = manager.status();
@@ -1669,7 +1791,7 @@ int main() {
         check_user_mode_fails_closed(root, check);
 #endif
         {
-            lemon::NexusManager manager(root.string(), listener_policy, listener_policy, 0, nullptr, kSystemRole);
+            lemon::NexusManager manager(root.string(), listener_policy, ingress_listener_policy, 0, nullptr, kSystemRole);
             httplib::Server server;
             manager.register_routes(server);
             const int port = server.bind_to_any_port("127.0.0.1");
@@ -1908,7 +2030,7 @@ int main() {
             server.stop(); worker.join(); manager.stop();
         }
         {
-            lemon::NexusManager restored(root.string(), listener_policy, listener_policy, 0, nullptr, kSystemRole);
+            lemon::NexusManager restored(root.string(), listener_policy, ingress_listener_policy, 0, nullptr, kSystemRole);
             const auto status = restored.status();
             check(status.at("enabled") && status.at("locked") && !status.at("mesh_up"), "Restarts enabled and locked");
             check(status.at("device_name") == "My laptop", "Name survives restart");
@@ -1916,7 +2038,7 @@ int main() {
             restored.disable();
         }
         {
-            lemon::NexusManager disabled(root.string(), listener_policy, listener_policy, 0, nullptr, kSystemRole);
+            lemon::NexusManager disabled(root.string(), listener_policy, ingress_listener_policy, 0, nullptr, kSystemRole);
             check(!disabled.status().at("enabled"), "Disable survives restart");
         }
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; ++failures; }

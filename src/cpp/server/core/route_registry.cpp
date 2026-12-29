@@ -232,4 +232,23 @@ bool RouteRegistry::dispatch(const httplib::Request& req, httplib::Response& res
     return false;
 }
 
+std::optional<RouteFamily> RouteRegistry::family_for(const std::string& method, const std::string& path) const {
+    for (const auto& entry : entries_) {
+        bool method_matches = false;
+        for (const auto& m : entry->spec.methods) {
+            if (m == method) {
+                method_matches = true;
+                break;
+            }
+        }
+        if (!method_matches) continue;
+        for (const auto& pattern : entry->patterns) {
+            if (std::regex_match(path, std::regex(pattern))) {
+                return entry->spec.family;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 } // namespace lemon

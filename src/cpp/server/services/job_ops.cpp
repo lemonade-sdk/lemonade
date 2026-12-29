@@ -11,10 +11,12 @@
 #include <lemon/utils/aixlog.hpp>
 
 #include "lemon/error_types.h"
+#include "lemon/jobs/job_manager.h"
 #include "lemon/jobs/job_media_io.h"
 #include "lemon/jobs/job_media_limits.h"
 #include "lemon/model_manager.h"
 #include "lemon/model_types.h"
+#include "lemon/nexus_manager.h"
 #include "lemon/router.h"
 #include "lemon/server.h"
 #include "lemon/server/api_route.h"
@@ -112,6 +114,7 @@ lemon::jobs::OpProviders JobOps::build(ServerContext& ctx) {
     SystemMetricsPlatform* metrics = ctx.metrics;
     Server* server = ctx.server;
     ModelLoader* model_loader = ctx.model_loader;
+    auto* job_manager_ptr = &ctx.job_manager;
 
     // A running job remembers which models were loaded before it started (snapshot)
     // and which ones it loaded itself (owned), so pausing it can unload exactly its own
@@ -143,7 +146,7 @@ lemon::jobs::OpProviders JobOps::build(ServerContext& ctx) {
         return lemon::jobs::json::parse(
             model_json->to_json(resolved->wire_id, *resolved->info).dump());
     };
-    providers.load_op = [router, model_manager, job_states, current_job, state_mutex](
+    providers.load_op = [router, model_manager, job_manager_ptr, job_states, current_job, state_mutex](
                             const lemon::jobs::json& params,
                             lemon::jobs::CancelFlag& cancel) -> lemon::jobs::json {
         if (!params.contains("model") || !params["model"].is_string())
@@ -156,11 +159,20 @@ lemon::jobs::OpProviders JobOps::build(ServerContext& ctx) {
         auto info = model_manager->get_model_info(model);
         nlohmann::json opt_json = params;
         RecipeOptions options(info.recipe, opt_json);
-        std::optional<bool> pinned = std::nullopt;
-        if (params.contains("pinned") && params["pinned"].is_boolean())
-            pinned = params["pinned"].get<bool>();
+        std::string active_job_id;
+        {
+            std::lock_guard<std::mutex> lk(*state_mutex);
+            active_job_id = *current_job;
+        }
+        const bool mesh_peer = !active_job_id.empty() && job_manager_ptr && *job_manager_ptr &&
+                               (*job_manager_ptr)->is_mesh_peer(active_job_id);
+        std::set<std::string> masked_saved_keys;
+        const nlohmann::json pinned_json =
+            params.contains("pinned") ? nlohmann::json(params["pinned"]) : nlohmann::json(nullptr);
+        const std::optional<bool> pinned =
+            nexus_access::load_pin_request(mesh_peer, pinned_json, options, masked_saved_keys);
         try {
-            router->load_model(model, info, options, true, true, pinned,
+            router->load_model(model, info, options, true, /*allow_reload_on_option_change=*/!mesh_peer, pinned,
                                LoadPurpose::UserInference, &cancel);
         } catch (const ModelLoadRefusedException& e) {
             throw lemon::jobs::JobError(400, e.what());
@@ -458,10 +470,12 @@ lemon::jobs::OpProviders JobOps::build(ServerContext& ctx) {
         if (it == job_states->end()) return;
         for (auto& kv : captured) it->second.owned[kv.first] = std::move(kv.second);
     };
-    providers.restore_exclusive = [router, model_manager, job_states, state_mutex](
+    providers.restore_exclusive = [router, model_manager, job_manager_ptr, job_states, state_mutex](
                                       const std::string& job_id,
                                       const lemon::jobs::json& manifest,
                                       lemon::jobs::CancelFlag* cancel) -> bool {
+        const bool mesh_peer = job_manager_ptr && *job_manager_ptr &&
+                               (*job_manager_ptr)->is_mesh_peer(job_id);
         std::map<std::string, nlohmann::json> to_restore;
         std::set<std::string> tracked;
         {
@@ -495,10 +509,12 @@ lemon::jobs::OpProviders JobOps::build(ServerContext& ctx) {
             try {
                 auto info = model_manager->get_model_info(kv.first);
                 RecipeOptions options(info.recipe, kv.second.value("options", nlohmann::json::object()));
-                std::optional<bool> pinned = std::nullopt;
-                if (kv.second.contains("pinned") && kv.second["pinned"].is_boolean())
-                    pinned = kv.second["pinned"].get<bool>();
-                router->load_model(kv.first, info, options, true, true, pinned,
+                std::set<std::string> masked_saved_keys;
+                const nlohmann::json pinned_json =
+                    kv.second.contains("pinned") ? kv.second["pinned"] : nlohmann::json(nullptr);
+                const std::optional<bool> pinned =
+                    nexus_access::load_pin_request(mesh_peer, pinned_json, options, masked_saved_keys);
+                router->load_model(kv.first, info, options, true, /*allow_reload_on_option_change=*/!mesh_peer, pinned,
                                    LoadPurpose::UserInference, cancel);
                 const int pid = router->loaded_model_pid(kv.first);
                 std::lock_guard<std::mutex> lk(*state_mutex);

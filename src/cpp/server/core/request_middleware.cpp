@@ -107,9 +107,10 @@ bool RequestMiddleware::is_admin_request(const httplib::Request& req) const {
     return httplib::get_bearer_token_auth(req) == admin_api_key_;
 }
 
-void RequestMiddleware::install(httplib::Server& server, bool mesh_ingress) {
-    server.set_pre_routing_handler([this, mesh_ingress](const httplib::Request& req, httplib::Response& res) {
-        return pre_route(req, res, mesh_ingress);
+void RequestMiddleware::install(httplib::Server& server, bool mesh_ingress, std::string mesh_bridge_token) {
+    server.set_pre_routing_handler([this, mesh_ingress, token = std::move(mesh_bridge_token)](
+                                       const httplib::Request& req, httplib::Response& res) {
+        return pre_route(req, res, mesh_ingress, token);
     });
 
     server.set_default_headers({
@@ -202,7 +203,8 @@ void RequestMiddleware::install_not_found_routes(httplib::Server& server) {
 }
 
 httplib::Server::HandlerResponse RequestMiddleware::pre_route(const httplib::Request& req,
-                                                              httplib::Response& res, bool mesh_ingress) {
+                                                              httplib::Response& res, bool mesh_ingress,
+                                                              const std::string& mesh_bridge_token) {
     // httplib hands its pre-routing hook a const view of the request it is about to
     // route; this is the one place that runs before every route, and removing a spoofed
     // peer header here is what keeps it from any route or session-header setting.
@@ -245,11 +247,12 @@ httplib::Server::HandlerResponse RequestMiddleware::pre_route(const httplib::Req
         }
     }
 
-    return authenticate(req, res, mesh_ingress);
+    return authenticate(req, res, mesh_ingress, mesh_bridge_token);
 }
 
 httplib::Server::HandlerResponse RequestMiddleware::authenticate(const httplib::Request& req,
-                                                                 httplib::Response& res, bool mesh_ingress) {
+                                                                 httplib::Response& res, bool mesh_ingress,
+                                                                 const std::string& mesh_bridge_token) {
     telemetry::g_request_start_time = std::chrono::steady_clock::now();
     telemetry::g_current_auth_token = "";
     telemetry::g_client_ip = req.remote_addr;
@@ -322,23 +325,46 @@ httplib::Server::HandlerResponse RequestMiddleware::authenticate(const httplib::
     telemetry::g_current_auth_token = auth_token;
 
     if (mesh_ingress) {
-        const auto access = nexus_access::mesh_request_access(req);
+        const auto access = nexus_access::mesh_request_access(req, false, mesh_bridge_token);
         if (access.first != 0) {
             res.status = access.first;
             res.set_content(nlohmann::json{{nexus_access::field::error, access.second}}.dump(), kJsonContentType);
             return httplib::Server::HandlerResponse::Handled;
         }
-        return httplib::Server::HandlerResponse::Unhandled;
-    }
-
-    // Nexus routes authorize local operators or SDK-attributed peers, never API keys.
-    if (nexus_access::nexus_request(req)) {
-        return httplib::Server::HandlerResponse::Unhandled;
+        nexus_access::set_request_peer(req);
     }
 
     if (is_internal_route) {
         if (!admin_api_key_.empty() && req.method != "OPTIONS") {
-            if (auth_token != admin_api_key_) {
+            if (!nexus_access::constant_time_equals(auth_token, admin_api_key_)) {
+                res.status = 401;
+                res.set_content("{\"error\": \"Invalid or missing admin API key\"}", kJsonContentType);
+                return httplib::Server::HandlerResponse::Handled;
+            }
+        }
+    } else if (nexus_access::nexus_request(req) && req.method != "OPTIONS") {
+        // Every /v1/nexus/* route enforces authentication whenever an API key or admin
+        // key is configured (including loopback, RFC 1918, and mesh ingress).
+        const bool is_status_or_relay =
+            (req.path == "/v1/nexus/status") ||
+            (req.path.rfind("/v1/nexus/peers/", 0) == 0);
+        if (is_status_or_relay) {
+            if (!api_key_.empty()) {
+                if (!nexus_access::constant_time_equals(auth_token, api_key_) &&
+                    (admin_api_key_.empty() || !nexus_access::constant_time_equals(auth_token, admin_api_key_))) {
+                    res.status = 401;
+                    res.set_content("{\"error\": \"Invalid or missing API key\"}", kJsonContentType);
+                    return httplib::Server::HandlerResponse::Handled;
+                }
+            } else if (!admin_api_key_.empty()) {
+                if (!nexus_access::constant_time_equals(auth_token, admin_api_key_)) {
+                    res.status = 401;
+                    res.set_content("{\"error\": \"Invalid or missing admin API key\"}", kJsonContentType);
+                    return httplib::Server::HandlerResponse::Handled;
+                }
+            }
+        } else if (!admin_api_key_.empty()) {
+            if (!nexus_access::constant_time_equals(auth_token, admin_api_key_)) {
                 res.status = 401;
                 res.set_content("{\"error\": \"Invalid or missing admin API key\"}", kJsonContentType);
                 return httplib::Server::HandlerResponse::Handled;
@@ -346,8 +372,8 @@ httplib::Server::HandlerResponse RequestMiddleware::authenticate(const httplib::
         }
     } else if ((is_api_route || is_metrics_route) && req.method != "OPTIONS") {
         if (!api_key_.empty()) {
-            if (auth_token != api_key_ &&
-                (admin_api_key_.empty() || auth_token != admin_api_key_)) {
+            if (!nexus_access::constant_time_equals(auth_token, api_key_) &&
+                (admin_api_key_.empty() || !nexus_access::constant_time_equals(auth_token, admin_api_key_))) {
                 res.status = 401;
                 res.set_content("{\"error\": \"Invalid or missing API key\"}", kJsonContentType);
                 return httplib::Server::HandlerResponse::Handled;

@@ -2,6 +2,7 @@
 
 #include "../videos/video_shared.h"
 #include "lemon/jobs/job_manager.h"
+#include "lemon/nexus_manager.h"
 #include "lemon/server/api_route.h"
 #include "lemon/server/video_store.h"
 
@@ -147,7 +148,8 @@ public:
             }
             lemon::jobs::json inputs =
                 body.contains(kInputs.name) ? body[kInputs.name] : lemon::jobs::json::object();
-            const std::string id = ctx_.job_manager->create(name, std::move(steps), inputs);
+            const std::string id = ctx_.job_manager->create(
+                name, std::move(steps), inputs, nexus_access::request_from_mesh_peer());
             res.status = 202;
             res.set_content(lemon::jobs::json{{"id", id}}.dump(), "application/json");
         } catch (const lemon::jobs::JobError& e) {

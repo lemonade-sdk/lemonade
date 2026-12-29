@@ -1825,6 +1825,16 @@ ln_error_t ln_mesh_service_catalog(ln_client_t* client, uint16_t vport, char** o
     }
 }
 
+ln_error_t ln_mesh_service_set_bridge_token(ln_client_t* client, uint16_t vport, const char* token) {
+    if (!client || !token) return LN_ERR_NULL_ARG;
+    try {
+        const auto result = client->client.set_service_bridge_token(vport, token);
+        return result.ok ? LN_OK : LN_ERR_REJECTED;
+    } catch (...) {
+        return LN_ERR_INTERNAL;
+    }
+}
+
 ln_error_t ln_mesh_open_egress(ln_client_t* client, const char* dst_ip,
                                uint16_t dst_port, uint16_t* out_port) {
     if (!client || !dst_ip || !out_port) return LN_ERR_NULL_ARG;

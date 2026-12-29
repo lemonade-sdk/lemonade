@@ -212,7 +212,7 @@ std::shared_ptr<JobManager::Control> JobManager::control_for_locked(const std::s
 }
 
 std::string JobManager::create(const std::string& name, std::vector<StepRecord> steps,
-                               json inputs) {
+                               json inputs, bool mesh_peer) {
     const std::string err = validate_steps(steps, registry_.names());
     if (!err.empty()) throw JobError(400, err);
 
@@ -248,6 +248,7 @@ std::string JobManager::create(const std::string& name, std::vector<StepRecord> 
     job.id = std::string("job-") + stamp + "-" + suffix;
     job.name = name;
     job.status = JobStatus::Queued;
+    job.mesh_peer = mesh_peer;
     job.inputs = inputs.is_null() ? json::object() : inputs;
     job.context = {{"inputs", job.inputs}};
     job.steps = std::move(steps);
@@ -299,6 +300,13 @@ std::optional<Job> JobManager::get(const std::string& id) const {
     auto it = jobs_.find(id);
     if (it == jobs_.end() || it->second.deleted) return std::nullopt;
     return it->second;
+}
+
+bool JobManager::is_mesh_peer(const std::string& id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = jobs_.find(id);
+    if (it == jobs_.end() || it->second.deleted) return false;
+    return it->second.mesh_peer;
 }
 
 bool JobManager::pause(const std::string& id) {

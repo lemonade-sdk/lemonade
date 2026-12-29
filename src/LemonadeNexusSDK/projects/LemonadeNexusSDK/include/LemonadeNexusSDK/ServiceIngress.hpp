@@ -166,6 +166,15 @@ public:
     /// The catalog of `vport` as registered, or {} when none.
     [[nodiscard]] nlohmann::json catalog(uint16_t vport) const;
 
+    /// Set a per-process secret token sent in the `X-Nexus-Bridge-Token` header
+    /// on every allowed request forwarded for `vport` (empty clears it).
+    /// Client-supplied `X-Nexus-*` headers are always stripped first, so the
+    /// local service can verify in constant time that the request came from
+    /// this SDK ingress rather than another local process.
+    /// Rejects vport 0, tokens longer than 256 bytes, or tokens containing
+    /// whitespace/control characters (http_status 400). Never logged.
+    [[nodiscard]] StatusResult set_bridge_token(uint16_t vport, const std::string& token);
+
     /// The bridge target for an exposure of `vport` to `target`. Without a
     /// catalog, `target` itself. With a catalog, the front end of `vport`,
     /// started on first use and kept across netstack restarts; `target` must
@@ -200,6 +209,7 @@ private:
         std::shared_ptr<const ServiceCatalog>  catalog;
         std::string                            host;   // service target host; "" until exposed
         uint16_t                               port{0};
+        std::string                            bridge_token;
         std::unique_ptr<FrontEnd>              front_end;
         std::unordered_map<uint16_t, Source>   sources;  // bridge port -> peer source
     };

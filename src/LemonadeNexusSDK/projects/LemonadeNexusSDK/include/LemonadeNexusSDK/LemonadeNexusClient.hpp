@@ -845,6 +845,12 @@ public:
     /// The catalog registered for `vport`, as given, or {} when none.
     [[nodiscard]] nlohmann::json service_catalog(uint16_t vport) const;
 
+    /// Set a per-process secret sent in `X-Nexus-Bridge-Token` on every allowed
+    /// request forwarded by the ingress front end of `vport` (empty clears it).
+    /// Rejects vport 0, tokens longer than 256 bytes, or tokens with whitespace
+    /// or control characters (http_status 400). Never logged.
+    [[nodiscard]] StatusResult set_service_bridge_token(uint16_t vport, const std::string& token);
+
     /// Callback type for ingress refusals.
     using IngressDeniedCallback = ServiceIngress::DeniedCallback;
 

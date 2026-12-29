@@ -2233,6 +2233,10 @@ nlohmann::json LemonadeNexusClient::service_catalog(uint16_t vport) const {
     return impl_->service_ingress.catalog(vport);
 }
 
+StatusResult LemonadeNexusClient::set_service_bridge_token(uint16_t vport, const std::string& token) {
+    return impl_->service_ingress.set_bridge_token(vport, token);
+}
+
 void LemonadeNexusClient::set_ingress_denied_callback(IngressDeniedCallback cb) {
     impl_->service_ingress.set_denied_callback(std::move(cb));
 }

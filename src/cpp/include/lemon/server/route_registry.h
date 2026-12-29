@@ -51,6 +51,9 @@ public:
     // Runs the route that would serve req, without a socket. Returns false when none matches.
     bool dispatch(const httplib::Request& req, httplib::Response& res) const;
 
+    // The RouteFamily of the route matching method and path, or nullopt when none matches.
+    std::optional<RouteFamily> family_for(const std::string& method, const std::string& path) const;
+
 private:
     void apply(httplib::Server& server, bool include_internal) const;
 
