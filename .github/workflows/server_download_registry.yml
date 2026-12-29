@@ -30,6 +30,7 @@ jobs:
   classify-small-docs-pr:
     name: Classify small docs PR (Download Registry)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
@@ -54,6 +55,7 @@ jobs:
       (needs.classify-small-docs-pr.result != 'success' ||
        needs.classify-small-docs-pr.outputs.docs_only != 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions: {}
     steps:
       - name: Allow full CI
@@ -93,7 +95,7 @@ jobs:
           set -euo pipefail
           python3 -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -r test/requirements.txt
+          .venv/bin/python -m pip install -r test/requirements.txt -c test/constraints.txt
 
       - name: Start lemond
         shell: bash

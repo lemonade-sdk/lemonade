@@ -34,6 +34,7 @@ inline const BackendDescriptor descriptor = {
     /*about*/ {},    // one entry per backend named in `support`, and there are none
     /*supported_modes*/ {"chat"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {},
     /*default_capabilities*/ {},
     /*web_display_name*/ "",
     /*rocm_channels*/   {},

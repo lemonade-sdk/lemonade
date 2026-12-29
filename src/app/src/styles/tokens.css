@@ -84,6 +84,7 @@
   --cap-audio-generation: #1693A5;
   --cap-tts:        #B35A9F;
   --cap-model3d:   #65758A;
+  --cap-video:      #C8574B;
   --cap-classification: #6A8F3C;
 
   --provider-hugging-face:    #FF9D00;
@@ -276,6 +277,7 @@
   --provider-modelscope-fg:   #4888FF;
 
   --backend-llamacpp:          #A98700;
+  --backend-strata:            #089BB1;
   --backend-vllm:              #308BFC;
   --backend-flm:               #1E9D6E;
   --backend-ryzenai:           #E96103;

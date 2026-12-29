@@ -26,6 +26,7 @@
 #include <lemon/models/routing_parse_options.h>
 #include <lemon/models/model_index.h>
 #include <lemon/routing_policy_parser.h>
+#include <lemon/utils/backend_args.h>
 #include <lemon/utils/json_utils.h>
 #include <lemon/utils/http_client.h>
 #include <lemon/utils/model_name_utils.h>
@@ -129,7 +130,7 @@ models::SyncService::Deps ModelManager::make_sync_deps() {
     deps.scan = [this](const std::vector<std::string>& targets) { return run_update_scan(targets); };
     deps.download = [this](const std::string& name, const json& options, bool do_not_upgrade,
                            DownloadProgressCallback progress, const utils::CancelToken& cancel) {
-        download_model(name, options, do_not_upgrade, progress, cancel);
+        download_model(name, options, do_not_upgrade, progress, cancel, /*allow_backend_args=*/true);
     };
     deps.store = &store_;
     return deps;
@@ -140,13 +141,19 @@ models::ModelIngest::Deps ModelManager::make_ingest_deps() {
     deps.resolver = resolver_.get();
     deps.artifacts = artifacts_.get();
     deps.default_registry_source = [this] {
+        if (config_.default_pull_source) {
+            return std::make_optional(parse_remote_registry_source(config_.default_pull_source()));
+        }
         if (!default_model_source_provider_) return std::optional<RegistryId>{};
         return std::make_optional(parse_remote_registry_source(default_model_source_provider_()));
     };
+    deps.automatic_model_source = config_.automatic_model_source;
     deps.registries = &registries_;
     deps.store = &store_;
     deps.notifier = &change_notifier_;
-    deps.save_options = [this](const ModelInfo& info) { save_model_options(info); };
+    deps.save_options = [this](ModelInfo& info, bool allow_backend_args) {
+        save_model_options(info, allow_backend_args);
+    };
     return deps;
 }
 
@@ -352,16 +359,30 @@ json ModelManager::get_architecture_defaults(const std::string& architecture) co
     return json::object();
 }
 
-void ModelManager::save_model_options(const ModelInfo& info) {
+void ModelManager::save_model_options(ModelInfo& info, bool allow_backend_args) {
     LOG(INFO, "ModelManager") << "Saving options for model: " << info.model_name << std::endl;
     // Persist under canonical ID (built-ins are keyed bare in cache but
     // recipe_options.json stores them as builtin.<name>).
     const std::string id = cache_key_to_canonical_id(info.model_name);
     std::lock_guard<std::mutex> write_lock(recipe_options_write_mutex_);
 
-    recipe_options_.replace(id, info.recipe_options.to_json());
+    json saved = info.recipe_options.to_json();
+    if (!allow_backend_args) {
+        // A recipe change can filter keys out of the resolved options. Only the
+        // persisted layer, read under the writer lock, owns the saved arguments.
+        const json resolved_args = utils::backend_arg_options(saved);
+        for (const auto& arg : resolved_args.items()) {
+            saved.erase(arg.key());
+        }
+        saved.update(utils::backend_arg_options(recipe_options_.entry(id)));
+    }
+    recipe_options_.replace(id, saved);
 
     StoreWrite store_write(*this);
+    if (!allow_backend_args) {
+        info.recipe_options = models::build_recipe_options(
+            info, registry_recipe_options(info.model_name), id, json{{id, saved}});
+    }
     models::ModelStore::patch_options(store_write.draft(), info);
 }
 
@@ -404,12 +425,13 @@ json ModelManager::registry_recipe_options(const std::string& cache_key) {
     return row ? models::row_recipe_options(*row) : json(nullptr);
 }
 
-json ModelManager::replace_options(const std::string& name, const json& saved) {
-    return write_saved_model_options(name, saved, /*merge=*/false);
+json ModelManager::replace_options(const std::string& name, const json& saved,
+                                   bool allow_backend_args) {
+    return write_saved_model_options(name, saved, /*merge=*/false, allow_backend_args);
 }
 
 json ModelManager::set_options(const std::string& name, const json& changes) {
-    return write_saved_model_options(name, changes, /*merge=*/true);
+    return write_saved_model_options(name, changes, /*merge=*/true, /*allow_backend_args=*/true);
 }
 
 // Read-modify-write of one model's recipe_options.json entry.
@@ -420,7 +442,7 @@ json ModelManager::set_options(const std::string& name, const json& changes) {
 // an older option set than the file. Only the first is held across disk I/O —
 // every request thread contends on the cache mutex.
 json ModelManager::write_saved_model_options(const std::string& model_name,
-                                             const json& options, bool merge) {
+                                             const json& options, bool merge, bool allow_backend_args) {
     const std::string cache_key = resolve_model_name(model_name);
     const std::string id = cache_key_to_canonical_id(cache_key);
     LOG(INFO, "ModelManager") << "Updating saved options for model: " << model_name << std::endl;
@@ -438,6 +460,13 @@ json ModelManager::write_saved_model_options(const std::string& model_name,
     }
 
     std::lock_guard<std::mutex> write_lock(recipe_options_write_mutex_);
+
+    if (!allow_backend_args &&
+        utils::backend_arg_options(recipe_options_.entry(id)) !=
+            utils::backend_arg_options(options)) {
+        throw BackendArgsAuthorizationError(
+            "Admin authorization is required to change saved backend arguments");
+    }
 
     const json saved = merge ? recipe_options_.merge(id, options)
                              : recipe_options_.replace(id, options);
@@ -580,14 +609,60 @@ models::CatalogSetDeps ModelManager::make_catalog_deps(
         json_recipe_options[name] = authored;
     };
     deps.registry_rows = std::move(rows);
-    deps.pin_registries = [this] {
+    const bool automatic = config_.automatic_model_source && config_.automatic_model_source();
+    const std::string& huggingface = models::huggingface_descriptor().id.str();
+    const std::string default_source = default_model_source_provider_
+        ? default_model_source_provider_() : huggingface;
+    const bool mirror_source = default_source == huggingface ||
+        default_source == models::modelscope_descriptor().id.str();
+    if (automatic || mirror_source) {
+        const std::string alternate_source = default_source == huggingface
+            ? models::modelscope_descriptor().id.str() : huggingface;
+        deps.resolve_builtin_source = [this, automatic, default_source, alternate_source](ModelInfo& info) {
+            if (!info.source.empty() || !info.registry_source.empty() ||
+                !checkpoint_looks_like_repo_id(info.checkpoint())) return;
+            const bool collection = is_model_collection_recipe(info.recipe);
+            if (collection ? !automatic : download_policy(info) != backends::DownloadPolicy::Repository) return;
+            const auto previous = store_.find(info.model_name);
+            if (previous && previous->pull_source_default == (automatic ? "auto" : default_source) &&
+                previous->recipe == info.recipe && previous->checkpoints == info.checkpoints) {
+                info.registry_source = previous->registry_source;
+                info.pull_source_default = previous->pull_source_default;
+                return;
+            }
+            if (!automatic && previous && previous->downloaded && previous->recipe == info.recipe &&
+                previous->checkpoints == info.checkpoints) {
+                info.registry_source = previous->registry_source;
+                resolve_all_model_paths(info);
+                if (artifacts_->complete(info)) return;
+            }
+            info.registry_source = default_source;
+            ModelInfo alternate = info;
+            alternate.registry_source = alternate_source;
+            if (collection) {
+                ingest_->populate_from_cached_manifest(info);
+                if (!info.components.empty()) return;
+                ingest_->populate_from_cached_manifest(alternate);
+                if (alternate.components.empty()) return;
+            } else {
+                resolve_all_model_paths(info);
+                if (artifacts_->complete(info)) return;
+                resolve_all_model_paths(alternate);
+                if (!artifacts_->complete(alternate)) return;
+            }
+            info.registry_source = alternate.registry_source;
+        };
+    }
+    deps.pin_registries = [this, automatic, mirror_source, default_source] {
         auto pinned = registries_.pin();
         auto builtin = std::make_shared<json>(*pinned.builtin);
-        const std::string default_source =
-            remote_registry_source_name(download_source_for(ModelInfo{}));
         for (auto& [name, row] : builtin->items()) {
             try {
-                apply_default_pull_source(row, default_source);
+                ModelInfo model;
+                model.recipe = row.value("recipe", "");
+                const bool shared = mirror_source && !is_model_collection_recipe(model.recipe) &&
+                    !row.value("hf_load", false) && download_policy(model) == backends::DownloadPolicy::Repository;
+                apply_default_pull_source(row, automatic || shared ? "" : default_source);
             } catch (const std::exception& e) {
                 LOG(ERROR, "ModelManager") << "Cannot apply default source to built-in model '"
                                           << name << "': " << e.what() << std::endl;
@@ -673,24 +748,64 @@ backends::DownloadPolicy ModelManager::download_policy(const ModelInfo& info) co
     return artifacts_->download_policy(info);
 }
 
-void ModelManager::download_registered_model(const ModelInfo& info, bool do_not_upgrade, DownloadProgressCallback progress_callback) {
-    ingest_->fetch_model(info, do_not_upgrade, progress_callback);
+void ModelManager::ensure_downloaded_for_load(const std::string& name, ModelInfo& info, bool do_not_upgrade,
+                                              const utils::CancelToken& cancel) {
+    if (store_.is_downloaded(*artifacts_, name, &info)) return;
+
+    LOG(INFO, "ModelManager") << "Model not cached, downloading: " << name << std::endl;
+    download_registered_model(info, do_not_upgrade, nullptr, cancel);
+    if (download_policy(info) != backends::DownloadPolicy::Repository) {
+        info = get_model_info(name);
+    } else if (!store_.is_downloaded(*artifacts_, name, &info)) {
+        throw std::runtime_error("Downloaded model is unavailable under the current source: " + name);
+    }
+}
+
+void ModelManager::download_registered_model(const ModelInfo& info, bool do_not_upgrade,
+                                             DownloadProgressCallback progress_callback,
+                                             const utils::CancelToken& cancel) {
+    const bool repository_download = download_policy(info) == backends::DownloadPolicy::Repository;
+    const bool automatic = config_.automatic_model_source && config_.automatic_model_source();
+    bool can_recover = !automatic && repository_download && !is_model_collection_recipe(info.recipe) &&
+        !info.extra<bool>("hf_load", false) && !info.user_registered &&
+        info.pull_source_default.empty() && default_model_source_provider_ && !info.registry_source.empty();
+    if (can_recover) {
+        const auto rows = registries_.pin();
+        const auto* row = rows.row(models::RegistryDocument::Builtin, info.model_name);
+        can_recover = false;
+        if (row) {
+            json authored = *row;
+            apply_default_pull_source(authored, "");
+            can_recover = authored.value("source", "").empty() && authored.value("registry_source", "").empty();
+        }
+    }
+    const bool switched_source = can_recover && info.registry_source != default_model_source_provider_();
+    if (can_recover && !artifacts_->complete(info)) {
+        invalidate_models_cache();
+        if (get_model_info(info.model_name).downloaded) return;
+    }
+    if ((automatic || switched_source) && repository_download) {
+        ingest_->pull(info.model_name, json::object(), do_not_upgrade, progress_callback,
+                      cancel, /*allow_backend_args=*/true);
+        return;
+    }
+    ingest_->fetch_model(info, do_not_upgrade, progress_callback, cancel);
 }
 
 void ModelManager::register_model(const std::string& model_name,
                                  const json& model_data,
                                  bool allow_missing_checkpoint,
-                                 bool replace_existing) {
+                                 bool replace_existing, bool allow_backend_args) {
     ingest_->register_model(model_name, model_data, allow_missing_checkpoint,
-                            replace_existing);
+                            replace_existing, allow_backend_args);
 }
 
 void ModelManager::download_model(const std::string& model_name,
                                  const json& model_data,
                                  bool do_not_upgrade,
                                  DownloadProgressCallback progress_callback,
-                                 const utils::CancelToken& cancel) {
-    ingest_->pull(model_name, model_data, do_not_upgrade, progress_callback, cancel);
+                                 const utils::CancelToken& cancel, bool allow_backend_args) {
+    ingest_->pull(model_name, model_data, do_not_upgrade, progress_callback, cancel, allow_backend_args);
 }
 
 std::string ModelManager::canonical_for_request(const std::string& requested) {
@@ -737,7 +852,7 @@ std::optional<std::string> ModelManager::resolve_alias(const std::string& alias_
 RegistrySearchResponse ModelManager::search_registry(const std::string& source_name,
                                                              const std::string& query,
                                                              std::size_t limit,
-                                                             bool gguf_only) const {
+                                                             RegistrySearchFormat format) const {
     const auto source = parse_remote_registry_source(source_name);
     models::ArtifactRef probe;
     probe.registry = source;
@@ -746,11 +861,29 @@ RegistrySearchResponse ModelManager::search_registry(const std::string& source_n
         throw std::runtime_error(remote_registry_display_name(source) +
                                  " does not support model search");
     }
-    return repository->search(query, limit, gguf_only);
+    return repository->search(query, limit, format);
 }
 
 void ModelManager::delete_model(const std::string& model_name) {
-    auto info = get_model_info(model_name);
+    const auto published = store_.current();
+    auto known_models = published->models;
+    if (published->reasons) {
+        const auto& hidden = published->reasons->hidden;
+        known_models.insert(hidden.begin(), hidden.end());
+    }
+    // Prefer the existing visible name mapping. Hidden rows are only
+    // addressable here for cleanup, not for loading or listing.
+    std::string key = published->canonical_for(model_name);
+    if (key.empty()) {
+        const auto aliases = models::compute_model_alias_maps(known_models);
+        const auto alias = aliases.public_model_aliases.find(model_name);
+        key = alias == aliases.public_model_aliases.end() ? model_name : alias->second;
+    }
+    const auto found = known_models.find(key);
+    if (found == known_models.end()) {
+        throw std::runtime_error("Model not found: " + model_name);
+    }
+    auto info = found->second;
     std::string canonical_model_name = info.model_name;
 
     LOG(INFO, "ModelManager") << "Deleting model: " << canonical_model_name << std::endl;
@@ -783,8 +916,7 @@ void ModelManager::delete_model(const std::string& model_name) {
     // caller hears and what the registry loses.
     // Who else claims these bytes is a question about the published set, and that
     // set stays valid for the whole disk walk because this holds it.
-    const auto published = store_.read();
-    const models::DeleteReport report = artifacts_->delete_artifacts(info, published->models);
+    const models::DeleteReport report = artifacts_->delete_artifacts(info, known_models);
 
     // Bytes outside the models directory belong to whoever placed them. A user
     // registration is the only record of such a model, so forgetting it is the
@@ -800,12 +932,15 @@ void ModelManager::delete_model(const std::string& model_name) {
 
     forget_registered_model(canonical_model_name);
     store_.patch_removed(canonical_model_name);
+    if (published->find(key) == nullptr) {
+        store_.invalidate();
+    }
 }
 
 void ModelManager::register_user_model(const std::string& model_name,
                                        const json& model_data,
-                                       const std::string& source) {
-    ingest_->register_user_model(model_name, model_data, source);
+                                       const std::string& source, bool allow_backend_args) {
+    ingest_->register_user_model(model_name, model_data, source, allow_backend_args);
 }
 
 void ModelManager::unregister_user_model(const std::string& model_name) {

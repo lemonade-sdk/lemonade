@@ -31,7 +31,9 @@ Before trusting a regression test, verify it fails on the pre-fix code and say s
 
 ### Extend existing suites
 
-Test suites are organized by modality and API surface, not by backend or device. A new backend or device for an existing modality — image generation on NPU, a new LLM engine — is covered by the existing modality suite through `--wrapped-server` / `--backend` flags and `test/utils/capabilities.py`, not by a new test file. Only a genuinely new surface (new endpoints, a new protocol) gets a new file.
+Integration suites are organized by modality and API surface, not by backend or device. A new backend or device for an existing modality — image generation on NPU, a new LLM engine — is covered by the existing modality suite through `--wrapped-server` / `--backend` flags and `test/utils/capabilities.py`, not by a new test file. A genuinely new surface (new endpoints, a new protocol) may need a new integration suite.
+
+For focused C++ tests of backend behavior, extend an existing relevant C++ suite where possible, including when it uses a fake backend. Broaden its name if needed rather than adding a separate file for each behavior. These tests complement, but do not replace, end-to-end coverage where appropriate.
 
 ### Test the mechanism, not the data
 
@@ -61,7 +63,7 @@ Use the smallest model that exercises the code path. Suites that run on GitHub-h
 | Touches the MCP gateway | `test/server_mcp.py` |
 | Changes audio transcription | `test/server_whisper.py` or `test/server_moonshine.py` |
 | Changes text-to-speech | `test/server_tts.py` or `test/server_tts_openmoss.py` |
-| Changes image generation | `test/server_sd.py` — a new device is a flag on this suite, not a new file |
+| Changes image generation | `test/server_sd.py` for end-to-end coverage; extend the relevant `test/cpp/` suite for focused backend behavior where appropriate. A new device is a flag on the integration suite, not a new file |
 | Changes the router or routing policies | `test/cpp/test_routing_*.cpp` and `test/server_router.py`; keep `test/test_schema_lock.py` and `test/test_routing_fixtures.py` green |
 | Changes the jobs engine | `test/cpp/test_job_*.cpp` and `test/server_jobs.py` |
 | Changes WebSocket / Realtime behavior | `test/test_websocket_idle.py`, `test/server_websocket_auth.py` |
@@ -69,7 +71,7 @@ Use the smallest model that exercises the code path. Suites that run on GitHub-h
 | Changes model downloads or registry search | `test/server_downloads.py` |
 | Changes how container backends run (`ContainerManager`, `ContainerProcess`) | `test/cpp/test_container_manager.cpp`, and `test/server_containers.py`, which the `test-container-smoke` job runs against rootless Podman, rootful Podman and Docker on hosted runners |
 | Changes API key authentication | `test/server_cli_apikey.py`, `test/server_websocket_auth.py` |
-| Adds pure C++ logic (parsers, arg resolvers, utilities) | `test/cpp/test_<thing>.cpp`, declared via `add_cpp_ci_test()` in `CMakeLists.txt` |
+| Adds or changes C++ logic (parsers, arg resolvers, utilities, backend behavior) | The relevant existing `test/cpp/` suite; if a new suite is needed, declare it via `add_cpp_ci_test()` in `CMakeLists.txt` |
 | Changes `server_models.json` | Update `test/utils/test_models.py` and `test/utils/capabilities.py` if tests reference the affected models |
 | Changes the desktop or web UI | `npm run typecheck` must pass; add a `test/app/app-regression/*.test.cjs` regression test where practical |
 | Fixes a bug | A numbered regression test in whichever suite above owns the surface |

@@ -788,6 +788,59 @@ static void test_build_route_context_multi_turn_latest_user_turn_only() {
           ctx.input == "now write a poem");
     check("multi-turn: chars measures the latest turn, not the conversation",
           ctx.params.chars == std::string("now write a poem").size());
+    check("multi-turn: turn_count counts user turns across the WHOLE conversation "
+          "(unlike input/chars, which only see the latest one)",
+          ctx.params.turn_count == 2);
+}
+
+static void test_build_route_context_turn_count_ignores_non_user_roles() {
+    json request = {
+        {"model", "router"},
+        {"messages", json::array({
+            {{"role", "system"}, {"content", "be helpful"}},
+            {{"role", "user"}, {"content", "hi"}},
+            {{"role", "assistant"}, {"content", "hello"}},
+            {{"role", "tool"}, {"content", "tool result"}},
+        })},
+    };
+    RouteContext ctx = lemon::build_route_context(request, "router");
+    check("turn_count counts only role:user entries, not system/assistant/tool",
+          ctx.params.turn_count == 1);
+}
+
+static void test_build_route_context_turn_count_responses_input() {
+    json request = {
+        {"model", "router"},
+        {"input", json::array({
+            {{"role", "user"}, {"content", "first"}},
+            {{"role", "assistant"}, {"content", "reply"}},
+            {{"role", "user"}, {"content", "second"}},
+            {{"role", "user"}, {"content", "third"}},
+        })},
+    };
+    RouteContext ctx = lemon::build_route_context(request, "router");
+    check("responses input: turn_count counts role:user entries", ctx.params.turn_count == 3);
+}
+
+static void test_build_route_context_turn_count_single_shot_inputs() {
+    json prompt_request = {{"model", "router"}, {"prompt", "translate this"}};
+    RouteContext prompt_ctx = lemon::build_route_context(prompt_request, "router");
+    check("legacy prompt has no multi-turn concept: turn_count == 1",
+          prompt_ctx.params.turn_count == 1);
+
+    json string_input_request = {{"model", "router"}, {"input", "plain text prompt"}};
+    RouteContext string_ctx = lemon::build_route_context(string_input_request, "router");
+    check("responses string input: turn_count == 1", string_ctx.params.turn_count == 1);
+
+    json bare_parts_request = {
+        {"model", "router"},
+        {"input", json::array({
+            {{"type", "input_text"}, {"text", "hello"}},
+        })},
+    };
+    RouteContext bare_ctx = lemon::build_route_context(bare_parts_request, "router");
+    check("responses role-less bare-parts input: turn_count == 1 (reached the router once)",
+          bare_ctx.params.turn_count == 1);
 }
 
 static void test_build_route_context_chat_typed_parts_and_image() {
@@ -1253,6 +1306,25 @@ static void test_resolve_cost_info_typed_and_extras() {
           near(*from_both.cost_output_per_million, 10.0));
 }
 
+static void test_resolve_cost_info_provider_price_beats_tier() {
+    std::map<std::string, json> extras = {{"cost_tier", "free"}};
+    lemon::CostInfo priced =
+        lemon::resolve_cost_info(std::optional<double>{3.0},
+                                 std::optional<double>{15.0}, extras);
+    check("cost_tier is ignored when the provider supplies prices",
+          !priced.cost_tier.has_value());
+    check("the provider's prices are kept",
+          priced.cost_input_per_million.has_value() &&
+          near(*priced.cost_input_per_million, 3.0) &&
+          priced.cost_output_per_million.has_value() &&
+          near(*priced.cost_output_per_million, 15.0));
+
+    lemon::CostInfo partial =
+        lemon::resolve_cost_info(std::optional<double>{3.0}, std::nullopt, extras);
+    check("one provider price is enough to ignore cost_tier",
+          !partial.cost_tier.has_value());
+}
+
 static void test_resolve_cost_info_rejects_unknown_cost_tier() {
     std::map<std::string, json> extras = {{"cost_tier", "cheap"}};
     lemon::CostInfo info =
@@ -1309,6 +1381,9 @@ int main() {
     test_build_route_context_responses_bare_parts();
     test_build_route_context_responses_string_input_no_image();
     test_build_route_context_responses_uses_last_user_message();
+    test_build_route_context_turn_count_ignores_non_user_roles();
+    test_build_route_context_turn_count_responses_input();
+    test_build_route_context_turn_count_single_shot_inputs();
     test_build_route_context_total_chars_all_roles();
     test_build_route_context_total_chars_counts_past_first_image();
     test_build_route_context_total_chars_utf8_bytes();
@@ -1326,6 +1401,7 @@ int main() {
     test_estimated_cost_swallows_cost_of_exception();
     test_estimated_cost_preserves_author_set_value();
     test_resolve_cost_info_typed_and_extras();
+    test_resolve_cost_info_provider_price_beats_tier();
     test_resolve_cost_info_rejects_unknown_cost_tier();
     test_cost_info_to_json();
 

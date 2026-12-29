@@ -1,0 +1,41 @@
+# Not path-filtered, so its check can be required: a required check that never
+# starts blocks the merge. Unrelated changes pass without calling GitHub.
+name: Backend checksums
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  modelscope-checksums:
+    name: ModelScope checksums
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check that every pinned backend file has a ModelScope checksum
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if git diff --quiet "$BASE_SHA" HEAD -- src/cpp/resources/backend_versions.json tools/modelscope_mirror; then
+            echo "Neither the backend pins nor the mirror tool changed."
+            exit 0
+          fi
+          python3 -m unittest discover -s tools/modelscope_mirror -p 'test_*.py'
+          python3 tools/modelscope_mirror/modelscope_mirror.py --check-checksums
+
+      - name: Tell the author how to fix it
+        if: failure()
+        run: |
+          echo "::error title=ModelScope checksums do not match the pins::See the check step's log. 'missing': run python tools/modelscope_mirror/modelscope_mirror.py --write-checksums (with GITHUB_TOKEN set) and commit src/cpp/resources/backend_versions.json. 'differs': upstream replaced a file Lemonade already pins; find out why before pinning the new hash."

@@ -38,6 +38,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"chat", "embeddings", "transcription", "classification"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {},
     /*default_capabilities*/ {},
     /*web_display_name*/ "FastFlowLM NPU",
     /*rocm_channels*/   {},
@@ -48,7 +49,7 @@ inline const BackendDescriptor descriptor = {
     /*takes_args*/      true,
     /*arg_variants*/    {},
     /*bin_variants*/    {},
-    /*config_extra*/    {{"prefer_system", false}},
+    /*config_extra*/    {{"prefer_system", false}, {"runtime", "xrt"}},
     /*streams_model_from_storage*/ false,
     /*containers*/ {},
     // see ISystemOneServer

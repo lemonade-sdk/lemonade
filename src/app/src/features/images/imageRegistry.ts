@@ -125,8 +125,8 @@ async function analysisInput(image: ConversationImage): Promise<string> {
 export class ConversationImageRegistry {
   private readonly conversations = new Map<string, ConversationImages>();
   private readonly closedConversations = new Set<string>();
-  // Session-wide counters prevent an ID from one conversation resolving as
-  // another conversation's img_u1/img_g1 after a switch or deletion.
+  // Session-wide counters keep new IDs unique across conversations. Branches
+  // intentionally inherit only the IDs in their retained history.
   // The random session prefix also prevents stale IDs from an earlier page
   // session being resolved after a refresh and new uploads.
   private readonly sessionKey = Array.from(crypto.getRandomValues(new Uint8Array(6)),
@@ -235,6 +235,31 @@ export class ConversationImageRegistry {
     } catch (error) {
       if (signal?.aborted) throw error;
       return { warning: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  forkConversation(sourceId: string, targetId: string, retainedMessageIds: readonly string[], pendingMessageId?: string): void {
+    if (this.conversations.has(targetId) || this.closedConversations.has(targetId)) {
+      throw new Error('Cannot fork into an existing or closed conversation.');
+    }
+    const source = this.conversations.get(sourceId);
+    if (!source) return;
+    const retained = new Set(retainedMessageIds);
+    const target = this.state(targetId);
+    for (const [id, image] of source.images) {
+      if (!image.messageId || !retained.has(image.messageId)) continue;
+      if (image.origin !== 'upload' && image.messageId === pendingMessageId) continue;
+
+      // Blobs are immutable; share their bytes but not mutable registry entries
+      // or analysis caches. Inherited IDs remain valid in copied tool history.
+      target.images.set(id, {
+        ...image,
+        sourceImageIds: image.sourceImageIds?.slice(),
+        analysisInput: undefined,
+        analysisCacheBytes: undefined,
+      });
+      target.totalBytes += image.original.size;
+      target.order = Math.max(target.order, image.createdOrder);
     }
   }
 

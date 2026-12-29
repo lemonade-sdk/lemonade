@@ -2,10 +2,13 @@
 // one model's layers, inherit() folds the router's. Custom-argument scope
 // merging is separate, in resolve_scoped_custom_args().
 
+#include <lemon/backends/thenoise/thenoise.h>
 #include <lemon/recipe_options.h>
+#include <lemon/utils/custom_args.h>
 
 #include <cstdio>
 #include <string>
+#include <tuple>
 
 using json = nlohmann::json;
 using lemon::RecipeOptions;
@@ -362,6 +365,47 @@ int main() {
         failures += fail("stored: width read back as set",
                          good.stored_int_option("width").value_or(-1) == 1024,
                          std::to_string(good.stored_int_option("width").value_or(-1)), "1024");
+    }
+
+    // E1: an explicit "auto" device is a value, for every *_device option, so it
+    // overrides a lower layer's GPU; other options still treat "auto" as unset.
+    {
+        for (const auto& [recipe, key, inherited] : {
+                 std::tuple<std::string, std::string, std::string>{"sd-cpp", "sd-cpp_device", "rocm0"},
+                 {"llamacpp", "llamacpp_device", "Vulkan0"}}) {
+            RecipeOptions lower(recipe, {{key, inherited}});
+            RecipeOptions upper(recipe, {{key, "auto"}});
+            const std::string got = upper.inherit(lower).get_option(key).get<std::string>();
+            failures += fail((key + ": explicit auto overrides the inherited device").c_str(),
+                             got == "auto", got, "auto");
+        }
+
+        RecipeOptions lower("llamacpp", {{"llamacpp_backend", "vulkan"}});
+        RecipeOptions upper("llamacpp", {{"llamacpp_backend", "auto"}});
+        const std::string got = upper.inherit(lower).get_option("llamacpp_backend").get<std::string>();
+        failures += fail("llamacpp_backend: auto still inherits the lower layer",
+                         got == "vulkan", got, "vulkan");
+    }
+
+    {
+        const auto& reserved = lemon::backends::thenoise::reserved_custom_arg_flags();
+        const std::string stacked = "--devices cuda:0,cuda:1 --place dit=split";
+        RecipeOptions options("thenoise", {{"thenoise_args", stacked}});
+        const std::string got = options.string_option("thenoise_args").value_or("");
+        failures += fail("thenoise_args reaches the recipe options", got == stacked, got, stacked);
+        const std::string ok = lemon::utils::validate_custom_args(stacked, reserved, true);
+        failures += fail("thenoise_args may stack GPUs", ok.empty(), ok, "");
+        const std::string refused = lemon::utils::validate_custom_args("--port 1234", reserved);
+        failures += fail("thenoise_args may not replace a managed flag", !refused.empty(), refused, "an error");
+        for (const std::string args : {"--por 1", "--hos 0.0.0.0", "--por=1", "--d x", "--port=1"}) {
+            const std::string error = lemon::utils::validate_custom_args(args, reserved, true);
+            failures += fail(("thenoise_args may not abbreviate a managed flag: " + args).c_str(), !error.empty(), error, "an error");
+        }
+        const std::string nul = lemon::utils::validate_custom_args(std::string("--port\0x 1", 10), reserved, true);
+        failures += fail("thenoise_args may not hide a managed flag behind a NUL", !nul.empty(), nul, "an error");
+        // A longer flag that only begins like a managed one is the engine's own.
+        const std::string longer = lemon::utils::validate_custom_args("--device cuda:0 --variant fp16 --portal x", reserved, true);
+        failures += fail("thenoise_args keeps unmanaged flags", longer.empty(), longer, "");
     }
 
     std::printf("\n%d failures\n", failures);

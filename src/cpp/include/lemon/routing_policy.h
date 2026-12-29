@@ -11,6 +11,8 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 
+#include "lemon/cost_metadata.h"
+
 // Contract surface for the generic routing engine (the "Lemonade Router").
 //
 // This header is the foundation: the shared types, interfaces, and the engine
@@ -75,6 +77,13 @@ struct RouteContext {
         bool has_images = false;     // request carried image content parts
         std::size_t chars = 0;       // UTF-8 byte count of `input`
         std::size_t total_chars = 0; // UTF-8 byte count of all request text
+
+        // Conversation depth: the count of user-role turns in the request's
+        // `messages` (chat/completions) or `input` (Responses) array, at
+        // least 1 for any request that reaches the engine. Harness-agnostic
+        // (pure message count, no tool-call/error semantics) — see
+        // min_turns/max_turns.
+        std::size_t turn_count = 0;
 
         // The caller's requested output-length ceiling (OpenAI `max_tokens` /
         // `max_completion_tokens`), when present. This is a ceiling, not an
@@ -227,23 +236,23 @@ struct CostInfo {
     std::optional<std::string> cost_tier;              // "free" | "low" | "medium" | "high"
     std::optional<double> cost_input_per_million;      // USD per 1M input tokens
     std::optional<double> cost_output_per_million;     // USD per 1M output tokens
-    std::optional<double> latency_ms_hint;             // local/compute proxy
+    std::optional<double> latency_ms_hint;             // author's estimate, in ms
 
     // Serialize recognized fields for Decision::outputs["estimated_cost"].
     // Returns {} when every field is empty so callers can skip attachment.
     json to_json() const {
         json estimated = json::object();
         if (cost_tier) {
-            estimated["cost_tier"] = *cost_tier;
+            estimated[kCostTierKey] = *cost_tier;
         }
         if (cost_input_per_million) {
-            estimated["cost_input_per_million"] = *cost_input_per_million;
+            estimated[kCostInputPerMillionKey] = *cost_input_per_million;
         }
         if (cost_output_per_million) {
-            estimated["cost_output_per_million"] = *cost_output_per_million;
+            estimated[kCostOutputPerMillionKey] = *cost_output_per_million;
         }
         if (latency_ms_hint) {
-            estimated["latency_ms_hint"] = *latency_ms_hint;
+            estimated[kLatencyMsHintKey] = *latency_ms_hint;
         }
         return estimated;
     }
@@ -259,9 +268,16 @@ struct CostServices {
 
 // What a classifier sees when evaluated. Holds the request plus the injected
 // services it may call. The const& outlive the call.
+//
+// cost_services is by-value (unlike its const& siblings above) so existing
+// aggregate brace-init call sites that predate the "cost" classifier keep
+// compiling unchanged — an omitted trailing member just default-constructs an
+// empty CostServices, whereas a reference member has no such safe default.
+// Do not change this to a const&.
 struct ClassifierContext {
     const RouteContext& request;
     const ClassifierServices& services;
+    CostServices cost_services;
 };
 
 // Abstract base for every classifier type (semantic_similarity, classifier,
@@ -418,6 +434,10 @@ struct EvalContext {
     // ASCII-lowered copy of request.input, memoized so keyword leaves fold the
     // input at most once per request (the input is constant within a request).
     std::optional<std::string> lowered_input;
+
+    // By-value for the same reason as ClassifierContext::cost_services above —
+    // existing brace-init call sites that omit this field must keep compiling.
+    CostServices cost_services;
 };
 
 // A node in a rule's compiled match tree. Both composites (all/any/not) and

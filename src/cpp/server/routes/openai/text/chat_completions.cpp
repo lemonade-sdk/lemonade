@@ -1,5 +1,6 @@
 #include <lemon/utils/aixlog.hpp>
 
+#include "lemon/message_content.h"
 #include "lemon/router.h"
 #include "lemon/server/api_route.h"
 #include "lemon/server/model_loader.h"
@@ -15,6 +16,25 @@ namespace {
 
 using json = nlohmann::json;
 using ordered_json = nlohmann::ordered_json;
+
+ordered_json chat_context_schema(bool streaming) {
+    auto schema = ordered_json::parse(R"({
+        "type": "object",
+        "properties": {
+            "slot_id": {"type": "integer", "minimum": 0, "description": "Actual backend slot ID, when reported."},
+            "last_prompt_tokens": {"type": "integer", "minimum": 0, "description": "Total prepared prompt tokens, including cached tokens."},
+            "evaluated_prompt_tokens": {"type": "integer", "minimum": 0, "description": "Newly processed prompt tokens, when directly reported by the backend."},
+            "cached_prompt_tokens": {"type": "integer", "minimum": 0, "description": "Prompt tokens reused from cache, when reported."},
+            "uncached_prompt_tokens": {"type": "integer", "minimum": 0, "description": "Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work."},
+            "capacity_tokens": {"type": "integer", "minimum": 1, "description": "Loaded model context limit (per slot when applicable), not free shared KV capacity."},
+            "retained_context_tokens": {"type": "integer", "minimum": 0, "description": "Logical tokens retained in the slot at completion, not physical KV-cache occupancy."}
+        }
+    })");
+    schema["description"] = streaming
+        ? "Final choice chunk only: Request-scoped context for single-choice chat completions. Only available fields are returned."
+        : "Request-scoped context for single-choice chat completions. Only available fields are returned.";
+    return schema;
+}
 
 ordered_json chat_completion_schema() {
     auto schema = ordered_json::parse(R"({
@@ -66,6 +86,7 @@ ordered_json chat_completion_schema() {
          "The routing decision, when `model` names a `collection.router` model. See "
          "[Routing](./router.md#routing-collectionrouter) for the decision object."},
     };
+    schema["properties"]["x_lemonade_context"] = chat_context_schema(false);
     return schema;
 }
 
@@ -109,6 +130,7 @@ ordered_json chat_completion_chunk_schema() {
          "The routing decision, when `model` names a `collection.router` model. See "
          "[Routing](./router.md#routing-collectionrouter) for the decision object."},
     };
+    schema["properties"]["x_lemonade_context"] = chat_context_schema(true);
     return schema;
 }
 
@@ -135,6 +157,9 @@ const RouteArg kMaxCompletionTokens{"max_completion_tokens", ArgIn::JsonBody, {{
 const RouteArg kEnableThinking{"enable_thinking", ArgIn::JsonBody, {{"type", "boolean"}}, false, Support::Available,
                                "Lemonade extension: `false` turns off reasoning on models that think. `thinking: "
                                "false` does the same, and `enable_thinking` wins when both are sent."};
+const RouteArg kReasoningEffort{"reasoning_effort", ArgIn::JsonBody, {{"type", "string"}}, false, Support::Available,
+                                "Model-native reasoning effort. Use a value from the loaded model's "
+                                "`reasoning_effort_levels` in `/v1/health`, when available. Omit for model default."};
 
 } // namespace openai::chat
 
@@ -193,7 +218,7 @@ public:
             generation::kTemperature, openai::text::kRepeatPenalty, openai::text::kFrequencyPenalty,
             openai::text::kSeed, generation::kTopK, generation::kTopP, generation::kTools,
             kToolChoice, kResponseFormat, openai::text::kMaxTokens, kMaxCompletionTokens,
-            kEnableThinking, openai::text::kRouteTrace, model_loading::kCtxSize
+            kEnableThinking, kReasoningEffort, openai::text::kRouteTrace, model_loading::kCtxSize
         };
 
         RouteResponse completion;
@@ -324,8 +349,8 @@ protected:
                     LOG(DEBUG, "Server") << "Response contains tool_calls: " << message["tool_calls"].dump() << std::endl;
                 } else {
                     LOG(DEBUG, "Server") << "Response message does NOT contain tool_calls" << std::endl;
-                    if (message.contains("content")) {
-                        LOG(DEBUG, "Server") << "Message content: " << message["content"].get<std::string>().substr(0, 200) << std::endl;
+                    if (const auto content = openai::message_content(message)) {
+                        LOG(DEBUG, "Server") << "Message content: " << content->substr(0, 200) << std::endl;
                     }
                 }
             }

@@ -11,6 +11,8 @@
   "auto_evict": false,
   "auto_evict_threshold_pct": 0.9,
   "auto_update_models": false,
+  "backend_source": "github",
+  "backend_startup_timeout_seconds": 0,
   "broadcast": true,
   "cloud_providers": [],
   "config_version": 2,
@@ -25,9 +27,10 @@
   "extra_models_dir": "",
   "flm": {
     "args": "",
-    "prefer_system": false
+    "prefer_system": false,
+    "runtime": "xrt"
   },
-  "global_timeout": 600,
+  "global_timeout": 0,
   "gufo": {
     "args": ""
   },
@@ -36,6 +39,7 @@
     "args": "",
     "hrx_bin": "builtin"
   },
+  "inference_io_idle_timeout_seconds": -1,
   "inhibit_suspend": true,
   "kokoro": {
     "cpu_bin": "builtin"
@@ -57,6 +61,12 @@
   "log_level": "info",
   "log_max_file_size_mb": 10,
   "log_max_files": 5,
+  "loom": {
+    "args": "",
+    "backend": "auto",
+    "hrx_bin": "builtin",
+    "prefer_system": true
+  },
   "max_loaded_models": 1,
   "model_catalogs": [],
   "models_dir": "auto",
@@ -102,6 +112,19 @@
     "vulkan_bin": "builtin",
     "width": 512
   },
+  "sglang": {
+    "args": "",
+    "backend": "auto"
+  },
+  "strata": {
+    "args": "",
+    "backend": "auto",
+    "cuda_bin": "builtin",
+    "metal_bin": "builtin",
+    "parallel": 1,
+    "rocm_bin": "builtin",
+    "sycl_bin": "builtin"
+  },
   "telemetry": {
     "enabled": false,
     "hide_inputs": false,
@@ -127,12 +150,22 @@
         "id": []
       }
     },
-    "trust_incoming_trace_context": false
+    "trust_incoming_trace_context": false,
+    "usage_log": {
+      "content": "none",
+      "enabled": false,
+      "max_days": 90,
+      "max_size_mb": 100,
+      "path": ""
+    }
   },
   "thenoise": {
+    "args": "",
     "backend": "auto",
+    "cuda_args": "",
     "cuda_bin": "builtin",
     "lora_dir": "",
+    "rocm_args": "",
     "rocm_bin": "builtin",
     "upscaler_dir": ""
   },

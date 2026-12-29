@@ -123,11 +123,22 @@ static void test_an_undrawn_store() {
 
     ModelStore::Build build(store);
     check("an undrawn store is out of date", !build.up_to_date());
-    build.commit({{"user.Alpha", model("user.Alpha", true)}, {"Beta", model("Beta")}}, nullptr,
+    auto builtin = model("Beta", true);
+    builtin.labels = {"custom"};
+    build.commit({{"user.Alpha", model("user.Alpha", true)}, {"Beta", builtin},
+                  {"extra.Gamma", model("extra.Gamma", true)}}, nullptr,
                  {std::make_shared<StubCatalog>("stub")});
 
     const auto published = store.read();
-    check("a build publishes the set it composed", published->valid && published->models.size() == 2);
+    check("a build publishes the set it composed", published->valid && published->models.size() == 3);
+    const auto listed = store.supported_models();
+    const auto downloaded = store.downloaded_models();
+    check("registration identity survives bare public names",
+          listed.at("Alpha").user_registered && downloaded.at("Alpha").user_registered &&
+              published->find("user.Alpha")->user_registered);
+    check("catalog labels and imported names do not establish user registration",
+          !listed.at("Beta").user_registered && !listed.at("Gamma").user_registered &&
+              !downloaded.at("Beta").user_registered && !downloaded.at("Gamma").user_registered);
     check("with the catalogs that produced it recorded beside it",
           published->catalogs.size() == 1 && published->catalogs[0].id == "stub");
     check("and the names derived beside it",
@@ -499,7 +510,7 @@ static void test_a_write_during_a_rebuild_survives_it() {
         manager.register_user_model("user.Raced",
                                     json{{"model_name", "user.Raced"},
                                          {"recipe", "llamacpp"},
-                                         {"checkpoint", "org/raced:main.gguf"}});
+                                         {"checkpoint", "org/raced:main.gguf"}}, "", /*allow_backend_args=*/true);
     });
     const bool answered =
         registration.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
@@ -536,7 +547,7 @@ static void test_the_commit_publishes_the_filter_reasons() {
     // is the one that stays published.
     ModelInfo present = manager.get_model_info("Present-Model");
     present.recipe_options = RecipeOptions("llamacpp", json{{"ctx_size", 1024}});
-    manager.replace_options("Present-Model", present.recipe_options.to_json());
+    manager.replace_options("Present-Model", present.recipe_options.to_json(), /*allow_backend_args=*/true);
     check("a patch to one row keeps the table of what the host cannot run",
           !manager.get_model_filter_reason("Absent-Model").empty());
 }
@@ -627,7 +638,7 @@ static void test_the_published_names_follow_the_set() {
 
     manager.register_user_model("user.Alpha", json{{"model_name", "user.Alpha"},
                                                    {"recipe", "llamacpp"},
-                                                   {"checkpoint", "someone/Alpha:main.gguf"}});
+                                                   {"checkpoint", "someone/Alpha:main.gguf"}}, "", /*allow_backend_args=*/true);
     manager.get_supported_models();  // the registration invalidated the set
     check("the registration wins the bare name",
           manager.resolve_model_name("Alpha") == "user.Alpha");
@@ -647,13 +658,13 @@ static void test_a_write_seeds_from_what_readers_hold() {
 
     manager.register_user_model("user.Gamma", json{{"model_name", "user.Gamma"},
                                                    {"recipe", "llamacpp"},
-                                                   {"checkpoint", "org/gamma:main.gguf"}});
+                                                   {"checkpoint", "org/gamma:main.gguf"}}, "", /*allow_backend_args=*/true);
     manager.get_supported_models();  // the registration invalidated the set
     check("the registration is in the published set", manager.model_exists("user.Gamma"));
 
     ModelInfo alpha = manager.get_model_info("Alpha");
     alpha.recipe_options = RecipeOptions("llamacpp", json{{"ctx_size", 2048}});
-    manager.replace_options("Alpha", alpha.recipe_options.to_json());  // one row changes
+    manager.replace_options("Alpha", alpha.recipe_options.to_json(), /*allow_backend_args=*/true);  // one row changes
     check("a patch to one row leaves the rest of the set published",
           manager.model_exists("Alpha") && manager.model_exists("Beta") &&
               manager.model_exists("user.Gamma"));
@@ -720,6 +731,115 @@ static void test_a_download_moves_its_row() {
           f.store.read()->find("Alpha")->max_context_window == 0);
 }
 
+static void test_a_stale_file_check_cannot_clear_a_recovered_copy(const std::string& initial_source,
+                                                                 bool publish_download = false) {
+    Fixture f;
+    const auto weights = lemon::test::state_dir() / "recovered.gguf";
+    const auto projector = lemon::test::state_dir() / "recovered-projector.gguf";
+    std::ofstream(weights, std::ios::binary) << "GGUF";
+    std::ofstream(projector, std::ios::binary) << "GGUF";
+    auto copy = row("Alpha");
+    copy.downloaded = true;
+    copy.checkpoints["main"] = "org/Alpha:model.gguf";
+    copy.checkpoints["mmproj"] = "org/Alpha:projector.gguf";
+    copy.registry_source = initial_source;
+    copy.resolved_paths["main"] = lemon::utils::path_to_utf8(weights) + ".missing";
+    copy.resolved_paths["mmproj"] = lemon::utils::path_to_utf8(projector) + ".missing";
+    publish(f.store, {{"Alpha", copy}});
+    ModelInfo for_load = copy;
+    copy.registry_source = "huggingface";
+    copy.resolved_paths["main"] = lemon::utils::path_to_utf8(weights);
+    copy.resolved_paths["mmproj"] = lemon::utils::path_to_utf8(projector);
+
+    std::future<bool> checked;
+    {
+        ModelStore::Write recovery(f.store);
+        recovery.draft().at("Alpha") = copy;
+        const auto old = f.store.read();
+        const auto owners = old.use_count();
+        checked = std::async(std::launch::async, [&] {
+            if (publish_download) f.store.patch_download(f.artifacts, "Alpha", true, &for_load);
+            return f.store.is_downloaded(f.artifacts, "Alpha", &for_load);
+        });
+        // Publish the recovered paths after the checker has pinned the incomplete copy.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (old.use_count() == owners && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        check("the checker pinned the incomplete " + initial_source + " snapshot", old.use_count() > owners);
+    }
+    check("the pending check reports the recovered copy", checked.get());
+    check("the load receives the verified HF weights and projector",
+          for_load.registry_source == copy.registry_source && for_load.resolved_paths == copy.resolved_paths);
+    const auto current = f.store.find("Alpha");
+    check("the stale check leaves the HF copy installed after replacing " + initial_source, current && current->downloaded &&
+          current->registry_source == copy.registry_source && current->resolved_paths == copy.resolved_paths);
+}
+
+static void test_a_cloud_row_is_never_corrected_to_not_downloaded() {
+    Fixture f;
+    ModelInfo cloud = row("Nimbus");
+    cloud.recipe = "cloud";
+    cloud.downloaded = true;
+    cloud.checkpoints["main"] = "org/Nimbus:main.gguf";
+    cloud.max_context_window = 1048576;
+    cloud.max_output_tokens = 16384;
+    publish(f.store, {{"Nimbus", cloud}});
+
+    const std::uint64_t generation = f.store.generation();
+    check("a cloud model reports itself downloaded",
+          f.store.is_downloaded(f.artifacts, "Nimbus"));
+    check("the check does not publish a correction",
+          f.store.generation() == generation);
+    check("and its discovered context window survives the check",
+          f.store.read()->find("Nimbus")->max_context_window == 1048576);
+}
+
+static void test_a_collection_is_never_corrected_to_not_downloaded() {
+    for (const char* recipe : {lemon::COLLECTION_ROUTER_MODEL_RECIPE,
+                               lemon::COLLECTION_OMNI_MODEL_RECIPE}) {
+        Fixture f;
+        ModelInfo component = row("Classifier");
+        component.downloaded = true;
+        ModelInfo kit = row("Kit", recipe);
+        kit.downloaded = true;
+        kit.components = {"Classifier"};
+        kit.checkpoints["main"] = "";
+        publish(f.store, {{"Classifier", component}, {"Kit", kit}});
+
+        const std::uint64_t generation = f.store.generation();
+        const std::string name = std::string("a ") + recipe;
+        check(name + " with its components here reports itself downloaded",
+              f.store.is_downloaded(f.artifacts, "Kit"));
+        check(name + " is not corrected for having no files of its own",
+              f.store.generation() == generation && f.store.read()->find("Kit")->downloaded);
+    }
+}
+
+static void test_deleting_a_component_takes_its_collections_down() {
+    Fixture f;
+    ModelInfo component = row("Classifier");
+    component.downloaded = true;
+    ModelInfo bystander = row("Bystander");
+    bystander.downloaded = true;
+    ModelInfo kit = row("Kit", lemon::COLLECTION_ROUTER_MODEL_RECIPE);
+    kit.downloaded = true;
+    kit.components = {"Classifier", "Bystander"};
+    ModelInfo other = row("Other", lemon::COLLECTION_ROUTER_MODEL_RECIPE);
+    other.downloaded = true;
+    other.components = {"Bystander"};
+    publish(f.store, {{"Classifier", component}, {"Bystander", bystander},
+                      {"Kit", kit}, {"Other", other}});
+
+    f.store.patch_removed("Classifier");
+    check("a collection whose built-in component was deleted is not downloaded",
+          !f.store.read()->find("Kit")->downloaded);
+    check("and the load-time check agrees", !f.store.is_downloaded(f.artifacts, "Kit"));
+    check("a collection that does not use the deleted model stays downloaded",
+          f.store.read()->find("Other")->downloaded &&
+              f.store.is_downloaded(f.artifacts, "Other"));
+}
+
 static void test_a_model_that_is_not_here() {
     Fixture f;
     publish(f.store, {{"Alpha", row("Alpha")}});
@@ -752,6 +872,20 @@ static ModelInfo collection(const std::string& key, std::vector<std::string> com
     ModelInfo kit = row(key, lemon::COLLECTION_ROUTER_MODEL_RECIPE);
     kit.components = std::move(components);
     return kit;
+}
+
+static void test_local_validation_skips_a_replaced_checkpoint() {
+    Fixture f;
+    auto validated = row("user.Local");
+    validated.source = "local_path";
+    validated.checkpoints["main"] = "old.gguf";
+    auto replacement = validated;
+    replacement.checkpoints["main"] = "new.gguf";
+    publish(f.store, {{"user.Local", replacement}, {"coll", collection("coll", {"user.Local"})}});
+    f.store.patch_download(f.artifacts, "user.Local", true, &validated);
+    const auto current = f.store.read();
+    check("a stale local validation cannot install the replacement or its collection",
+          !current->find("user.Local")->downloaded && !current->find("coll")->downloaded);
 }
 
 // Both writers have to be inside patch_download at once to lose the collection's state, so
@@ -865,11 +999,18 @@ int run() {
     store_rebuild::test_a_write_seeds_from_what_readers_hold();
         // one row moving
     store_patch::test_a_download_moves_its_row();
+    store_patch::test_a_stale_file_check_cannot_clear_a_recovered_copy("modelscope");
+    store_patch::test_a_stale_file_check_cannot_clear_a_recovered_copy("huggingface");
+    store_patch::test_a_stale_file_check_cannot_clear_a_recovered_copy("huggingface", true);
     store_patch::test_a_model_that_is_not_here();
     store_patch::test_a_collection_follows_its_component();
+    store_patch::test_local_validation_skips_a_replaced_checkpoint();
     store_patch::test_two_components_landing_together();
     store_patch::test_what_a_delete_takes_and_leaves();
     store_patch::test_options_land_on_the_live_row();
+    store_patch::test_a_cloud_row_is_never_corrected_to_not_downloaded();
+    store_patch::test_a_collection_is_never_corrected_to_not_downloaded();
+    store_patch::test_deleting_a_component_takes_its_collections_down();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);
@@ -946,7 +1087,7 @@ static void register_model(ModelManager& manager,
                            const std::string& checkpoint) {
     manager.register_user_model(name, json{{"model_name", name},
                                            {"recipe", recipe},
-                                           {"checkpoint", checkpoint}});
+                                           {"checkpoint", checkpoint}}, "", /*allow_backend_args=*/true);
 }
 
 static void test_registration_publishes(ModelManager& manager) {
@@ -1017,7 +1158,7 @@ static void test_in_place_update_publishes(ModelManager& manager) {
         return;
     }
 
-    manager.replace_options("user.Options", json{{key, json(4096)}});
+    manager.replace_options("user.Options", json{{key, json(4096)}}, /*allow_backend_args=*/true);
 
     check("an in-place update publishes to readers",
           manager.get_model_info("user.Options").recipe_options.get_option(key) == json(4096));

@@ -89,6 +89,17 @@ RequestMiddleware::RequestMiddleware(RuntimeConfig* config, const RouteRegistry*
         : api_key_;
 }
 
+bool RequestMiddleware::is_admin_request(const httplib::Request& req) const {
+    if (admin_api_key_.empty()) {
+        return true;
+    }
+    if (!req.has_header("Authorization") ||
+        req.get_header_value("Authorization").size() < 7) {
+        return false;
+    }
+    return httplib::get_bearer_token_auth(req) == admin_api_key_;
+}
+
 void RequestMiddleware::install(httplib::Server& server) {
     server.set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
         return pre_route(req, res);
@@ -117,7 +128,24 @@ void RequestMiddleware::install(httplib::Server& server) {
                         {"path", req.path}
                     }}
                 };
-                res.set_content(error.dump(), "application/json");
+                if (res.get_header_value("Connection") == "close") {
+                    // httplib before 0.40 keeps reading the connection even with this
+                    // header, and would parse a body the handler left unread as the next
+                    // request. A content provider that fails after writing the whole body
+                    // makes httplib close the connection. It is given no length because
+                    // httplib applies a Range header to a sized provider even on a 404,
+                    // and can then skip the provider.
+                    auto body = error.dump();
+                    res.set_header("Content-Length", std::to_string(body.size()));
+                    res.set_content_provider(
+                        "application/json",
+                        [body = std::move(body)](size_t, httplib::DataSink& sink) {
+                            sink.write(body.data(), body.size());
+                            return false;
+                        });
+                } else {
+                    res.set_content(error.dump(), "application/json");
+                }
             }
         } else if (res.status == 400) {
             LOG(ERROR, "Server") << "400 Bad Request details - Body length: " << req.body.length()
@@ -137,6 +165,33 @@ void RequestMiddleware::install(httplib::Server& server) {
     server.set_logger([this](const httplib::Request& req, const httplib::Response& res) {
         log_response(req, res);
     });
+}
+
+void RequestMiddleware::install_not_found_routes(httplib::Server& server) {
+    // httplib reads a request body only after a route matches. Answering an unmatched
+    // request closes the socket with the body unread, which resets the connection, and
+    // on Windows the client then loses the 404. These catch-alls drop the body as it is
+    // read, so it is never held in memory. httplib tries content-reader routes before all
+    // other routes, so each pattern leaves out the paths that a route serves.
+    auto not_found = [](const httplib::Request& req, httplib::Response& res,
+                        const httplib::ContentReader& content_reader) {
+        // Some bodies are left unread. httplib parses a multipart body while reading it and
+        // holds everything before the first boundary. httplib before 0.35 decompresses a body
+        // with a Content-Encoding here without any size limit.
+        if (req.is_multipart_form_data() || req.has_header("Content-Encoding")) {
+            res.set_header("Connection", "close");
+        } else if (!content_reader([](const char*, size_t) { return true; }) &&
+                   res.status != -1) {
+            // Keep the status of a failed read (400 or 413). httplib built without TLS can
+            // fail a read without a status, and an unset status would be sent as 200.
+            return;
+        }
+        res.status = 404;
+    };
+    server.Post(registry_->unrouted_pattern("POST"), not_found);
+    server.Put(registry_->unrouted_pattern("PUT"), not_found);
+    server.Patch(registry_->unrouted_pattern("PATCH"), not_found);
+    server.Delete(registry_->unrouted_pattern("DELETE"), not_found);
 }
 
 httplib::Server::HandlerResponse RequestMiddleware::pre_route(const httplib::Request& req,
@@ -186,6 +241,7 @@ httplib::Server::HandlerResponse RequestMiddleware::authenticate(const httplib::
                                                                  httplib::Response& res) {
     telemetry::g_request_start_time = std::chrono::steady_clock::now();
     telemetry::g_current_auth_token = "";
+    telemetry::g_client_ip = req.remote_addr;
     if (req.has_header("X-Client-Session-Id")) {
         telemetry::g_current_client_session_id = req.get_header_value("X-Client-Session-Id");
     } else {
@@ -207,6 +263,7 @@ httplib::Server::HandlerResponse RequestMiddleware::authenticate(const httplib::
         }
     }
 
+    telemetry::g_current_route_decision.clear();
     telemetry::g_incoming_client_id.clear();
     telemetry::g_incoming_session_id.clear();
 

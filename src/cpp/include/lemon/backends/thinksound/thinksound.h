@@ -19,6 +19,8 @@ inline const BackendDescriptor descriptor = {
     /*uses_ctx_size*/   false,
     /*dynamic_models*/  false,
     /*options*/ {
+        {"thinksound_device", "--thinksound-device", "", "DEVICES",
+         "GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically", "Audio Generation Options"},
         {"thinksound_backend", "--thinksound", "", "BACKEND",
          "ThinkSound backend to use", "Audio Generation Options"},
     },
@@ -37,6 +39,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"audio-generation"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {"t5", "metaclip_text", "vae", "t5_tokenizer", "clip_tokenizer"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "",
     /*rocm_channels*/   {"stable"},
@@ -48,6 +51,10 @@ inline const BackendDescriptor descriptor = {
     /*arg_variants*/    {},
     /*bin_variants*/    {"vulkan", "rocm", "cuda"},
     /*config_extra*/    nlohmann::json::object(),
+    /*streams_model_from_storage*/ false,
+    /*containers*/      {},
+    /*mode_capability_requirements*/ {},
+    /*common_gpu_visibility*/ true,
 };
 
 }  // namespace thinksound

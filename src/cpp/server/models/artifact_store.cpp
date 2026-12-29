@@ -94,6 +94,9 @@ void cleanup_empty_parents(const fs::path& path, const fs::path& stop_dir) {
     }
 }
 
+bool remove_blob_if_unreferenced(const fs::path& blob_path, const fs::path& repo_dir,
+                                 const fs::path& ignored);
+
 // A snapshot entry that is a symlink into blobs/ shares that blob with every other
 // entry pointing at it, so the blob may only go when nothing references it.
 void cleanup_orphaned_blob(const fs::path& file_path, const fs::path& repo_dir) {
@@ -106,29 +109,50 @@ void cleanup_orphaned_blob(const fs::path& file_path, const fs::path& repo_dir) 
     if (ec) return;
     fs::path blob_path = fs::canonical(file_path.parent_path() / link_target, ec);
     if (ec || !fs::exists(blob_path)) return;
+    remove_blob_if_unreferenced(blob_path, repo_dir, file_path);
+}
+
+// `ignored` is an entry about to go, so it does not count as a reference. True
+// when the blob was removed.
+bool remove_blob_if_unreferenced(const fs::path& blob_path, const fs::path& repo_dir,
+                                 const fs::path& ignored) {
+    std::error_code ec;
+    // A snapshot entry may link anywhere, and blobs/ may itself be a link to a
+    // directory other repositories share; only a blob this repository stores is its
+    // to reclaim, since the reference scan below sees no link from outside it.
+    const fs::path repo_root = fs::canonical(repo_dir, ec);
+    if (ec) return false;
+    const fs::path blobs_root = fs::weakly_canonical(repo_dir / "blobs", ec);
+    if (ec || !path_inside_lexically(blobs_root, repo_root) ||
+        !path_inside_lexically(blob_path, blobs_root)) {
+        return false;
+    }
 
     fs::path snapshots_dir = repo_dir / "snapshots";
-    if (!fs::exists(snapshots_dir)) return;
+    if (!fs::exists(snapshots_dir)) return false;
 
     for (auto& entry : fs::recursive_directory_iterator(snapshots_dir, ec)) {
         if (ec) break;
-        if (entry.path() == file_path) continue;
+        if (entry.path() == ignored) continue;
         if (!fs::is_symlink(entry.path(), ec) || ec) continue;
 
         fs::path other_target = fs::read_symlink(entry.path(), ec);
         if (ec) continue;
         if (fs::canonical(entry.path().parent_path() / other_target, ec) == blob_path) {
-            return;  // Another entry still points here.
+            return false;  // Another entry still points here.
         }
     }
 
     LOG(INFO, kLog) << "Removing orphaned blob: " << utils::path_to_utf8(blob_path) << std::endl;
+    ec.clear();
     fs::remove(blob_path, ec);
+    const bool removed = !ec;
 
     fs::path blobs_dir = blob_path.parent_path();
     if (fs::exists(blobs_dir) && fs::is_empty(blobs_dir, ec) && !ec) {
         fs::remove(blobs_dir, ec);
     }
+    return removed;
 }
 
 void cleanup_orphaned_blobs_under(const fs::path& path, const fs::path& repo_dir) {
@@ -420,25 +444,74 @@ std::uint64_t ModelArtifactStore::size_bytes(const fs::path& path) {
     return total;
 }
 
-std::vector<ModelFileInfo> ModelArtifactStore::list_files(const ModelInfo& info) const {
+std::vector<ModelFileInfo> ModelArtifactStore::list_files(const ModelInfo& info) {
     std::vector<ModelFileInfo> files;
     files.reserve(info.resolved_paths.size());
 
+    const auto has_parent_reference = [](const fs::path& path) {
+        return std::find(path.begin(), path.end(), fs::path("..")) != path.end();
+    };
+    const auto has_unresolved_parent_reference = [&](const fs::path& path) {
+#ifdef _WIN32
+        // Win32 normalizes ordinary paths before lookup, but not extended-length paths.
+        if (path.native().compare(0, 4, L"\\\\?\\") != 0) return false;
+#endif
+        fs::path prefix;
+        for (const auto& component : path) {
+            if (component == fs::path("..") && !prefix.empty() &&
+                !safe_is_directory(prefix)) {
+                return true;
+            }
+            prefix /= component;
+        }
+        return false;
+    };
+    const auto display_path = [&](const fs::path& path) {
+        fs::path result = has_parent_reference(path) ? path : path.lexically_normal();
+        if (!result.has_filename() && result != result.root_path()) result = result.parent_path();
+        return result;
+    };
+    const auto identity_path = [&](const fs::path& path) {
+        if (has_unresolved_parent_reference(path)) return path;
+
+        std::error_code ec;
+        fs::path result = fs::weakly_canonical(path, ec);
+        if (ec) {
+            LOG(WARNING, kLog) << "Failed to resolve model file identity for '"
+                               << utils::path_to_utf8(path) << "': " << ec.message() << std::endl;
+            return path;
+        }
+        return result;
+    };
+    std::map<fs::path, std::string> explicit_roles;
+    for (const auto& [role, resolved_path] : info.resolved_paths) {
+        if (!resolved_path.empty()) {
+            explicit_roles.emplace(identity_path(utils::path_from_utf8(resolved_path)), role);
+        }
+    }
+    std::set<fs::path> listed_paths;
     for (const auto& [role, resolved_path] : info.resolved_paths) {
         if (resolved_path.empty()) {
             continue;
         }
 
-        auto checkpoint_files = gguf_files(resolved_path);
+        const fs::path checkpoint_path = utils::path_from_utf8(resolved_path);
+        auto checkpoint_files = has_unresolved_parent_reference(checkpoint_path)
+                                    ? std::vector<std::string>{resolved_path}
+                                    : gguf_files(resolved_path);
         std::sort(checkpoint_files.begin(), checkpoint_files.end());
         for (const auto& file_path : checkpoint_files) {
-            fs::path path = utils::path_from_utf8(file_path);
-            const bool path_exists = safe_exists(path);
+            const fs::path path = utils::path_from_utf8(file_path);
+            const fs::path key = identity_path(path);
+            if (!listed_paths.insert(key).second) continue;
+            const fs::path metadata_path = display_path(path);
+            const bool path_exists = !has_unresolved_parent_reference(path) && safe_exists(path);
+            const auto explicit_role = explicit_roles.find(key);
 
             ModelFileInfo file;
-            file.name = utils::path_to_utf8(path.filename());
-            file.path = file_path;
-            file.role = role;
+            file.name = utils::path_to_utf8(metadata_path.filename());
+            file.path = utils::path_to_utf8(metadata_path);
+            file.role = explicit_role != explicit_roles.end() ? explicit_role->second : role;
             file.exists = path_exists;
             file.size_bytes = path_exists ? size_bytes(path) : 0;
             files.push_back(std::move(file));
@@ -769,8 +842,11 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
 
     // A download that never resolved can still leave resumable .partial files and
     // a manifest behind.
+    const backends::BackendOps* ops = backends::ops_for(info.recipe);
     if (current.resolved_path().empty()) {
-        report.cleaned_partial_download = cleanup_incomplete_download(current, all_models);
+        report.cleaned_partial_download = cleanup_incomplete_download(
+            current, all_models, ops->external_copies(current, root()));
+        ops->forget_external_copies(info, root());
         return report;
     }
 
@@ -782,12 +858,27 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
 
     const fs::path managed_root = utils::path_from_utf8(root());
 
+    // A copy the backend reads in place is its owner's to keep; the delete only
+    // stops reading it.
+    const std::vector<std::string> external = ops->external_copies(current, root());
+    const auto is_external = [&external](const std::string& path) {
+        return std::find(external.begin(), external.end(), path) != external.end();
+    };
+    // extra_models_dir may overlap models_dir, so a repository directory can hold
+    // such a copy, and removing the directory would take the copy with it.
+    const auto holds_external = [&external](const fs::path& dir) {
+        return std::any_of(external.begin(), external.end(), [&dir](const std::string& path) {
+            return path_inside(utils::path_from_utf8(path), dir);
+        });
+    };
+
     // A registered model is refused here, before anything is removed: the error the
     // caller gets has to mean a server that did nothing.
     bool outside = false;
     for (const std::string& type : ownership.cache_dir) {
         const std::string resolved = current.resolved_path(type);
-        if (!resolved.empty() && !path_inside(utils::path_from_utf8(resolved), managed_root)) {
+        if (!resolved.empty() && !is_external(resolved) &&
+            !path_inside(utils::path_from_utf8(resolved), managed_root)) {
             outside = true;
         }
     }
@@ -799,7 +890,7 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
     for (const std::string& type : ownership.cache_dir) {
         const std::string checkpoint = info.checkpoint(type);
         const std::string resolved_str = current.resolved_path(type);
-        if (resolved_str.empty()) continue;
+        if (resolved_str.empty() || is_external(resolved_str)) continue;
         const fs::path resolved = utils::path_from_utf8(resolved_str);
 
         if (!path_inside(resolved, managed_root)) {
@@ -843,7 +934,7 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
             classify_pending(repo_dir, variant, info.model_name, claims.variants,
                              /*unattributed_is_mine=*/false);
 
-        if (claims.occupied.empty() && !pending.foreign) {
+        if (claims.occupied.empty() && !pending.foreign && !holds_external(repo_dir)) {
             if (safe_exists(repo_dir)) {
                 LOG(INFO, kLog) << "Removing repository cache: " << utils::path_to_utf8(repo_dir)
                                 << std::endl;
@@ -879,7 +970,8 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
         }
 
         for (const fs::path& path : ours) {
-            if (claims_cover(claims.occupied, path.lexically_normal()) || !safe_exists(path)) {
+            if (claims_cover(claims.occupied, path.lexically_normal()) || !safe_exists(path) ||
+                is_external(utils::path_to_utf8(path))) {
                 continue;
             }
             cleanup_orphaned_blobs_under(path, repo_dir);
@@ -895,16 +987,21 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
 
     // A model served from elsewhere can still have left its own bytes here; refusing
     // to follow it out of the managed cache is not a refusal to clean the cache.
-    if (outside) {
-        report.cleaned_partial_download = cleanup_incomplete_download(current, all_models);
+    // A copy read in place leaves nothing resolved here to remove, but a cancelled
+    // update of the rest can have left its partial files.
+    if (outside || !external.empty()) {
+        report.cleaned_partial_download =
+            cleanup_incomplete_download(current, all_models, external);
     }
+    ops->forget_external_copies(info, root());
 
     return report;
 }
 
 // Whatever a cancelled download left behind.
 bool ModelArtifactStore::cleanup_incomplete_download(const ModelInfo& info,
-                                                     const KnownModels& all_models) const {
+                                                     const KnownModels& all_models,
+                                                     const std::vector<std::string>& keep) const {
     const std::string main_checkpoint = info.checkpoint("main");
     const std::string main_repo = repo_id_from_checkpoint(main_checkpoint);
     if (main_repo.empty()) {
@@ -934,6 +1031,11 @@ bool ModelArtifactStore::cleanup_incomplete_download(const ModelInfo& info,
 
     if (snapshot_holds_unclaimed_file(repo_dir, variant,
                                       own_download_files(repo_dir, info.model_name))) {
+        pending.foreign = true;
+    }
+    if (std::any_of(keep.begin(), keep.end(), [&repo_dir](const std::string& path) {
+            return path_inside(utils::path_from_utf8(path), repo_dir);
+        })) {
         pending.foreign = true;
     }
 
@@ -1042,6 +1144,198 @@ void ModelArtifactStore::remove_unused_snapshot(const fs::path& repo_cache_dir,
                                                 const std::string& snapshot_dir,
                                                 const std::string& active_ref) const {
     models::remove_unused_snapshot(repo_cache_dir, snapshot_dir, active_ref);
+}
+
+// A shard is unusable without its siblings, so a family is kept or removed whole.
+static std::vector<fs::path> with_shard_family(const fs::path& file) {
+    std::vector<fs::path> family{file};
+    std::string base;
+    int total = 0;
+    if (!is_gguf_shard_filename(file.filename().string(), &base, &total)) return family;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(file.parent_path(), safe_dir_options, ec)) {
+        if (ec) break;
+        const fs::path sibling = entry.path().lexically_normal();
+        if (sibling != file && same_shard_family(sibling.filename().string(), base, total)) {
+            family.push_back(sibling);
+        }
+    }
+    return family;
+}
+
+SupersededReport ModelArtifactStore::remove_superseded_files(
+    const std::vector<fs::path>& replaced, const KnownModels& all_models) const {
+    SupersededReport report;
+
+    std::vector<fs::path> roots{utils::path_from_utf8(root())};
+    if (hooks_.extra_models_dir != nullptr) {
+        const std::string extra = hooks_.extra_models_dir();
+        if (!extra.empty()) roots.push_back(utils::path_from_utf8(extra));
+    }
+
+    // <root>/<repo>/snapshots/<id>/...: the repository directory, or empty when the
+    // file lies anywhere else.
+    const auto repo_dir_of = [&roots](const fs::path& file) -> fs::path {
+        for (fs::path dir = file.parent_path(); dir.has_relative_path(); dir = dir.parent_path()) {
+            if (dir.parent_path().filename() != "snapshots") continue;
+            const fs::path repo = dir.parent_path().parent_path();
+            std::error_code ec;
+            for (const auto& root : roots) {
+                if (fs::equivalent(repo.parent_path(), root, ec)) return repo;
+            }
+            return {};
+        }
+        return {};
+    };
+
+    struct Candidate {
+        fs::path file;
+        fs::path repo_dir;
+    };
+    std::vector<Candidate> candidates;
+    std::set<fs::path> seen;
+    std::set<std::string> repo_dir_names;
+    for (const auto& path : replaced) {
+        if (path.empty() || !safe_exists(path)) continue;
+        const fs::path normal = path.lexically_normal();
+        std::vector<fs::path> files;
+        if (safe_is_directory(normal)) {
+            // A directory checkpoint: what the new version dropped or renamed is only
+            // found by walking the old directory.
+            std::error_code ec;
+            for (auto it = fs::recursive_directory_iterator(normal, safe_dir_options, ec);
+                 !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                std::error_code type_ec;
+                if (it->is_symlink(type_ec) || it->is_regular_file(type_ec)) {
+                    files.push_back(it->path().lexically_normal());
+                }
+            }
+        } else {
+            files = with_shard_family(normal);
+        }
+        for (const auto& file : files) {
+            const fs::path repo_dir = repo_dir_of(file);
+            if (repo_dir.empty() || safe_is_directory(file) || !seen.insert(file).second) continue;
+            // The active snapshot is the version in use: a model's companion files
+            // there (config, tokenizer) are claimed by no checkpoint path, so only
+            // a superseded snapshot may be cleaned. No refs/main, no proof either way.
+            const std::string active = active_snapshot_ref(repo_dir);
+            const fs::path relative = file.lexically_relative(repo_dir / "snapshots");
+            if (active.empty() || relative.empty() ||
+                *relative.begin() == utils::path_from_utf8(active)) {
+                continue;
+            }
+            candidates.push_back({file, repo_dir});
+            repo_dir_names.insert(repo_dir.filename().string());
+        }
+    }
+    if (candidates.empty()) return report;
+
+    const auto location_of = [](const fs::path& path) {
+        std::error_code ec;
+        const fs::path parent = fs::weakly_canonical(path.parent_path(), ec);
+        return ec ? path.lexically_normal() : (parent / path.filename()).lexically_normal();
+    };
+
+    std::set<fs::path> in_use_hops;
+    const auto record_hops = [&](fs::path path) {
+        for (int hop = 0; hop < 40; ++hop) {
+            const fs::path here = location_of(path);
+            in_use_hops.insert(here);
+            std::error_code ec;
+            if (!fs::is_symlink(here, ec) || ec) return;
+            const fs::path target = fs::read_symlink(here, ec);
+            if (ec) return;
+            path = target.is_absolute() ? target : here.parent_path() / target;
+        }
+    };
+
+    // Where every model finds its bytes now. A model sharing one of these
+    // repositories is resolved again, since refs/main has just moved under it.
+    std::set<fs::path> in_use_files;
+    std::vector<fs::path> in_use_dirs;
+    for (const auto& [name, model] : all_models) {
+        (void)name;
+        ModelInfo current = model;
+        bool shares_repo = false;
+        for (const auto& [type, checkpoint] : current.checkpoints) {
+            (void)type;
+            const std::string repo = repo_id_from_checkpoint(checkpoint);
+            if (!repo.empty() &&
+                repo_dir_names.count(backends::hf_cache::repo_id_to_cache_dir_name(
+                    repo, registry_source_of(current)))) {
+                shares_repo = true;
+                break;
+            }
+        }
+        // A model the hardware filter hides was never resolved; it still has bytes.
+        if ((shares_repo && current.source.empty()) || current.resolved_paths.empty()) {
+            resolve_all(current);
+        }
+        for (const auto& [type, resolved] : current.resolved_paths) {
+            (void)type;
+            if (resolved.empty()) continue;
+            const fs::path path = utils::path_from_utf8(resolved).lexically_normal();
+            if (safe_is_directory(path)) {
+                in_use_dirs.push_back(path);
+                std::error_code ec;
+                const fs::path real = fs::weakly_canonical(path, ec);
+                if (!ec) in_use_dirs.push_back(real);
+                continue;
+            }
+            for (const auto& file : with_shard_family(path)) {
+                in_use_files.insert(file);
+                record_hops(file);
+            }
+        }
+    }
+
+    for (const auto& candidate : candidates) {
+        const fs::path location = location_of(candidate.file);
+        const bool in_use =
+            in_use_files.count(candidate.file) != 0 || in_use_hops.count(location) != 0 ||
+            std::any_of(in_use_dirs.begin(), in_use_dirs.end(), [&](const fs::path& dir) {
+                return path_inside_lexically(candidate.file, dir) ||
+                       path_inside_lexically(location, dir);
+            });
+        if (in_use) {
+            ++report.kept_in_use;
+            continue;
+        }
+
+        std::error_code ec;
+        fs::path blob;
+        if (fs::is_symlink(candidate.file, ec)) {
+            blob = fs::canonical(candidate.file, ec);
+            if (ec) blob.clear();
+        }
+        // A link frees nothing itself; its bytes count only if its blob goes too.
+        const std::uintmax_t size = fs::file_size(candidate.file, ec);
+        std::uint64_t bytes = ec ? 0 : static_cast<std::uint64_t>(size);
+        // Another name for the same bytes, such as the next snapshot's link, keeps
+        // them on disk.
+        const fs::path& bytes_at = blob.empty() ? candidate.file : blob;
+        if (fs::hard_link_count(bytes_at, ec) > 1 && !ec) bytes = 0;
+
+        ec.clear();
+        fs::remove(candidate.file, ec);
+        if (ec) {
+            ++report.failed;
+            LOG(WARNING, kLog) << "Could not remove the previous version's "
+                               << utils::path_to_utf8(candidate.file) << " (" << ec.message()
+                               << "); it stays until the model is updated or deleted again"
+                               << std::endl;
+            continue;
+        }
+        if (!blob.empty() && (in_use_hops.count(location_of(blob)) != 0 ||
+                              !remove_blob_if_unreferenced(blob, candidate.repo_dir, {}))) {
+            bytes = 0;
+        }
+        cleanup_empty_parents(candidate.file, candidate.repo_dir / "snapshots");
+        ++report.removed;
+        report.bytes += bytes;
+    }
+    return report;
 }
 
 std::string ModelArtifactStore::processed_snapshot_id(const fs::path& repo_cache_dir,
@@ -1166,6 +1460,33 @@ bool ModelArtifactStore::adopt_extra_cache(ModelInfo& info,
     return true;
 }
 
+fs::path ModelArtifactStore::repo_cache_dir(const ModelInfo& info, const std::string& repo_id,
+                                            const std::string& cache_dir_name) const {
+    const fs::path managed = utils::path_from_utf8(root()) / cache_dir_name;
+    const std::string extra_dir =
+        hooks_.extra_models_dir != nullptr ? hooks_.extra_models_dir() : std::string();
+    if (extra_dir.empty() || !info.source.empty() || repo_id.empty()) return managed;
+
+    // Compared against the repository directory, not the extra root: the root may
+    // contain the managed cache, and a managed copy must not read as adopted.
+    const fs::path extra_root = utils::path_from_utf8(extra_dir);
+    const fs::path extra_repo = extra_root / cache_dir_name;
+    const std::string main_repo = repo_id_from_checkpoint(info.checkpoint("main"));
+    const fs::path extra_main_repo = main_repo.empty() ? fs::path() :
+        extra_root / backends::hf_cache::repo_id_to_cache_dir_name(main_repo, registry_source_of(info));
+    for (const auto& [type, checkpoint] : info.checkpoints) {
+        if (repo_id_from_checkpoint(checkpoint) != repo_id) continue;
+        const fs::path resolved = utils::path_from_utf8(info.resolved_path(type));
+        if (resolved.empty()) continue;
+        if (resolved.parent_path() == managed / "snapshots") return managed;
+        if (path_inside(resolved, extra_repo) ||
+            (type != "main" && !extra_main_repo.empty() && path_inside(resolved, extra_main_repo))) {
+            return extra_repo;
+        }
+    }
+    return managed;
+}
+
 backends::DownloadPolicy ModelArtifactStore::download_policy(const ModelInfo& info) const {
     backends::BackendOpsContext ctx;
     ctx.artifacts = this;
@@ -1185,17 +1506,11 @@ void ModelArtifactStore::resolve_all(ModelInfo& info) const {
 }
 
 // Replace the static registry size with the aggregate on-disk size once the
-// files exist, so directory-checkpoint models (whose repos can carry more than
-// the registry estimate) report what was actually downloaded. A sharded GGUF
-// resolves to a single shard, which for unsloth-style layouts is a small stub,
-// so the whole family is summed instead.
+// files exist. The inventory expands shard families and counts shared paths once.
 void ModelArtifactStore::refresh_on_disk_size(ModelInfo& info) {
     uintmax_t total_size = 0;
-    for (auto& [type, path] : info.resolved_paths) {
-        (void)type;
-        fs::path resolved = utils::path_from_utf8(path);
-        uintmax_t shard_total = sharded_gguf_size_bytes(resolved);
-        total_size += (shard_total > 0) ? shard_total : models::ModelArtifactStore::size_bytes(resolved);
+    for (const auto& file : list_files(info)) {
+        total_size += file.size_bytes;
     }
     if (total_size == 0) {
         return;

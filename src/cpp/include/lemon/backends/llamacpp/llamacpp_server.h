@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace lemon {
@@ -39,7 +40,7 @@ public:
                                    const std::string& request_body,
                                    httplib::DataSink& sink,
                                    bool sse = true,
-                                   long timeout_seconds = 0,
+                                   long timeout_seconds = utils::HttpClient::kNoTimeout,
                                    TelemetryCallback telemetry_callback = nullptr) override;
 
     // IEmbeddingsServer implementation
@@ -61,6 +62,10 @@ public:
     json tokenize(const json& request) override;
 
 private:
+    // Checks that llama-server started `requests` slots of `ctx_size` tokens
+    // (when more than one was asked for) and records what /health reports.
+    void report_parallel_requests(int requests, int ctx_size);
+
     // llama-server echoes the local .gguf path it was launched with (`-m <path>`)
     // in the OpenAI `model` field. Rewrite it to the client-facing model id so
     // responses don't leak absolute filesystem paths (and usernames).
@@ -78,10 +83,17 @@ private:
     json classify_with_rule_head(const json& request);
 
     std::shared_ptr<const llamacpp::RuleHead> rule_head_;
-    // {special tokens around an empty input, tokens in the elision marker}: fixed
-    // for a loaded model, so counted once by the first rule-head request.
+    struct RuleHeadCounts {
+        size_t specials = 0;  // special tokens around an empty input
+        size_t lead = 0;      // how many of them come before the input
+        size_t elision = 0;   // tokens in the elision marker
+        bool one_call = false;  // the special tokens wrap any input the same way
+    };
+    // Fixed for a loaded model, so counted once by the first rule-head request.
+    // Clients repeat their label sets, so the tokens of a label block are kept too.
     std::mutex rule_head_counts_mutex_;
-    std::optional<std::pair<size_t, size_t>> rule_head_counts_;
+    std::optional<RuleHeadCounts> rule_head_counts_;
+    std::unordered_map<std::string, json> rule_head_label_tokens_;
     bool decision_model_ = false;
     std::string decision_type_;
     int64_t decision_max_head_tokens_ = 0;

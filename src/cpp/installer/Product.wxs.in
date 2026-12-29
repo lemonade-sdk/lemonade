@@ -160,6 +160,11 @@
 
       <!-- lemond.exe is not installed on Windows; LemonadeServer.exe embeds the server -->
 
+      <!-- LemonadeServer.exe runs this from its own directory to read HIP's device order -->
+      <Component Id="LemonadeHipProbe" Guid="91f90b40-90e4-4176-bc85-c99aa7ac9abe">
+        <File Id="lemonade_hip_probe.exe" Source="$(var.BuildDir)\Release\lemonade-hip-probe.exe" KeyPath="yes" />
+      </Component>
+
       <Component Id="LemonadeCli" Guid="12ffa6b7-831b-4d56-889c-3e7f43c8d134">
         <File Id="lemonade.exe" Source="$(var.BuildDir)\Release\lemonade.exe" KeyPath="yes" />
       </Component>
@@ -212,6 +217,10 @@
 
       <Component Id="ToolDefinitionsJson" Directory="ResourcesDir" Guid="34fce303-8631-48e5-b6d4-fb22d0ba7b59">
         <File Id="toolDefinitions.json" Source="$(var.BuildDir)\Release\resources\toolDefinitions.json" KeyPath="yes" />
+      </Component>
+
+      <Component Id="StrataPreparePy" Directory="ResourcesDir" Guid="751f395e-1c86-4c34-9f34-2b748defdbca">
+        <File Id="strata_prepare.py" Source="$(var.BuildDir)\Release\resources\strata_prepare.py" KeyPath="yes" />
       </Component>
 
       <Component Id="ArchitectureDefaultsJson" Directory="ResourcesDir" Guid="f04a62d1-8b3e-4c2a-9f5d-7e1b8c3a0d4e">
@@ -282,6 +291,27 @@
       <RegistryValue Root="HKCU" Key="Software\AMD\Lemonade Server" Name="Desktop" Type="integer" Value="1" KeyPath="yes" />
     </Component>
 
+<?if $(var.IncludeTauriApp) = 1 ?>
+    <!-- Separate components keep these shortcuts out of the minimal MSI. -->
+    <Component Id="LemonadeAppStartMenuShortcut" Directory="ProgramMenuDir" Guid="2f75e3fa-f2df-561c-a0a2-552e9adb46a2">
+      <Shortcut Id="LemonadeAppStartMenuShortcutId"
+                Name="Lemonade App"
+                Target="[TauriAppDir]lemonade-app.exe"
+                WorkingDirectory="TauriAppDir"
+                Icon="LemonadeIcon" />
+      <RegistryValue Root="HKCU" Key="Software\AMD\Lemonade Server" Name="AppStartMenu" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Component Id="LemonadeAppDesktopShortcut" Directory="DesktopFolder" Guid="b8b6439e-6567-50de-8615-022fd9b117fb" Condition="ADDDESKTOPSHORTCUT = 1">
+      <Shortcut Id="LemonadeAppDesktopShortcutId"
+                Name="Lemonade App"
+                Target="[TauriAppDir]lemonade-app.exe"
+                WorkingDirectory="TauriAppDir"
+                Icon="LemonadeIcon" />
+      <RegistryValue Root="HKCU" Key="Software\AMD\Lemonade Server" Name="AppDesktop" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+<?endif?>
+
     <!-- Auto-start on login: Lemonade.exe in Startup folder -->
     <Component Id="StartupShortcut" Directory="StartupFolder" Guid="d0e1f2a3-b4c5-4d6e-7f8a-9b0c1d2e3f4a">
       <Shortcut Id="StartupShortcutId"
@@ -306,6 +336,8 @@
 <?endif?>
 <?if $(var.IncludeTauriApp) = 1 ?>
       <ComponentGroupRef Id="TauriAppComponents" />
+      <ComponentRef Id="LemonadeAppStartMenuShortcut" />
+      <ComponentRef Id="LemonadeAppDesktopShortcut" />
 <?endif?>
       <ComponentRef Id="CleanupProtocolHandler" />
       <ComponentRef Id="PathEnvironmentUser" />

@@ -521,3 +521,16 @@ logging system.
 > LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 > SOFTWARE.
+
+## OpenSSL
+
+Lemonade uses [OpenSSL](https://www.openssl.org/) (3.x) for TLS/HTTPS support
+and cryptographic digest verification, licensed under the Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0).
+
+> Copyright 1998-2026 The OpenSSL Project Authors. All Rights Reserved.
+>
+> Licensed under the Apache License 2.0 (the "License").  You may not use
+> this file except in compliance with the License.  You can obtain a copy
+> in the file LICENSE in the source distribution or at
+> https://www.openssl.org/source/license.html.

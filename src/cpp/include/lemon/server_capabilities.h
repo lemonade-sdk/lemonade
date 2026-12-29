@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <type_traits>
@@ -98,6 +100,22 @@ public:
     virtual json image_generations(const json& request) = 0;
     virtual json image_edits(const json& request) = 0;
     virtual json image_variations(const json& request) = 0;
+};
+
+// Video generation capability (text or image -> video). Separate from
+// IImageServer so a caller asking for an image can never resolve to a video
+// model: the two take different parameters and differ by orders of magnitude
+// in runtime.
+class IVideoServer : public virtual ICapability {
+public:
+    // Called with {"stage", "completed", "total"} each time the backend reports how far
+    // the clip has got; a count the backend cannot give is null.
+    using ProgressFn = std::function<void(const json& progress)>;
+
+    virtual ~IVideoServer() = default;
+    virtual json video_generations(const json& request,
+                                   std::atomic<bool>* cancel = nullptr,
+                                   const ProgressFn& progress = {}) = 0;
 };
 
 class IUpscaleServer : public virtual ICapability {

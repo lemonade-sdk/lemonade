@@ -231,6 +231,23 @@ def smoke_generate_image_dispatch(mcp_url, _cfg):
     detail(f"structured error: {truncate(text, 120)}")
 
 
+def smoke_generate_3d_dispatch(mcp_url, _cfg):
+    """Reject invalid input combinations before starting a GPU workload."""
+    invalid = (
+        ({}, "exactly one"),
+        ({"image": "AA==", "prompt": "chair"}, "exactly one"),
+        ({"image": "AA==", "image_model": "SD-Turbo"}, "image_model"),
+        ({"prompt": ""}, "non-empty"),
+        ({"prompt": "chair", "image_model": ""}, "image_model"),
+    )
+    for arguments, expected in invalid:
+        result = tools_call(mcp_url, "lemonade_generate_3d", arguments)
+        assert result.get("isError") is True, f"expected isError: {result}"
+        text = assert_text_content(result)
+        assert expected in text.lower(), f"unexpected text: {text}"
+        detail(f"structured error: {truncate(text, 120)}")
+
+
 def smoke_omni_dispatch(mcp_url, _cfg):
     """A non-collection model must short-circuit with a structured isError."""
     result = tools_call(
@@ -395,6 +412,7 @@ def build_plan(args):
             smoke_generate_image_live if live_image else smoke_generate_image_dispatch,
         )
     )
+    smokes.append(("lemonade_generate_3d", smoke_generate_3d_dispatch))
     smokes.append(
         (
             "lemonade_omni (live)" if live_omni else "lemonade_omni",
@@ -497,6 +515,27 @@ def main():
         # Big models can take a long time; bump timeout for live mode.
         timeout = LIVE_PULL_TIMEOUT if model != TINY_MODEL else 600
         pull_model(base_url, model, timeout=timeout)
+
+    result = _post(
+        mcp_url, {"jsonrpc": "2.0", "id": 319, "method": "tools/list"}, timeout=30
+    )
+    result.raise_for_status()
+    names = {tool["name"] for tool in result.json()["result"]["tools"]}
+    expected = {
+        "lemonade_get_model_info",
+        "lemonade_load_model",
+        "lemonade_unload_model",
+        "lemonade_get_loaded_models",
+        "lemonade_get_server_health",
+        "lemonade_pull_model",
+        "lemonade_delete_model",
+        "lemonade_get_system_info",
+        "lemonade_list_backends",
+        "lemonade_install_backend",
+        "lemonade_generate_audio",
+        "lemonade_text_to_speech",
+    }
+    assert expected.issubset(names), f"Missing MCP hub tools: {expected - names}"
 
     # ----- Tests ----------------------------------------------------------
     results = []  # list of (name, status, elapsed_s, err_or_none)

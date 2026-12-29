@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - "src/cpp/server/mcp_server.cpp"
+      - "src/cpp/server/routes/mcp/rpc.cpp"
       - "src/cpp/include/lemon/mcp_server.h"
       - "src/cpp/include/lemon/mcp_tool.h"
       - "src/cpp/server/server.cpp"
@@ -130,7 +131,7 @@ jobs:
   docker-smoke-test:
     name: Docker build + MCP smoke test
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout

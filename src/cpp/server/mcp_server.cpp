@@ -22,9 +22,11 @@
 #include "lemon/collection_orchestrator.h"
 #include "lemon/model_types.h"
 #include "lemon/models/store_snapshot.h"
+#include "lemon/server/video_store.h"
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/version.h"
+#include "lemon/web_search.h"
 
 namespace lemon {
 
@@ -219,10 +221,15 @@ std::string unique_token() {
 
 }  // namespace
 
-McpServer::McpServer(Router* router, ModelManager* model_manager, EnsureLoadedFn ensure_loaded)
+McpServer::McpServer(Router* router, ModelManager* model_manager,
+                     EnsureLoadedFn ensure_loaded,
+                     ServerToolFn server_tool,
+                     Generate3dFn generation_3d)
     : router_(router),
       model_manager_(model_manager),
-      ensure_loaded_(std::move(ensure_loaded)) {
+      ensure_loaded_(std::move(ensure_loaded)),
+      server_tool_(std::move(server_tool)),
+      generation_3d_(std::move(generation_3d)) {
     tools_ = build_tools();
 }
 
@@ -774,6 +781,143 @@ json McpServer::tool_generate_image(const json& arguments) {
     };
 }
 
+json McpServer::tool_generate_3d(const json& arguments) {
+    if (!arguments.is_object()) {
+        throw std::runtime_error("3D tool arguments must be an object");
+    }
+    for (auto it = arguments.begin(); it != arguments.end(); ++it) {
+        const std::string& key = it.key();
+        if (key != "image" && key != "prompt" && key != "image_model" &&
+            key != "model" && key != "resolution" && key != "bg_removal" &&
+            key != "seed" && key != "uv") {
+            throw std::runtime_error("Unsupported 3D argument: " + key);
+        }
+    }
+    const bool has_image = arguments.contains("image");
+    const bool has_prompt = arguments.contains("prompt");
+    if (has_image == has_prompt) {
+        throw std::runtime_error("Provide exactly one of 'image' or 'prompt'");
+    }
+    if (has_image && arguments.contains("image_model")) {
+        throw std::runtime_error("'image_model' is only valid with 'prompt'");
+    }
+    if (has_prompt && arguments.contains("image_model") &&
+        (!arguments["image_model"].is_string() ||
+         arguments["image_model"].get<std::string>().empty())) {
+        throw std::runtime_error("'image_model' must be a non-empty string");
+    }
+    const auto& input = arguments[has_prompt ? "prompt" : "image"];
+    if (!input.is_string() || input.get<std::string>().empty()) {
+        throw std::runtime_error("Provide a non-empty 'image' or 'prompt'");
+    }
+
+    // Match the local-first policy of the other MCP media tools, without
+    // implicitly downloading a model.
+    auto resolved = resolve_model_for_tool(
+        arguments, ModelType::MESH, "mesh", "TRELLIS-3D", false);
+    if (std::holds_alternative<json>(resolved)) return std::get<json>(resolved);
+    const std::string model = std::get<std::string>(resolved);
+
+    if (auto err = unsupported_model_error(
+            model_manager_, model, "3D generation", {"trellis"})) {
+        return *err;
+    }
+    if (!model_manager_->model_exists(model) ||
+        model_manager_->get_model_info(model).type != ModelType::MESH) {
+        throw std::runtime_error("Not a registered 3D model: " + model);
+    }
+    if (!router_->is_model_loaded(model) &&
+        !model_manager_->is_model_downloaded(model)) {
+        throw std::runtime_error("3D model is not downloaded: " + model);
+    }
+
+    std::string image = has_image ? input.get<std::string>() : std::string();
+    std::string image_model;
+    json reference_block;
+    if (has_prompt) {
+        json image_args = {
+            {"prompt", input.get<std::string>() +
+                "\n\n3D reconstruction reference: single centered subject, whole object "
+                "visible, three-quarter view, slightly elevated camera, plain "
+                "background, even lighting, clear geometry and surface detail."},
+            {"size", "1024x1024"},
+            {"n", 1},
+        };
+        if (arguments.contains("image_model")) {
+            image_args["model"] = arguments["image_model"];
+        }
+        auto resolved_image = resolve_model_for_tool(
+            image_args, ModelType::IMAGE, "image", kDefaultImageModel, false);
+        if (std::holds_alternative<json>(resolved_image)) {
+            throw std::runtime_error(
+                "Reference image generation requires a local image model; download one first");
+        }
+        image_model = std::get<std::string>(resolved_image);
+        if (auto err = unsupported_model_error(
+                model_manager_, image_model, "image generation", {"sd-cpp"})) {
+            return *err;
+        }
+        if (!model_manager_->model_exists(image_model) ||
+            model_manager_->get_model_info(image_model).type != ModelType::IMAGE ||
+            (!router_->is_model_loaded(image_model) &&
+             !model_manager_->is_model_downloaded(image_model))) {
+            throw std::runtime_error("Image model is not a local image-generation model: " + image_model);
+        }
+        image_args["model"] = image_model;
+
+        json generated;
+        try {
+            generated = tool_generate_image(image_args);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(std::string("Reference image generation failed: ") + e.what());
+        }
+        if (generated.value("isError", false) || !generated.contains("content") ||
+            !generated["content"].is_array() || generated["content"].size() != 1 ||
+            !generated["content"][0].is_object() ||
+            generated["content"][0].value("type", std::string()) != "image" ||
+            !generated["content"][0].contains("data") ||
+            !generated["content"][0]["data"].is_string() ||
+            generated["content"][0]["data"].get<std::string>().empty()) {
+            throw std::runtime_error("Reference image generation failed: no image returned");
+        }
+        reference_block = generated["content"][0];
+        image = reference_block["data"].get<std::string>();
+    }
+
+    json request = {{"model", model}, {"image", image}, {"response_format", "glb"}};
+    for (const char* key : {"resolution", "bg_removal", "seed", "uv"}) {
+        if (arguments.contains(key)) request[key] = arguments[key];
+    }
+    const httplib::Response response = generation_3d_(request);
+    if (response.status < 200 || response.status >= 300) {
+        return json{
+            {"content", json::array({text_content_block(
+                "3D generation failed: " + response.body)})},
+            {"isError", true},
+        };
+    }
+    const std::string mime_type = response.get_header_value("Content-Type");
+    if (response.body.empty() || mime_type.rfind("model/gltf-binary", 0) != 0) {
+        throw std::runtime_error("3D generation did not return a GLB");
+    }
+    json content = json::array({text_content_block("Generated GLB model.")});
+    json structured = {
+        {"mime_type", "model/gltf-binary"},
+        {"data_base64", utils::JsonUtils::base64_encode(response.body)},
+    };
+    if (has_prompt) {
+        content.push_back(std::move(reference_block));
+        structured["reference_generated"] = true;
+        structured["image_model"] = image_model;
+        structured["model"] = model;
+    }
+    return json{
+        {"content", std::move(content)},
+        {"structuredContent", std::move(structured)},
+        {"isError", false},
+    };
+}
+
 json McpServer::tool_omni(const json& arguments) {
     if (!arguments.contains("messages") || !arguments["messages"].is_array()) {
         throw std::runtime_error("Missing or non-array argument: messages");
@@ -1124,8 +1268,470 @@ json McpServer::tool_list_models(const json& arguments) {
 std::vector<McpTool> McpServer::build_tools() {
     return {
         McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_get_model_info"},
+                            {"annotations", {
+                                {"readOnlyHint", true},
+                                {"destructiveHint", false},
+                                {"openWorldHint", false},
+                            }},
+                            {"description",
+                             "Get the server's detailed record for one exact model ID returned "
+                             "by lemonade_list_models. Returns the same model metadata used by "
+                             "the REST model APIs, including recipe, download state, components, "
+                             "recipe options, and Router metadata when present."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"required", json::array({"model_name"})},
+                                {"additionalProperties", false},
+                                {"properties", {
+                                    {"model_name", {{"type", "string"},
+                                                    {"description", "Exact model ID from lemonade_list_models."}}},
+                                }},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_get_model_info, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_get_model_info", arguments);
+            }),
+        McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_load_model"},
+                            {"annotations", {
+                                {"readOnlyHint", false},
+                                {"destructiveHint", false},
+                                {"openWorldHint", true},
+                            }},
+                            {"description",
+                             "Explicitly load a Lemonade model using the same implementation as "
+                             "POST /v1/load. The model_name must be exact. A known registry model "
+                             "that is not local may be downloaded by the existing load path. "
+                             "collection.router models are virtual and are acknowledged without "
+                             "starting a Router backend process. `options` contains ephemeral "
+                             "recipe-specific load options such as llamacpp_backend or "
+                             "llamacpp_device; they are not persisted by this MCP tool."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"required", json::array({"model_name"})},
+                                {"additionalProperties", false},
+                                {"properties", {
+                                    {"model_name", {{"type", "string"},
+                                                    {"description", "Exact model ID from lemonade_list_models."}}},
+                                    {"ctx_size", {{"type", "integer"},
+                                                  {"description", "Optional context size. Use -1 for automatic sizing."}}},
+                                    {"pinned", {{"type", "boolean"},
+                                                {"description", "Optional residency pin state for this load."}}},
+                                    {"options", {{"type", "object"},
+                                                 {"additionalProperties", true},
+                                                 {"description", "Optional recipe-specific load options. Applied only to this load; model/model_name/save_options/pinned are not allowed here."}}},
+                                }},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_load_model, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_load_model", arguments);
+            }),
+        McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_unload_model"},
+                            {"annotations", {
+                                {"readOnlyHint", false},
+                                {"destructiveHint", false},
+                                {"openWorldHint", false},
+                            }},
+                            {"description",
+                             "Unload exactly one named model using the same implementation as "
+                             "POST /v1/unload. model_name is mandatory: this MCP tool never "
+                             "exposes the REST endpoint's empty-name unload-all behavior."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"required", json::array({"model_name"})},
+                                {"additionalProperties", false},
+                                {"properties", {
+                                    {"model_name", {{"type", "string"},
+                                                    {"description", "Exact model ID to unload."}}},
+                                }},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_unload_model, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_unload_model", arguments);
+            }),
+        McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_get_loaded_models"},
+                            {"annotations", {
+                                {"readOnlyHint", true},
+                                {"destructiveHint", false},
+                                {"openWorldHint", false},
+                            }},
+                            {"description",
+                             "List the models currently loaded in Lemonade, including runtime "
+                             "recipe/type/device information reported by the server. Use this "
+                             "when the question is specifically about current residency; use "
+                             "lemonade_list_models for broader discovery."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"additionalProperties", false},
+                                {"properties", json::object()},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_get_loaded_models, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_get_loaded_models", arguments);
+            }),
+        McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_get_server_health"},
+                            {"annotations", {
+                                {"readOnlyHint", true},
+                                {"destructiveHint", false},
+                                {"openWorldHint", false},
+                            }},
+                            {"description",
+                             "Return Lemonade server health and runtime limits using the same "
+                             "implementation as GET /api/v1/health."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"additionalProperties", false},
+                                {"properties", json::object()},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_get_server_health, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_get_server_health", arguments);
+            }),
+        McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_pull_model"},
+                            {"annotations", {
+                                {"readOnlyHint", false},
+                                {"destructiveHint", false},
+                                {"openWorldHint", true},
+                            }},
+                            {"description",
+                             "Download or register a model using the same implementation as "
+                             "POST /v1/pull. For a built-in/registered model, pass its exact "
+                             "model_name. For a custom remote model, pass a user.* model_name "
+                             "plus checkpoint and recipe. This call is synchronous and may take "
+                             "a long time for large model downloads."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"required", json::array({"model_name"})},
+                                {"additionalProperties", false},
+                                {"properties", {
+                                    {"model_name", {{"type", "string"},
+                                                    {"description", "Exact registered model ID, or user.* ID for a new custom model."}}},
+                                    {"checkpoint", {{"type", "string"},
+                                                    {"description", "Optional remote repository/checkpoint selector accepted by /pull."}}},
+                                    {"recipe", {{"type", "string"},
+                                                {"description", "Recipe required when registering a custom checkpoint."}}},
+                                    {"source", {{"type", "string"},
+                                                {"description", "Optional remote registry source, for example huggingface or modelscope."}}},
+                                    {"do_not_upgrade", {{"type", "boolean"},
+                                                        {"description", "Skip upgrading an already-cached registered model."}}},
+                                }},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_pull_model, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_pull_model", arguments);
+            }),
+        McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_delete_model"},
+                            {"annotations", {
+                                {"readOnlyHint", false},
+                                {"destructiveHint", true},
+                                {"openWorldHint", false},
+                            }},
+                            {"description",
+                             "Delete exactly one model using the same implementation as POST "
+                             "/v1/delete. This is destructive. The model_name must identify an "
+                             "existing model exactly and confirm must be true. A loaded model is "
+                             "unloaded first, matching the REST endpoint."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"required", json::array({"model_name", "confirm"})},
+                                {"additionalProperties", false},
+                                {"properties", {
+                                    {"model_name", {{"type", "string"},
+                                                    {"description", "Exact existing model ID to delete."}}},
+                                    {"confirm", {{"type", "boolean"},
+                                                 {"enum", json::array({true})},
+                                                 {"description", "Must be true to execute deletion."}}},
+                                }},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_delete_model, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_delete_model", arguments);
+            }),
+        McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_get_system_info"},
+                            {"annotations", {
+                                {"readOnlyHint", true},
+                                {"destructiveHint", false},
+                                {"openWorldHint", false},
+                            }},
+                            {"description",
+                             "Return Lemonade hardware and recipe/backend capability information "
+                             "using the same implementation as GET /api/v1/system-info."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"additionalProperties", false},
+                                {"properties", json::object()},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_get_system_info, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_get_system_info", arguments);
+            }),
+        McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_list_backends"},
+                            {"annotations", {
+                                {"readOnlyHint", true},
+                                {"destructiveHint", false},
+                                {"openWorldHint", false},
+                            }},
+                            {"description",
+                             "List Lemonade recipes/backends and their installation/support "
+                             "state. This is the backend-focused view of the canonical "
+                             "/api/v1/system-info data."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"additionalProperties", false},
+                                {"properties", json::object()},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_list_backends, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_list_backends", arguments);
+            }),
+        McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_install_backend"},
+                            {"annotations", {
+                                {"readOnlyHint", false},
+                                {"destructiveHint", true},
+                                {"openWorldHint", true},
+                            }},
+                            {"description",
+                             "Install or update one Lemonade recipe/backend through the same "
+                             "implementation as POST /api/v1/install. The MCP call is "
+                             "synchronous; use lemonade_list_backends first to inspect support "
+                             "and current state."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"required", json::array({"recipe", "backend"})},
+                                {"additionalProperties", false},
+                                {"properties", {
+                                    {"recipe", {{"type", "string"}, {"pattern", "\\S"}}},
+                                    {"backend", {{"type", "string"}, {"pattern", "\\S"}}},
+                                    {"force", {{"type", "boolean"},
+                                               {"description", "Override an unsupported-state guard when the underlying API permits it."}}},
+                                }},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_install_backend, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_install_backend", arguments);
+            }),
+        McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_generate_audio"},
+                            {"description",
+                             "Generate music or a sound effect with a Lemonade audio-generation "
+                             "model using the same server generation path as POST "
+                             "/api/v1/audio/generations. When model is omitted, reuse a "
+                             "loaded/downloaded audio-generation model."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"required", json::array({"prompt"})},
+                                {"additionalProperties", false},
+                                {"properties", {
+                                    {"prompt", {{"type", "string"}}},
+                                    {"model", {{"type", "string"}}},
+                                    {"duration", {{"type", "number"}}},
+                                    {"steps", {{"type", "integer"}, {"minimum", 1}}},
+                                    {"cfg", {{"type", "number"}}},
+                                    {"seed", {{"type", "integer"}}},
+                                    {"lyrics", {{"type", "string"}}},
+                                    {"vocal_language", {{"type", "string"}}},
+                                    {"response_format", {{"type", "string"}}},
+                                }},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_generate_audio, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_generate_audio", arguments);
+            }),
+        McpTool(
+            []() -> json {
+                json descriptor = json{
+                            {"name", "lemonade_text_to_speech"},
+                            {"description",
+                             "Convert text to speech using the same server generation path as "
+                             "POST /api/v1/audio/speech. When model is omitted, reuse a "
+                             "loaded/downloaded TTS model."},
+                            {"inputSchema", {
+                                {"type", "object"},
+                                {"required", json::array({"input"})},
+                                {"additionalProperties", false},
+                                {"properties", {
+                                    {"input", {{"type", "string"}}},
+                                    {"model", {{"type", "string"}}},
+                                    {"voice", {{"type", "string"}}},
+                                    {"speed", {{"type", "number"}}},
+                                    {"response_format", {{"type", "string"}}},
+                                }},
+                            }},
+                        };
+                descriptor["_meta"]["lemonade/result"]["description"] =
+                    "Returns a result from lemonade_text_to_speech, including structured content on success.";
+                for (auto& item : descriptor["inputSchema"]["properties"].items()) {
+                    auto& property = item.value();
+                    if (property.is_object() && !property.contains("description")) {
+                        property["description"] = "Argument " + item.key() +
+                            " for the " + descriptor["name"].get<std::string>() + " tool.";
+                    }
+                }
+                return descriptor;
+            }(),
+            [this](const json& arguments) {
+                return server_tool_("lemonade_text_to_speech", arguments);
+            }),
+        McpTool(
             json{
                 {"name", "lemonade_list_models"},
+                {"annotations", {
+                    {"readOnlyHint", true},
+                    {"destructiveHint", false},
+                    {"openWorldHint", false},
+                }},
                 {"description",
                  "List models known to the Lemonade server. ALWAYS call this "
                  "first if you don't already know the exact model name to use "
@@ -1304,6 +1910,154 @@ std::vector<McpTool> McpServer::build_tools() {
             }),
         McpTool(
             json{
+                {"name", "lemonade_generate_3d"},
+                {"description",
+                 "Reconstruct a GLB from exactly one of image (base64 PNG/JPEG/BMP/GIF "
+                 "or data URL) or prompt (generate one 1024x1024 reference image first). "
+                 "The prompt path reuses Lemonade image generation internally, without "
+                 "requiring the MCP client to transfer intermediate image data. "
+                 "Neither model is downloaded implicitly."},
+                {"inputSchema", {
+                    {"type", "object"},
+                    {"properties", {
+                        {"image", {{"type", "string"},
+                                   {"description", "Base64 image or data URL; use exactly one of image or prompt."}}},
+                        {"prompt", {{"type", "string"},
+                                    {"description", "Text for a 1024x1024 reconstruction reference; exclusive with image."}}},
+                        {"image_model", {{"type", "string"},
+                                         {"description", "Optional loaded/downloaded image model for prompt mode."}}},
+                        {"model", {{"type", "string"},
+                                   {"description", "Optional registered 3D model; otherwise reuse a loaded/downloaded mesh model."}}},
+                        {"resolution", {{"type", "integer"},
+                                        {"enum", json::array({512, 1024, 1536})},
+                                        {"description", "Reconstruction resolution (512, 1024 or 1536)."}}},
+                        {"bg_removal", {{"type", "string"},
+                                       {"enum", json::array({"threshold", "birefnet"})},
+                                       {"description", "Background removal mode for reconstruction."}}},
+                        {"seed", {{"type", "integer"},
+                                  {"description", "Optional reconstruction seed."}}},
+                        {"uv", {{"type", "string"},
+                                {"enum", json::array({"box", "xatlas"})},
+                                {"description", "UV atlas method for reconstruction."}}},
+                    }},
+                }},
+                {"_meta", {{"lemonade/result", {{"description",
+                    "Returns a text confirmation and a GLB in structuredContent.data_base64 "
+                    "(mime_type: model/gltf-binary). Prompt mode additionally returns the "
+                    "reference image as an MCP image block and reference_generated, "
+                    "image_model, and model metadata. Errors return isError=true."
+                }}}}},
+            },
+            [this](const json& arguments) {
+                return tool_generate_3d(arguments);
+            }),
+        McpTool(
+            json{
+                {"name", "lemonade_generate_video"},
+                {"description", "Start a video generation job from text, an image, or both. Choose an exact video model from lemonade_list_models; image conditioning requires a video model with the image-to-video label. An explicitly selected model may be downloaded on first use. Returns immediately; poll lemonade_get_video with the returned id instead of resubmitting."},
+                {"annotations", {{"readOnlyHint", false}, {"destructiveHint", false}, {"openWorldHint", true}}},
+                {"inputSchema", {
+                    {"type", "object"},
+                    {"required", json::array({"model"})},
+                    {"additionalProperties", false},
+                    {"properties", {
+                        {"model", {{"type", "string"}, {"description", "Exact video model ID."}}},
+                        {"prompt", {{"type", "string"}, {"description", "Text describing the video or motion. Required without an image; image-only requests default to Animate the image."}}},
+                        {"image", {{"type", "string"}, {"description", "Optional start image as raw base64 (no data URL; maximum 8 MiB encoded)."}}},
+                        {"image_path", {{"type", "string"}, {"description", "Optional start image file inside the MCP image sandbox (relative or absolute). Mutually exclusive with image."}}},
+                        {"negative_prompt", {{"type", "string"}, {"description", "Text describing what to avoid."}}},
+                        {"duration", {{"type", "number"}, {"description", "Approximate clip duration in seconds. video_frames takes precedence."}, {"minimum", 0}}},
+                        {"video_frames", {{"type", "integer"}, {"description", "Number of frames to generate."}, {"minimum", 1}}},
+                        {"fps", {{"type", "integer"}, {"description", "Frames per second."}, {"minimum", 1}}},
+                        {"width", {{"type", "integer"}, {"description", "Output width in pixels."}, {"minimum", 1}}},
+                        {"height", {{"type", "integer"}, {"description", "Output height in pixels."}, {"minimum", 1}}},
+                        {"steps", {{"type", "integer"}, {"description", "Number of sampling steps."}, {"minimum", 1}}},
+                        {"cfg_scale", {{"type", "number"}, {"description", "Classifier-free guidance scale."}}},
+                        {"sampling_method", {{"type", "string"}, {"description", "Sampler name, such as euler."}}},
+                        {"flow_shift", {{"type", "number"}, {"description", "Flow shift for compatible models."}}},
+                        {"seed", {{"type", "integer"}, {"description", "Random seed for reproducibility."}}},
+                        {"output_format", {{"type", "string"}, {"description", "Container: webm (default), webp or avi (SD.cpp), or mp4 (TheNoise)."}, {"enum", json::array({"webm", "webp", "avi", "mp4"})}}},
+                    }},
+                }},
+                {"_meta", {{"lemonade/result", {{"description", "Success returns structuredContent with id, status, model and creation metadata; the video is generated asynchronously."}}}}},
+            },
+            [this](const json& arguments) {
+                json body = json::object();
+                for (const auto& [key, value] : arguments.items()) {
+                    if (!value.is_null()) body[key] = value;
+                }
+                if (body.contains("image_path")) {
+                    if (body.contains("image")) {
+                        throw std::invalid_argument("Provide at most one of image or image_path");
+                    }
+                    const auto root = mcp_image_sandbox_root();
+                    const auto path = std::filesystem::canonical(sanitize_sandboxed_path(
+                        body["image_path"].get<std::string>(), root, "image_path"));
+                    const auto rel = path.lexically_relative(std::filesystem::canonical(root));
+                    if (rel.empty() || rel == "." || *rel.begin() == ".." ||
+                        !std::filesystem::is_regular_file(path)) {
+                        throw std::invalid_argument("image_path must name a regular file inside the MCP image sandbox");
+                    }
+                    std::ifstream input(path, std::ios::binary | std::ios::ate);
+                    if (!input) throw std::runtime_error("Cannot open image_path");
+                    const auto size = input.tellg();
+                    if (size <= 0 || size > static_cast<std::streamoff>(
+                            video_store::kMaxImageBase64Bytes / 4 * 3)) {
+                        throw std::invalid_argument("image_path is empty or exceeds the 6 MiB image limit");
+                    }
+                    std::string bytes(static_cast<std::size_t>(size), '\0');
+                    input.seekg(0);
+                    if (!input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) {
+                        throw std::runtime_error("Cannot read image_path");
+                    }
+                    body["image"] = utils::JsonUtils::base64_encode(bytes);
+                    body.erase("image_path");
+                }
+                if (!body.contains("prompt")) body["prompt"] = "";
+                if (!body.contains("image") &&
+                    body["prompt"].get<std::string>().find_first_not_of(" \t\r\n") == std::string::npos) {
+                    throw std::invalid_argument("Provide a prompt or an image");
+                }
+                return server_tool_("lemonade_generate_video", body);
+            }),
+        McpTool(
+            json{
+                {"name", "lemonade_get_video"},
+                {"description", "Get a video job's current status. Poll the id from lemonade_generate_video until completed, failed or canceled. On completion, use content_path to download the clip from the same Lemonade server, or file_path when sharing the server filesystem."},
+                {"annotations", {{"readOnlyHint", true}, {"destructiveHint", false}, {"openWorldHint", false}}},
+                {"inputSchema", {
+                    {"type", "object"},
+                    {"required", json::array({"id"})},
+                    {"additionalProperties", false},
+                    {"properties", {
+                        {"id", {{"type", "string"}, {"description", "Video job ID returned by lemonade_generate_video."}}},
+                    }},
+                }},
+                {"_meta", {{"lemonade/result", {{"description", "Returns structuredContent with video status and metadata. Completed jobs include content_path and, if the stored clip exists, the server-local file_path. No video bytes are returned inline."}}}}},
+            },
+            [this](const json& arguments) {
+                return server_tool_("lemonade_get_video", arguments);
+            }),
+        McpTool(
+            json{
+                {"name", "lemonade_cancel_video"},
+                {"description", "Cancel a queued or running video job using the existing video job cancellation mechanism."},
+                {"annotations", {{"readOnlyHint", false}, {"destructiveHint", true}, {"openWorldHint", false}}},
+                {"inputSchema", {
+                    {"type", "object"},
+                    {"required", json::array({"id"})},
+                    {"additionalProperties", false},
+                    {"properties", {
+                        {"id", {{"type", "string"}, {"description", "Video job ID returned by lemonade_generate_video."}}},
+                    }},
+                }},
+                {"_meta", {{"lemonade/result", {{"description", "Returns structuredContent with status canceling on success. Poll lemonade_get_video for the final status."}}}}},
+            },
+            [this](const json& arguments) {
+                return server_tool_("lemonade_cancel_video", arguments);
+            }),
+        McpTool(
+            json{
                 {"name", "lemonade_omni"},
                 {"description",
                  "Multimodal turn against a Lemonade Omni collection (one tool "
@@ -1359,6 +2113,45 @@ std::vector<McpTool> McpServer::build_tools() {
             },
             [this](const json& arguments) {
                 return tool_omni(arguments);
+            }),
+        McpTool(
+            json{
+                {"name", "lemonade_web_search"},
+                {"description", "Search live web or news for current information, products, "
+                                "releases and research. Use search_type=news for recent headlines. "
+                                "Only the query goes to an external provider; linked pages are not fetched."},
+                {"inputSchema", {
+                    {"type", "object"},
+                    {"required", json::array({"query"})},
+                    {"properties", {
+                        {"query", {{"type", "string"}, {"description", "Search terms (1-256 UTF-8 bytes)."}}},
+                        {"search_type", {{"type", "string"}, {"enum", json::array({"web", "news"})},
+                                         {"description", "Use news for current events/headlines; default web."}}},
+                        {"max_results", {{"type", "integer"}, {"minimum", 1},
+                                         {"description", "Optional number of results, maximum 5 (default 5)."}}},
+                    }},
+                }},
+                {"annotations", {{"readOnlyHint", true}, {"destructiveHint", false}, {"openWorldHint", true}}},
+                {"_meta", {{"lemonade/result", {{"description", "Success returns structuredContent "
+                    "with query, search_type, results (title, HTTPS url, snippet; optional "
+                    "source and published_at), and truncated, plus numbered text. "
+                    "Provider failures return isError: true."}}}}},
+            },
+            [](const json& arguments) {
+                const json payload = web_search::search(arguments);
+                std::ostringstream text;
+                const auto& results = payload.at("results");
+                if (results.empty()) text << "No web search results were returned.";
+                for (size_t i = 0; i < results.size(); ++i) {
+                    const auto& result = results[i];
+                    text << "[" << (i + 1) << "] " << result.at("title").get<std::string>() << "\n";
+                    if (result.contains("source")) text << "Source: " << result.at("source").get<std::string>() << "\n";
+                    if (result.contains("published_at")) text << "Published: " << result.at("published_at").get<std::string>() << "\n";
+                    text << result.at("url").get<std::string>() << "\n"
+                         << result.at("snippet").get<std::string>() << "\n";
+                }
+                return json{{"content", json::array({json{{"type", "text"}, {"text", text.str()}}})},
+                            {"structuredContent", payload}, {"isError", false}};
             }),
         McpTool(
             json{

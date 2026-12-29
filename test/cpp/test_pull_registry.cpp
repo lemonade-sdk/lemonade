@@ -11,8 +11,10 @@
 #include <lemon/models/model_errors.h>
 #include <lemon/models/registry_types.h>
 #include <lemon/registry_files.h>
+#include <lemon/runtime_config.h>
 #include <lemon/utils/path_utils.h>
 
+#include "show_all_models.h"
 #include "support/test_state_isolation.h"
 
 #include <nlohmann/json.hpp>
@@ -74,6 +76,8 @@ void stage(const fs::path& path, const std::string& bytes) {
 struct ScriptedRepo {
     std::string snapshot;
     std::vector<RegistryFile> files;
+    // A release lands between any two listings.
+    bool moves = false;
 };
 
 struct Trace {
@@ -121,11 +125,16 @@ class ScriptedRepository : public FetchableRepository {
 
     RepoListing list(const std::string& repo_id, const std::string& revision) const override {
         trace_->listings.push_back(repo_id + "@" + revision);
-        const auto it = script_.find(repo_id);
+        // An older revision is listed under "<repo>@<revision>" when a test scripts one.
+        auto it = script_.find(repo_id + "@" + revision);
+        if (it == script_.end()) it = script_.find(repo_id);
         if (it == script_.end()) throw std::runtime_error("unknown repository " + repo_id);
         RepoListing listing;
         listing.repo_id = repo_id;
-        listing.revision = Revision{it->second.snapshot, false};
+        listing.revision = Revision{it->second.moves ? it->second.snapshot + "-" +
+                                        std::to_string(trace_->listings.size())
+                                                     : it->second.snapshot,
+                                    false};
         listing.download_revision = "main";
         listing.files = it->second.files;
         return listing;
@@ -231,7 +240,7 @@ void test_a_pull_lands_exactly_the_selected_files() {
     Fixture fx = make_fixture();
     ModelManager mm = fx.make_manager();
 
-    mm.download_model("user.Pull-Char", definition());
+    mm.download_model("user.Pull-Char", definition(), false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
 
     const fs::path main_snapshot = repo_cache(mm, "vendor/repo") / "snapshots" / "snap-main-1";
     for (const auto& name : kMainSelected) {
@@ -333,23 +342,22 @@ void test_a_suggested_pull_uses_the_default_source() {
     stage(fx.stage / flat / filename, staged_gguf("suggested"));
     fx.script[repo] = ScriptedRepo{"snap-suggested-1", {file(filename)}};
 
-    bool used_default_source = true;
+    std::string preferred_source = "huggingface";
     ModelManagerConfig config;
-    config.default_model_source = [] { return std::string("modelscope"); };
+    config.default_model_source = [&] { return preferred_source; };
+    config.automatic_model_source = [] { return true; };
     config.repository_for = [&](const ArtifactRef& ref) {
-        if (ref.repo_id == repo) {
-            used_default_source = used_default_source &&
-                ref.registry.value_or(RegistryId("huggingface")) == RegistryId("modelscope");
-        }
         return std::make_unique<ScriptedRepository>(ref, fx.script, fx.stage.string(),
                                                     &fx.trace);
     };
     ModelManager mm(config);
 
-    mm.download_model(model_name, nlohmann::json::object());
+    const auto initial = mm.get_model_info(model_name);
+    preferred_source = "modelscope";
+    mm.download_registered_model(initial, true);
 
-    check(!fx.trace.urls.empty() && used_default_source,
-          "a name-only Suggested pull downloads from the configured default source");
+    check(!fx.trace.urls.empty(),
+          "a download triggered by loading a model uses the effective source");
     const fs::path cache = fs::path(mm.get_hf_cache_dir()) /
         lemon::registry_repo_cache_dir_name(repo, RegistryId("modelscope"));
     const fs::path acquired = cache / "snapshots" / "snap-suggested-1" / filename;
@@ -360,24 +368,153 @@ void test_a_suggested_pull_uses_the_default_source() {
           mm.get_downloaded_models().count(model_name) == 1 &&
           fs::equivalent(mm.get_model_info(model_name).resolved_path(), acquired),
           "the default-source pull is visible at its acquired cache path");
+    preferred_source = "huggingface";
     mm.invalidate_models_cache();
     check(fs::is_regular_file(acquired) && mm.is_model_downloaded(model_name) &&
           mm.get_downloaded_models().count(model_name) == 1 &&
           fs::equivalent(mm.get_model_info(model_name).resolved_path(), acquired),
-          "the acquired default-source model remains visible after a rebuild");
+          "the acquired ModelScope model remains visible after Hugging Face recovers");
+    ModelManager restarted(config);
+    check(restarted.is_model_downloaded(model_name) &&
+          fs::equivalent(restarted.get_model_info(model_name).resolved_path(), acquired),
+          "a restart discovers the cached ModelScope copy when Hugging Face is preferred");
+    const auto acquired_at = fs::last_write_time(acquired);
+    restarted.download_model(model_name, nlohmann::json::object(), false, nullptr,
+                             lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    check(restarted.get_model_info(model_name).registry_source == "modelscope" &&
+          restarted.is_model_downloaded(model_name) &&
+          fs::last_write_time(acquired) == acquired_at &&
+          !fs::exists(fs::path(restarted.get_hf_cache_dir()) /
+                      lemon::registry_repo_cache_dir_name(repo, RegistryId("huggingface"))),
+          "a later name-only pull keeps the complete ModelScope copy instead of re-fetching it");
+}
+
+ModelManagerConfig fixed_source_config(Fixture& fx, const std::string& source) {
+    ModelManagerConfig config;
+    config.default_model_source = [&] { return source; };
+    config.repository_for = [&](const ArtifactRef& ref) {
+        return std::make_unique<ScriptedRepository>(ref, fx.script, fx.stage.string(), &fx.trace);
+    };
+    return config;
+}
+
+void test_fixed_source_switch_keeps_the_installed_gemma_variant() {
+    ShowAllModels show_all;
+    Fixture fx = make_fixture();
+    const std::string name = "Gemma-4-E4B-it-GGUF";
+    const std::string repo = "unsloth/gemma-4-E4B-it-GGUF";
+    const std::string main = "gemma-4-E4B-it-Q4_K_M.gguf", projector = "mmproj-F16.gguf";
+    stage(fx.stage / "unsloth-gemma-4-E4B-it-GGUF" / main, staged_gguf("main"));
+    stage(fx.stage / "unsloth-gemma-4-E4B-it-GGUF" / projector, staged_gguf("vision"));
+    fx.script[repo] = ScriptedRepo{"gemma-rev", {file(main), file(projector)}};
+
+    std::string source = "huggingface";
+    const auto config = fixed_source_config(fx, source);
+    lemon::utils::set_models_dir(lemon::utils::path_to_utf8(lemon::test::make_scratch_dir("gemma-switch")));
+    ModelManager mm(config);
+    ModelInfo hf;
+    for (const std::string installed : {"huggingface", "modelscope"}) {
+        reset_trace(fx);
+        mm.download_registered_model(mm.get_model_info(name), true);
+        const auto copy = mm.get_model_info(name);
+        check(copy.downloaded && copy.registry_source == installed && !fx.trace.urls.empty(),
+              "a missing Gemma variant downloads from the fixed default");
+        if (installed == "huggingface") {
+            hf = copy;
+            source = "modelscope";
+            check(ModelManager(config).get_model_info(name).resolved_paths == hf.resolved_paths,
+                  "a fresh catalog with MS selected finds the installed HF variant");
+        } else {
+            stage(fs::u8path(hf.resolved_path("mmproj")), staged_gguf("vision"));
+            source = "huggingface";
+        }
+        mm.invalidate_models_cache(true);
+        reset_trace(fx);
+        const auto local = mm.get_model_info(name);
+        check(mm.get_downloaded_models().count(name) && mm.is_model_downloaded(name) &&
+              local.registry_source == installed && local.resolved_paths == copy.resolved_paths &&
+              fs::is_regular_file(fs::u8path(local.resolved_path("mmproj"))),
+              "the list and load use the same installed weights and projector after a source switch");
+        check(fx.trace.listings.empty() && fx.trace.urls.empty(), "local lookup does not contact a registry");
+        fs::remove(fs::u8path(copy.resolved_path("mmproj")));
+    }
+    const auto ms = mm.get_model_info(name);
+    mm.download_registered_model(ms);
+    auto recovered = mm.get_model_info(name);
+    check(recovered.downloaded && recovered.registry_source == "huggingface" &&
+          recovered.resolved_paths == hf.resolved_paths && fx.trace.listings.empty() && fx.trace.urls.empty(),
+          "a missing MS projector restores the complete HF variant without contacting a registry");
+    stage(fs::u8path(ms.resolved_path("mmproj")), staged_gguf("vision"));
+    fs::remove(fs::u8path(hf.resolved_path("mmproj")));
+    mm.ensure_downloaded_for_load(name, recovered);
+    check(recovered.downloaded && recovered.registry_source == "modelscope" && recovered.resolved_paths == ms.resolved_paths &&
+          fx.trace.listings.empty() && fx.trace.urls.empty(),
+          "a missing default HF projector loads the complete MS variant without contacting a registry");
+    lemon::utils::set_models_dir("auto");
+}
+
+void test_fixed_source_switch_keeps_repository_backed_upscaler() {
+    ShowAllModels show_all;
+    Fixture fx = make_fixture();
+    const std::string name = "RealESRGAN-x4plus-anime", weights = "RealESRGAN_x4plus_anime_6B.pth";
+    stage(fx.stage / "amd-realesrgan-x4plus-anime-6b" / weights, std::string(128, 'x'));
+    fx.script["amd/realesrgan-x4plus-anime-6b"] = ScriptedRepo{"upscaler-rev", {file(weights)}};
+    std::string source = "huggingface";
+    ModelManager mm(fixed_source_config(fx, source));
+    mm.download_registered_model(mm.get_model_info(name), true);
+    const auto path = mm.get_model_info(name).resolved_path();
+    source = "modelscope";
+    mm.invalidate_models_cache(true);
+    const auto installed_at = fs::last_write_time(fs::u8path(path));
+    mm.download_model(name, nlohmann::json::object(), false, nullptr, {}, true);
+    check(mm.get_model_info(name).registry_source == "huggingface" && fs::last_write_time(fs::u8path(path)) == installed_at,
+          "a name-only pull reuses the installed upscaler");
+
+    const auto selected = mm.get_model_info(name);
+    const auto ms = fs::path(mm.get_hf_cache_dir()) /
+        lemon::registry_repo_cache_dir_name("amd/realesrgan-x4plus-anime-6b", RegistryId(source));
+    stage(ms / "refs" / "main", "upscaler-rev");
+    const auto replacement = ms / "snapshots" / "upscaler-rev" / weights;
+    stage(replacement, read_file(fs::u8path(path)));
+    fs::remove(fs::u8path(path));
+    reset_trace(fx);
+    mm.download_registered_model(selected, true);
+    const auto recovered = mm.get_model_info(name);
+    check(recovered.downloaded && recovered.registry_source == source &&
+          fs::equivalent(fs::u8path(recovered.resolved_path()), replacement) &&
+          fx.trace.listings.empty() && fx.trace.urls.empty(),
+          "a missing HF upscaler recovers its complete MS copy without contacting a registry");
+    mm.download_model(name, {{"source", "huggingface"}}, false, nullptr, {}, true);
+    check(!fx.trace.urls.empty() && fs::is_regular_file(fs::u8path(path)) &&
+          mm.get_model_info(name).registry_source == "huggingface",
+          "an explicit HF pull downloads from HF despite the complete MS copy");
+    auto explicit_hf = mm.get_model_info(name);
+    fs::remove(fs::u8path(path));
+    reset_trace(fx);
+    mm.ensure_downloaded_for_load(name, explicit_hf);
+    check(explicit_hf.registry_source == "huggingface" && fs::is_regular_file(fs::u8path(path)) && !fx.trace.urls.empty(),
+          "a load after an explicit HF pull refetches HF despite the complete MS copy");
+    mm.download_model(name, {{"source", "modelscope"}}, false, nullptr, {}, true);
+    fs::remove(replacement);
+    mm.invalidate_models_cache();
+    auto explicit_ms = mm.get_model_info(name);
+    reset_trace(fx);
+    mm.ensure_downloaded_for_load(name, explicit_ms);
+    check(explicit_ms.registry_source == "modelscope" && fs::is_regular_file(replacement) && !fx.trace.urls.empty(),
+          "an explicit pull of the default MS source survives a rebuild while HF is complete");
 }
 
 void test_a_second_pull_reselects_but_refetches_nothing() {
     Fixture fx = make_fixture();
     ModelManager mm = fx.make_manager();
-    mm.download_model("user.Pull-Char", definition());
-    mm.download_model("user.Pull-Char", nlohmann::json::object());
+    mm.download_model("user.Pull-Char", definition(), false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    mm.download_model("user.Pull-Char", nlohmann::json::object(), false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
     reset_trace(fx);
 
     const fs::path main_snapshot = repo_cache(mm, "vendor/repo") / "snapshots" / "snap-main-1";
     const auto installed_at = fs::last_write_time(main_snapshot / "model.gguf");
 
-    mm.download_model("user.Pull-Char", nlohmann::json::object());
+    mm.download_model("user.Pull-Char", nlohmann::json::object(), false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
 
     check(!fx.trace.listings.empty(), "a re-pull still asks each source for its listing");
     check(fs::exists(main_snapshot / "model.gguf"), "an installed file stays installed");
@@ -385,6 +522,177 @@ void test_a_second_pull_reselects_but_refetches_nothing() {
           "a re-pull writes no bytes for an installed file");
     check(read_file(repo_cache(mm, "vendor/repo") / "refs" / "main") == "snap-main-1",
           "the pin stays where it was");
+}
+
+RegistryFile sized_file(const std::string& path, const std::string& bytes,
+                        const std::string& sha256) {
+    RegistryFile f = file(path, sha256);
+    f.size = bytes.size();
+    return f;
+}
+
+// #4478: a release that changes one file moves only that file's bytes.
+void test_an_update_with_one_changed_file_downloads_only_that_file() {
+    Fixture fx = make_fixture();
+    const std::string weights = staged_gguf("w1");
+    const std::string config_v1 = "{\"v\":1}";
+    const std::string config_v2 = "{\"v\":2}";
+    const char* kWeights = "093ea1d18b1786c0a27dd8e93e9135c6b00e823d3446a838ba1f5e2f3903e7d3";
+    const char* kConfigV1 = "afbf9d0f3560b0fd7795e81c42a0a79ee6b6fc67e064f77826aee642cad28d91";
+    const char* kConfigV2 = "2b5442799fccc3af2e7e790017697373913b7afcac933d72fb5876de994f659a";
+    const char* kTokenizer = "1a7674eb4ee78df7e1ac439a93c3fa8e3c945784d4dec9fd8e3011738b2f1d62";
+    stage(fx.stage / "vendor-upd" / "model.gguf", weights);
+    stage(fx.stage / "vendor-upd" / "config.json", config_v1);
+    stage(fx.stage / "vendor-upd" / "tokenizer.model", "tok");
+    fx.script["vendor/upd"] = ScriptedRepo{
+        "upd-1", {sized_file("model.gguf", weights, kWeights),
+                  sized_file("config.json", config_v1, kConfigV1),
+                  sized_file("tokenizer.model", "tok", kTokenizer)}};
+    ModelManager mm = fx.make_manager();
+    const nlohmann::json def = {{"type", "llm"},
+                                {"recipe", "llamacpp"},
+                                {"checkpoints", {{"main", "vendor/upd:model.gguf"}}}};
+    mm.download_model("user.Upd", def, false, nullptr, lemon::utils::CancelToken(),
+                      /*allow_backend_args=*/true);
+
+    const fs::path cache = repo_cache(mm, "vendor/upd");
+    const fs::path old_snapshot = cache / "snapshots" / "upd-1";
+    // Extra names for the installed files, so their inodes outlive the old snapshot.
+    const fs::path keep = lemon::test::make_scratch_dir("update_keep");
+    for (const std::string name : {"model.gguf", "tokenizer.model", "config.json"}) {
+        fs::create_hard_link(old_snapshot / name, keep / name);
+    }
+
+    fx.script["vendor/upd@upd-1"] = fx.script["vendor/upd"];
+    stage(fx.stage / "vendor-upd" / "config.json", config_v2);
+    fx.script["vendor/upd"] = ScriptedRepo{
+        "upd-2", {sized_file("model.gguf", weights, kWeights),
+                  sized_file("config.json", config_v2, kConfigV2),
+                  sized_file("tokenizer.model", "tok", kTokenizer)}};
+    mm.download_model("user.Upd", nlohmann::json::object(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+
+    const fs::path new_snapshot = cache / "snapshots" / "upd-2";
+    check(read_file(cache / "refs" / "main") == "upd-2", "the update moves the model to upd-2");
+    check(fs::equivalent(keep / "model.gguf", new_snapshot / "model.gguf") &&
+              fs::equivalent(keep / "tokenizer.model", new_snapshot / "tokenizer.model"),
+          "the unchanged files are the installed bytes, not a new download");
+    check(read_file(new_snapshot / "config.json") == config_v2 &&
+              !fs::equivalent(keep / "config.json", new_snapshot / "config.json"),
+          "only the changed file is downloaded");
+}
+
+// A Halogen model read in part from an `hf download --local-dir` copy.
+struct HalogenFixture {
+    Fixture fx = make_fixture();
+    fs::path extra = lemon::test::make_scratch_dir("halogen_extra");
+    lemon::RuntimeConfig config{nlohmann::json{{"extra_models_dir", extra.string()},
+                                               {"disable_model_filtering", true},
+                                               {"offline", false},
+                                               {"no_fetch_executables", true}}};
+    lemon::RuntimeConfig* previous = lemon::RuntimeConfig::global();
+    const std::string main_bytes = "halogen main weights";
+    const std::string draft_bytes = "halogen drafter weights";
+
+    HalogenFixture() {
+        lemon::RuntimeConfig::set_global(&config);
+        lemon::utils::set_models_dir(
+            lemon::utils::path_to_utf8(lemon::test::make_scratch_dir("halogen_models")));
+        stage(fx.stage / "vendor-hgn" / "model.hgn", main_bytes);
+        stage(fx.stage / "vendor-hgn" / "draft.hgn", draft_bytes);
+        fx.script["vendor/hgn"] = ScriptedRepo{
+            "hgn-1",
+            {sized_file("model.hgn", main_bytes,
+                        "16541181ab1cc4f8ec4eb8c0860f6c61b66a76ff81e62db991466cdb675bef60"),
+             sized_file("draft.hgn", draft_bytes,
+                        "a5265abc2b93bcd2b46aed300bb58fcceb1a00d03a887ed1144d0669dfe2af0a")}};
+    }
+    ~HalogenFixture() {
+        lemon::utils::set_models_dir("auto");
+        lemon::RuntimeConfig::set_global(previous);
+    }
+
+    static nlohmann::json definition() {
+        return {{"type", "llm"},
+                {"recipe", "halogen"},
+                {"checkpoints",
+                 {{"main", "vendor/hgn:model.hgn"}, {"draft", "vendor/hgn:draft.hgn"}}}};
+    }
+    std::size_t listings() const {
+        return std::count_if(fx.trace.listings.begin(), fx.trace.listings.end(),
+                             [](const std::string& l) { return l.rfind("vendor/hgn@", 0) == 0; });
+    }
+    bool fetched(const std::string& name) const {
+        return std::any_of(fx.trace.urls.begin(), fx.trace.urls.end(), [&](const std::string& u) {
+            return u.size() >= name.size() && u.compare(u.size() - name.size(), name.size(), name) == 0;
+        });
+    }
+};
+
+void test_a_halogen_pull_without_a_copy_lists_once() {
+    HalogenFixture h;
+    ModelManager mm = h.fx.make_manager();
+    mm.download_model("user.HgnPlain", HalogenFixture::definition(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    check(h.listings() == 1, "a Halogen pull with no copy lists the repository once");
+    check(h.fetched("model.hgn") && h.fetched("draft.hgn"),
+          "a Halogen pull with no copy downloads every file");
+}
+
+void test_a_halogen_pull_fetches_only_what_the_copy_lacks() {
+    HalogenFixture h;
+    stage(h.extra / "hgn-copy" / "model.hgn", h.main_bytes);
+    ModelManager mm = h.fx.make_manager();
+    mm.download_model("user.Hgn", HalogenFixture::definition(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    const fs::path snapshot = repo_cache(mm, "vendor/hgn") / "snapshots" / "hgn-1";
+    check(!h.fetched("model.hgn") && !fs::exists(snapshot / "model.hgn"),
+          "the file the copy has is not downloaded");
+    check(h.fetched("draft.hgn") && read_file(snapshot / "draft.hgn") == h.draft_bytes,
+          "the file the copy lacks is downloaded");
+    const ModelInfo info = mm.get_model_info("user.Hgn");
+    check(info.checkpoint("main") == "vendor/hgn:model.hgn",
+          "the model keeps its own main checkpoint");
+    check(fs::equivalent(info.resolved_path("main"), h.extra / "hgn-copy" / "model.hgn"),
+          "the main file is read from the copy");
+}
+
+void test_a_second_halogen_pull_rereads_a_copy_inside_models_dir() {
+    HalogenFixture h;
+    lemon::utils::set_models_dir(lemon::utils::path_to_utf8(h.extra));
+    const fs::path copy = h.extra / "hgn-copy" / "model.hgn";
+    stage(copy, h.main_bytes);
+    ModelManager mm = h.fx.make_manager();
+    mm.download_model("user.HgnOverlap", HalogenFixture::definition(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    check(!h.fetched("model.hgn") &&
+              fs::equivalent(mm.get_model_info("user.HgnOverlap").resolved_path("main"), copy),
+          "with extra_models_dir as models_dir, the first pull reads the copy");
+    reset_trace(h.fx);
+    mm.download_model("user.HgnOverlap", HalogenFixture::definition(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    check(!h.fetched("model.hgn"),
+          "with extra_models_dir as models_dir, a second pull does not download the copy again");
+    check(!fs::exists(repo_cache(mm, "vendor/hgn") / "snapshots" / "hgn-1" / "model.hgn") &&
+              fs::equivalent(mm.get_model_info("user.HgnOverlap").resolved_path("main"), copy),
+          "with extra_models_dir as models_dir, the second pull still reads the copy");
+}
+
+void test_a_release_during_a_halogen_pull_moves_no_bytes() {
+    HalogenFixture h;
+    stage(h.extra / "hgn-copy" / "model.hgn", h.main_bytes);
+    h.fx.script["vendor/hgn"].moves = true;
+    ModelManager mm = h.fx.make_manager();
+    std::string error;
+    try {
+        mm.download_model("user.HgnMoving", HalogenFixture::definition(), false, nullptr,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    check(error.find("changed while") != std::string::npos,
+          "a release between the copy check and the fetch fails the pull: " + error);
+    check(!h.fetched("draft.hgn"), "the failed pull downloads nothing");
 }
 
 void test_a_local_gguf_router_registers_with_its_sibling_head() {
@@ -403,11 +711,11 @@ void test_a_local_gguf_router_registers_with_its_sibling_head() {
                           {{"recipe", "llamacpp"},
                            {"source", "local_path"},
                            {"checkpoint", gguf},
-                           {"labels", {"classification", "zero-shot"}}});
+                           {"labels", {"classification", "zero-shot"}}}, false, false, /*allow_backend_args=*/true);
         mm.register_model("user.Untagged-Router",
                           {{"recipe", "llamacpp"},
                            {"checkpoint", gguf},
-                           {"labels", {"classification", "zero-shot"}}});
+                           {"labels", {"classification", "zero-shot"}}}, false, false, /*allow_backend_args=*/true);
     } catch (const std::exception& e) {
         registered = false;
         std::cerr << "  registration refused: " << e.what() << std::endl;
@@ -435,7 +743,7 @@ void test_a_pull_of_local_files_never_asks_a_registry() {
                                {"checkpoint", base + "/router-f16.gguf"},
                                {"labels", {"classification", "zero-shot"}}};
         lemon::apply_default_pull_source(body, "huggingface");
-        mm.download_model("user.Pulled-Router", body);
+        mm.download_model("user.Pulled-Router", body, false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
     } catch (const std::exception& e) {
         pulled_error = e.what();
     }
@@ -451,7 +759,7 @@ void test_a_pull_of_local_files_never_asks_a_registry() {
     fs::remove(dir / "rulehead.bin");
     std::string missing_error;
     try {
-        mm.download_model("user.Pulled-Router", nlohmann::json::object());
+        mm.download_model("user.Pulled-Router", nlohmann::json::object(), false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
     } catch (const std::exception& e) {
         missing_error = e.what();
     }
@@ -476,7 +784,7 @@ void test_a_scheme_prefixed_router_downloads_from_its_repository() {
                                {"checkpoint", "hf://vendor/router:router-f16.gguf"},
                                {"labels", {"classification", "zero-shot"}}};
         lemon::apply_default_pull_source(body, "modelscope");
-        mm.download_model("user.Scheme-Router", body);
+        mm.download_model("user.Scheme-Router", body, false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
     } catch (const std::exception& e) {
         error = e.what();
     }
@@ -502,8 +810,8 @@ void test_a_scheme_prefixed_router_downloads_from_its_repository() {
     unnormalized["checkpoints"]["main"] = "hf://vendor/repo:model.gguf";
     std::string refused;
     try {
-        mm.download_model("user.Scheme-Raw", unnormalized);
-        mm.download_model("user.Scheme-Raw", nlohmann::json::object());
+        mm.download_model("user.Scheme-Raw", unnormalized, false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+        mm.download_model("user.Scheme-Raw", nlohmann::json::object(), false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
     } catch (const std::exception& e) {
         refused = e.what();
     }
@@ -524,7 +832,7 @@ void test_a_relative_gguf_path_is_refused_in_words() {
                                    {"checkpoint", relative},
                                    {"labels", {"classification", "zero-shot"}}};
             lemon::apply_default_pull_source(body, "huggingface");
-            mm.download_model("user.Relative-Router", body);
+            mm.download_model("user.Relative-Router", body, false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
         } catch (const std::exception& e) {
             error = e.what();
         }
@@ -542,8 +850,8 @@ void test_a_missing_aux_checkpoint_is_refused_in_words() {
 
     bool threw = false;
     try {
-        mm.download_model("user.Pull-Refuse", def);
-        mm.download_model("user.Pull-Refuse", nlohmann::json::object());
+        mm.download_model("user.Pull-Refuse", def, false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+        mm.download_model("user.Pull-Refuse", nlohmann::json::object(), false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
     } catch (const MissingCheckpointError& e) {
         threw = true;
         check(std::string(e.what()).find("Additional checkpoint file not found") !=
@@ -565,8 +873,8 @@ void test_a_malformed_aux_checkpoint_never_reaches_the_wire() {
 
     bool threw = false;
     try {
-        mm.download_model("user.Pull-Malformed", def);
-        mm.download_model("user.Pull-Malformed", nlohmann::json::object());
+        mm.download_model("user.Pull-Malformed", def, false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+        mm.download_model("user.Pull-Malformed", nlohmann::json::object(), false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
     } catch (const std::exception& e) {
         threw = true;
         check(std::string(e.what()).find("exact repository variant") != std::string::npos,
@@ -579,7 +887,7 @@ void test_a_malformed_aux_checkpoint_never_reaches_the_wire() {
 void test_a_cancelled_pull_stops_before_the_first_byte() {
     Fixture fx = make_fixture();
     ModelManager mm = fx.make_manager();
-    mm.download_model("user.Pull-Cancel", definition());
+    mm.download_model("user.Pull-Cancel", definition(), false, nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
     // The registration call already fetched; clear the bytes so the cancelled
     // pull below has real work it must not do.
     for (const auto* repo : {"vendor/repo", "vendor/aux"}) {
@@ -591,7 +899,7 @@ void test_a_cancelled_pull_stops_before_the_first_byte() {
     token.flag = &flag;
     bool threw = false;
     try {
-        mm.download_model("user.Pull-Cancel", nlohmann::json::object(), false, nullptr, token);
+        mm.download_model("user.Pull-Cancel", nlohmann::json::object(), false, nullptr, token, /*allow_backend_args=*/true);
     } catch (const std::exception& e) {
         threw = true;
         check(std::string(e.what()).find("cancelled") != std::string::npos,
@@ -600,6 +908,160 @@ void test_a_cancelled_pull_stops_before_the_first_byte() {
     check(threw, "a cancelled token stops the pull");
     check(!fs::exists(repo_cache(mm, "vendor/repo") / "snapshots" / "snap-main-1" / "model.gguf"),
           "a cancelled pull leaves no artifact");
+}
+
+void test_queued_inline_pull_uses_the_current_registered_components() {
+    Fixture fx = make_fixture();
+    for (const std::string name : {"original", "current"}) {
+        stage(fx.stage / ("vendor-inline-" + name) / "model.gguf", staged_gguf(name));
+        fx.script["vendor/inline-" + name] = ScriptedRepo{"snap-inline-1", {file("model.gguf")}};
+    }
+    ModelManager mm = fx.make_manager();
+    const nlohmann::json original_child = {{"model_name", "user.InlineOriginal"},
+        {"recipe", "llamacpp"}, {"checkpoint", "vendor/inline-original:model.gguf"}};
+    mm.register_model("user.QueuedInline", {{"recipe", "collection.omni"},
+        {"components", {"user.InlineOriginal"}}, {"models", {original_child}}}, true, true, true);
+    const nlohmann::json current_child = {{"model_name", "user.InlineCurrent"},
+        {"recipe", "llamacpp"}, {"checkpoint", "vendor/inline-current:model.gguf"},
+        {"recipe_options", {{"llamacpp_args", "--threads 3"}}}};
+    mm.register_model("user.QueuedInline", {{"recipe", "collection.omni"},
+        {"components", {"user.InlineCurrent"}}, {"models", {current_child}},
+        {"recipe_options", {{"llamacpp_args", "--threads 2"}}}}, true, true, true);
+    const fs::path registry_file = lemon::utils::path_from_utf8(
+        lemon::utils::get_config_dir()) / "user_models.json";
+    auto before = nlohmann::json::parse(read_file(registry_file));
+    const auto options_before = mm.options("user.InlineCurrent").at("saved");
+    int completed = 0;
+    mm.download_model("user.QueuedInline", {{"components", {"user.InlineOriginal"}}}, true,
+        [&](const lemon::DownloadProgress& progress) {
+            if (progress.complete) ++completed;
+            return true;
+        }, {}, false);
+    check(completed == 1, "queued inline pull completes once");
+    check(fs::is_regular_file(repo_cache(mm, "vendor/inline-current") /
+              "snapshots" / "snap-inline-1" / "model.gguf") &&
+          !fs::exists(repo_cache(mm, "vendor/inline-original") /
+              "snapshots" / "snap-inline-1" / "model.gguf"),
+          "queued inline pull downloads current components instead of the stale payload");
+    auto after = nlohmann::json::parse(read_file(registry_file));
+    before.at("InlineCurrent").erase("size");
+    after.at("InlineCurrent").erase("size");
+    check(after == before && mm.options("user.InlineCurrent").at("saved") == options_before,
+          "queued inline pull preserves admin definitions and backend arguments");
+    mm.invalidate_models_cache();
+    const auto info = mm.get_model_info("user.QueuedInline");
+    check(info.downloaded && info.components == std::vector<std::string>{"user.InlineCurrent"},
+          "queued inline parent is available using its current registered components");
+}
+
+void test_pointer_collection_pull_requires_its_manifest(bool cached) {
+    Fixture fx = make_fixture();
+    const std::string suffix = cached ? "Cached" : "Fresh";
+    const std::string parent = "user.Queued" + suffix;
+    const std::string child = "user.Queued" + suffix + "Child";
+    const std::string second_child = "user.Queued" + suffix + "SecondChild";
+    const std::string second_repo = "vendor/queued-second-" + suffix;
+    stage(fx.stage / ("vendor-queued-second-" + suffix) / "model.gguf", staged_gguf("second"));
+    fx.script[second_repo] = ScriptedRepo{"snap-second-1", {file("model.gguf")}};
+    const std::string repo = "vendor/queued-" + suffix;
+    const std::string filename = "queued-" + suffix + ".json";
+    nlohmann::json original_child = {{"model_name", child}, {"recipe", "llamacpp"},
+        {"checkpoint", "vendor/repo:model.gguf"}};
+    const nlohmann::json second_definition = {{"model_name", second_child}, {"recipe", "llamacpp"},
+        {"checkpoint", second_repo + ":model.gguf"}};
+    const nlohmann::json manifest = {{"recipe", "collection.omni"},
+        {"components", {child, second_child}}, {"models", {original_child, second_definition}}};
+    stage(fx.stage / ("vendor-queued-" + suffix) / filename, manifest.dump());
+    fx.script[repo] = ScriptedRepo{"snap-collection-1", {file(filename)}};
+    ModelManager mm = fx.make_manager();
+    nlohmann::json imported = manifest;
+    imported["checkpoint"] = "vendor/stale-" + suffix;
+    mm.register_model(parent, imported, true, true, true);
+
+    const nlohmann::json admin_parent = {{"recipe", "collection.omni"},
+        {"checkpoint", repo}, {"recipe_options", {{"llamacpp_args", "--threads 2"}}}};
+    mm.register_model(parent, admin_parent, true, true, true);
+    nlohmann::json admin_child = original_child;
+    admin_child["checkpoint"] = "vendor/repo:other.gguf";
+    admin_child["recipe_options"] = {{"llamacpp_args", "--threads 3"}};
+    mm.register_model(child, admin_child, false, true, true);
+    check(!mm.is_model_downloaded(parent), "fresh pointer starts unavailable: " + suffix);
+    if (cached) {
+        mm.download_model(parent, nlohmann::json::object(), true, nullptr, {}, true);
+    }
+    const fs::path registry_file = lemon::utils::path_from_utf8(
+        lemon::utils::get_config_dir()) / "user_models.json";
+    auto before = nlohmann::json::parse(read_file(registry_file));
+    const auto options_before = mm.options(child).at("saved");
+    reset_trace(fx);
+    int completed = 0;
+    std::string error;
+    try {
+        mm.download_model(parent, nlohmann::json::object(), true,
+            [&](const lemon::DownloadProgress& progress) {
+                if (progress.complete) ++completed;
+                return true;
+            }, {}, false);
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    check(error.empty() && completed == 1,
+          "pointer pull completes once after manifest resolution: " + suffix + ": " + error);
+    const fs::path cached_manifest = repo_cache(mm, repo) / "snapshots" /
+        "snap-collection-1" / filename;
+    check(fs::is_regular_file(cached_manifest), "pointer pull caches its manifest: " + suffix);
+    if (cached) {
+        check(fx.trace.listings.empty() && fx.trace.urls.empty(),
+              "cached pointer pull reuses acquired manifest and components");
+    }
+    auto after = nlohmann::json::parse(read_file(registry_file));
+    before.at(child.substr(5)).erase("size");
+    after.at(child.substr(5)).erase("size");
+    before.at(second_child.substr(5)).erase("size");
+    after.at(second_child.substr(5)).erase("size");
+    check(after == before && mm.options(child).at("saved") == options_before,
+          "pointer pull preserves admin definitions and backend arguments: " + suffix);
+    mm.invalidate_models_cache();
+    const auto info = mm.get_model_info(parent);
+    check(info.checkpoint() == repo && info.components == std::vector<std::string>{child, second_child} &&
+          info.downloaded && mm.get_downloaded_models().count(parent) == 1,
+          "pointer parent is available after rebuilding from its current manifest: " + suffix);
+    const auto current_child = mm.get_model_info(child);
+    check(current_child.checkpoint() == "vendor/repo:other.gguf" && current_child.downloaded,
+          "manifest keeps the current local component definition: " + suffix);
+    check(mm.is_model_downloaded(second_child) &&
+          fs::is_regular_file(repo_cache(mm, second_repo) / "snapshots" /
+              "snap-second-1" / "model.gguf"),
+          "pointer pull acquires the entire current manifest: " + suffix);
+}
+
+void test_pointer_collection_pull_rejects_an_unavailable_manifest() {
+    Fixture fx = make_fixture();
+    ModelManager mm = fx.make_manager();
+    const std::string child = "user.QueuedUnavailableChild";
+    const nlohmann::json child_definition = {{"model_name", child}, {"recipe", "llamacpp"},
+        {"checkpoint", "vendor/repo:model.gguf"}};
+    mm.register_model("user.QueuedUnavailable", {{"recipe", "collection.omni"},
+        {"checkpoint", "vendor/unavailable-collection"}, {"components", {child}},
+        {"models", {child_definition}}}, true, true, true);
+    mm.download_model(child, nlohmann::json::object(), true, nullptr, {}, true);
+    reset_trace(fx);
+    int completed = 0;
+    bool rejected = false;
+    try {
+        mm.download_model("user.QueuedUnavailable", nlohmann::json::object(), true,
+            [&](const lemon::DownloadProgress& progress) {
+                if (progress.complete) ++completed;
+                return true;
+            }, {}, false);
+    } catch (const std::exception&) {
+        rejected = true;
+    }
+    check(rejected && completed == 0,
+          "an unavailable pointer manifest rejects the pull without a success event");
+    mm.invalidate_models_cache();
+    check(!mm.is_model_downloaded("user.QueuedUnavailable"),
+          "a downloaded child cannot make a pointer without its manifest available");
 }
 
 void test_search_is_a_source_answer() {
@@ -621,7 +1083,7 @@ void test_search_is_a_source_answer() {
     check(!quiet.supports_search(), "a plain source declines search");
     bool threw = false;
     try {
-        quiet.search("anything", 5, false);
+        quiet.search("anything", 5, lemon::RegistrySearchFormat::Any);
     } catch (const std::logic_error&) {
         threw = true;
     }
@@ -634,7 +1096,14 @@ int main() {
     lemon::test::state_dir();
     test_a_pull_lands_exactly_the_selected_files();
     test_a_suggested_pull_uses_the_default_source();
+    test_fixed_source_switch_keeps_the_installed_gemma_variant();
+    test_fixed_source_switch_keeps_repository_backed_upscaler();
     test_a_second_pull_reselects_but_refetches_nothing();
+    test_an_update_with_one_changed_file_downloads_only_that_file();
+    test_a_halogen_pull_without_a_copy_lists_once();
+    test_a_halogen_pull_fetches_only_what_the_copy_lacks();
+    test_a_second_halogen_pull_rereads_a_copy_inside_models_dir();
+    test_a_release_during_a_halogen_pull_moves_no_bytes();
     test_a_missing_aux_checkpoint_is_refused_in_words();
     test_a_scheme_prefixed_router_downloads_from_its_repository();
     test_a_relative_gguf_path_is_refused_in_words();
@@ -642,6 +1111,10 @@ int main() {
     test_a_pull_of_local_files_never_asks_a_registry();
     test_a_malformed_aux_checkpoint_never_reaches_the_wire();
     test_a_cancelled_pull_stops_before_the_first_byte();
+    test_queued_inline_pull_uses_the_current_registered_components();
+    test_pointer_collection_pull_requires_its_manifest(false);
+    test_pointer_collection_pull_requires_its_manifest(true);
+    test_pointer_collection_pull_rejects_an_unavailable_manifest();
     test_search_is_a_source_answer();
 
     if (!g_failures.empty()) {
