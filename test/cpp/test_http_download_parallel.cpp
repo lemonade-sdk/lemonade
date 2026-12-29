@@ -139,6 +139,34 @@ int main() {
     cdn.http.Get("/blob", [&](const httplib::Request& req, httplib::Response& res) {
         serve(req, res, true);
     });
+    const std::string expired_range = "bytes=16777216-33554431";
+    std::atomic<bool> expired_once{false};
+    std::atomic<bool> fresh_seen{false};
+    std::atomic<int> old_hit{0}, fresh_hit{0}, refresh_hit{0}, unbounded{0};
+    cdn.http.Get("/old-blob", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto range = req.get_header_value("Range");
+        if (range.empty() || range.back() == '-') ++unbounded;
+        if (range == expired_range) {
+            ++old_hit;
+            expired_once = true;
+            res.status = 403;
+            return;
+        }
+        if (!req.ranges.empty() && req.ranges[0].first > 0) {
+            for (int i=0; i<200 && !fresh_seen.load(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        serve(req, res, true);
+    });
+    cdn.http.Get("/fresh-blob", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto range = req.get_header_value("Range");
+        if (range.empty() || range.back() == '-') ++unbounded;
+        if (range == expired_range) {
+            ++fresh_hit;
+            fresh_seen = true;
+        }
+        serve(req, res, true);
+    });
     cdn.start();
 
     Server origin;
@@ -156,6 +184,12 @@ int main() {
             }
         }
         res.set_redirect(cdn.url("/blob"), 302);
+    });
+    origin.http.Get("/expiring", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto range = req.get_header_value("Range");
+        if (range.empty() || range.back() == '-') ++unbounded;
+        if (expired_once.load() && range == expired_range) ++refresh_hit;
+        res.set_redirect(cdn.url(expired_once.load() ? "/fresh-blob" : "/old-blob"), 302);
     });
     origin.start();
 
@@ -268,6 +302,67 @@ int main() {
         check(result.cancelled, "a cancelled download reports cancelled");
         check(!partial.empty() && partial == source.substr(0, partial.size()),
               "after cancel the partial is an exact prefix of the source");
+    }
+
+
+    {
+        stats.reset();
+        const fs::path out = dir / "hash-cancel.bin";
+        const fs::path partial = out.string() + ".partial";
+        const std::string hex = "c64b84bd166b8687a3a16b1e28281edaf7347dd6ef0a2f24b3870f8e63ac13bc";
+        DownloadOptions hashed = options;
+        hashed.expected_hash = hex;
+        hashed.expected_hash_algorithm = "sha256";
+        std::atomic<bool> cancel_at_hash{false};
+        const lemon::utils::CancelToken token{&cancel_at_hash, nullptr};
+        auto result = HttpClient::download_file(
+            origin.url("/file"), out.string(),
+            [&](size_t, size_t) {
+                std::error_code ec;
+                if (fs::file_size(partial, ec) == source.size() && !ec)
+                    cancel_at_hash = true;
+                return true;
+            }, {}, hashed, policy, token);
+        check(cancel_at_hash && result.cancelled && !result.success && result.can_resume,
+              "cancellation at completed transfer prevents hash promotion");
+        check(!fs::exists(out) && read_file(partial) == source,
+              "hash cancellation preserves complete partial, never a final file");
+        cancel_at_hash = false;
+        stats.reset();
+        auto retry = HttpClient::download_file(origin.url("/file"), out.string(),
+                                               nullptr, {}, hashed, policy);
+        check(retry.success && read_file(out) == source && !fs::exists(partial),
+              "retry verifies and promotes the preserved partial");
+    }
+
+    {
+        stats.reset();
+        const fs::path out = dir / "changed-prefix.bin";
+        const fs::path partial = out.string() + ".partial";
+        std::string stale = source.substr(0, 5 * 1024 * 1024 + 7);
+        stale[0] ^= 1;
+        write_file(partial, stale);
+        const std::string hex = "c64b84bd166b8687a3a16b1e28281edaf7347dd6ef0a2f24b3870f8e63ac13bc";
+        DownloadOptions hashed = options;
+        hashed.expected_hash = hex;
+        hashed.expected_hash_algorithm = "sha256";
+        auto result = HttpClient::download_file(origin.url("/file"), out.string(),
+                                               nullptr, {}, hashed, policy);
+        check(result.success && read_file(out) == source && !fs::exists(partial),
+              "stale same-size prefix cannot be promoted with expected digest");
+    }
+
+    {
+        stats.reset();
+        const fs::path out = dir / "expired-specific.bin";
+        DownloadOptions two = options;
+        two.connections = 2;
+        auto result = HttpClient::download_file(origin.url("/expiring"), out.string(), nullptr,
+                                                {}, two, policy);
+        check(result.success && read_file(out) == source,
+              "expired worker range completes with identical bytes");
+        check(old_hit == 1 && refresh_hit >= 1 && fresh_hit == 1 && unbounded == 0,
+              "same bounded worker range refreshes the CDN URL without serial fallback");
     }
 
 #ifdef _WIN32

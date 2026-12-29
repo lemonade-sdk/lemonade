@@ -1637,6 +1637,7 @@ bool HttpClient::download_parallel(const std::string& url,
     RangeChunk probe;
     probe.first = prefix;
     probe.last = prefix + chunk_bytes - 1;
+    probe.buffer.reserve(chunk_bytes);
     const DownloadResult probed =
         download_attempt(url, "", prefix, nullptr, headers, options, false, policy, cancel, &probe);
     if (probed.cancelled) {
@@ -1707,6 +1708,7 @@ bool HttpClient::download_parallel(const std::string& url,
             RangeChunk piece;
             piece.first = base + index * chunk_bytes;
             piece.last = (std::min)(piece.first + chunk_bytes, total) - 1;
+            piece.buffer.reserve(piece.last - piece.first + 1);
             piece.received = &buffered;
             piece.curl = handle.get();
             int delay_ms = options.initial_retry_delay_ms;
