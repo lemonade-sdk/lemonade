@@ -2,7 +2,7 @@
 
 The adapter plane is one in-tree backend, `adapter`, that starts an out-of-tree engine from a JSON spec. Any engine that serves an OpenAI-compatible HTTP API on a port can be described this way without a new C++ backend. This page documents what the plane does today and which parts of it would need a change in `lemond`.
 
-It was built against Lemonade 2026.45 and 2026.46 and rebased onto `main`. It is offered as a blueprint for the community-backend design you are working on, to take in whole, in part, or only as a list of things we ran into. Reference specs for several engines are in [lemonade-engine-adapters](https://github.com/festeraeb/lemonade-engine-adapters).
+Reference specs for several engines are in [lemonade-engine-adapters](https://github.com/festeraeb/lemonade-engine-adapters).
 
 - [Spec example](#spec-example)
 - [Placeholders](#placeholders)
@@ -83,15 +83,15 @@ A spec starts a process as the lemond user, so `env` is limited to names startin
 
 `LD_LIBRARY_PATH` entries must be absolute, contain no `..`, and lie inside the spec folder, the binary's folder, or, when the binary is in a `bin/` folder, that engine bundle's root. The refused entry is named.
 
-The prefix list is ours and is easy to change; it lives in `adapter_spec.h`.
+The prefix list lives in `adapter_spec.h`.
 
 ## Device selection
 
-`adapter_device` (a model option) wins, then the spec's `default_device_index`, then `0`. The value is a decimal index or a GPU UUID, matched against the NVIDIA and AMD discrete GPU lists lemond already builds. An index is matched against the driver's index, not a list position. Both `{device}` and `{gpu_uuids}` are filled, so a spec can pass either form. An unknown index or UUID is an error that names it. When lemond finds no GPU list, the value is used as given.
+`adapter_device` (a model option) wins, then the spec's `default_device_index`, then `0`. As with the other `*_device` options, an explicit `auto` overrides a device set in a lower layer; here it falls back to the spec's default. Otherwise the value is a decimal index or a GPU UUID, matched against the NVIDIA and AMD discrete GPU lists lemond already builds. An index is matched against the driver's index, not a list position. Both `{device}` and `{gpu_uuids}` are filled, so a spec can pass either form. An unknown index or UUID is an error that names it. When lemond finds no GPU list, the value is used as given.
 
 ## Readiness
 
-After the process starts, lemond's existing `ready.path` check runs. If `ready.json_field` is set, the plane then polls it every 2 seconds until its value is in `ready_values`, stopping with an error on a value in `error_values` or after `timeout_s` (default 600).
+After the process starts, lemond's existing `ready.path` check runs. If `ready.json_field` is set, the plane then polls it every 2 seconds until its value is in `ready_values`, stopping with an error on a value in `error_values` or after `timeout_s` (default 600). As for every backend, `backend_startup_timeout_seconds` in `config.json` overrides that deadline.
 
 `ready_state()` in `adapter_spec.cpp` classifies an engine's status answer into five states, using the optional lists in `ready`:
 
@@ -123,11 +123,12 @@ L4 cannot pass on a stock `lemond` today, for the reason in the next section.
 
 ## Running the checks
 
-All commands run from the repository root. `BUILD_DIR` names a configured build; the unit tests take the `nlohmann/json` header from its `_deps` folder (or set `JSON_INCLUDE`).
+All commands run from the repository root, with a build configured in `build/`.
 
 ```bash
-# Unit tests for the pure spec module, one job at a time (ap2 ap3 ap4 ap5 ap6 ap7 ap8 ap10 ap11)
-BUILD_DIR=build bash test/cpp/adapter_spec/run.sh ap2
+# Unit tests for the pure spec module (also part of the cpp-ci-tests target)
+cmake --build --preset default --target cpp-ci-tests
+ctest --test-dir build --output-on-failure -R AdapterSpecTest
 
 # Conformance tool unit tests
 python3 -m unittest test/test_adapter_conformance_gpu.py test/test_adapter_conformance_reference.py
@@ -144,19 +145,19 @@ python3 tools/adapter_hook_check.py
 python3 tools/adapter_conformance.py --lemond http://127.0.0.1:13305 --model <model> --other <model2> --device 0
 ```
 
-The live test currently reports 12 of 13 passing. The failing case, "stats carry the engine's memory report", is the missing router hook described below.
+The live test currently reports 13 of 14 passing on a host with an NVIDIA card (without one, the three device checks are skipped). The failing case, "stats carry the engine's memory report", is the missing router hook described below.
 
 `src/cpp/server/backends/adapter/hook_map.json` lists the Lemonade declarations the backend uses (descriptor, `ServerCommand`, `WrappedServer` methods and so on) with a fingerprint of each. `adapter_hook_map.py --check` names any that changed; `--update` rewrites the fingerprints after the backend has been adapted. `test/cpp/adapter_spec/hook_map.json` is a second record of the same dependencies as file, symbol and signature; `adapter_hook_check.py` re-greps it.
 
 ## What the plane needs from lemond
 
-R1 to R17 are the requests we drew up while building the plane. The plane works on stock Lemonade without any of them; the right-hand column says what it does today. Items marked "in the plane" are already implemented there and need nothing from lemond. Items marked "lemond" need a change on your side, and some are policy that is yours to set.
+R1 to R17 are the requirements of the plane. It works on stock Lemonade without any of them; the third column says what it does today. Items marked "in the plane" are implemented there and need nothing from `lemond`. The others need a change in `lemond` or a policy decision by the maintainers.
 
 | # | Request | Why | Today without it | Status |
 |---|---|---|---|---|
 | R1 | Spec command as an argv array with typed placeholders, no shell | Removes shell injection from community specs | Only `args` arrays are accepted; unknown placeholders refused before launch | In the plane |
 | R2 | Optional `binary_sha256` checked before launch | A catalogue can pin what runs | Checked in `load()` when present | In the plane |
-| R3 | Spec sources limited to signed catalogues or a local folder; env by allowlist | A spec starts a process | Local folder only; allowlist enforced | Allowlist in the plane; signed catalogues are yours to decide |
+| R3 | Spec sources limited to signed catalogues or a local folder; env by allowlist | A spec starts a process | Local folder only; allowlist enforced | Allowlist in the plane; signed catalogues are a policy decision |
 | R4 | Port allocated by lemond | Avoids collisions | `{port}` comes from lemond's `choose_port()` | In the plane |
 | R5 | Probe states starting, loading (progress), ready, warm; timeout per spec | Large models load for minutes; honest UI | Classifier written and tested; `load()` uses ready/error values and the spec timeout | Classifier in the plane; showing the states needs lemond |
 | R6 | Health as a probe with a latency budget | A hung engine should leave rotation | lemond's existing health flag | Not built |
@@ -167,11 +168,9 @@ R1 to R17 are the requests we drew up while building the plane. The plane works 
 | R11 | Device by UUID | Index order changes | Index or UUID accepted; both placeholders filled | In the plane |
 | R12 | Metrics passthrough under the engine id | Operators see engine metrics | `telemetry_path` is read; not proxied as a route | Not built |
 | R13 | Engine may own helper processes, including remote | Some engines span hosts | Engine is one process to lemond | Not built; invisible to lemond |
-| R14 | Opt-in telemetry declared in the spec | Consent declared, not hidden | `telemetry` object and `adapter_telemetry` option; off by default | In the plane; showing it in the UI is yours |
+| R14 | Opt-in telemetry declared in the spec | Consent declared, not hidden | `telemetry` object and `adapter_telemetry` option; off by default | In the plane; showing it in the UI needs lemond |
 | R15 | Greedy reference check in conformance | Detect broken build or quantisation | `reference_check()` with tests; not in the L1 to L4 run | In the plane |
 | R16 | Versioned spec, unknown fields ignored, missing required fields give L0 | Specs outlive daemon versions | `check_spec()` | In the plane |
 | R17 | Hook map with fingerprints and a CI check | Tells the author what moved | `hook_map.json`, `adapter_hook_map.py`, `adapter_hook_check.py` | In the plane |
 
 The one change that unlocks the most is the router hook. At present `get_additional_telemetry()` is declared on `WrappedServer` and implemented by the adapter, but the router only uses the URL and parser variants for per-request spans, and `/api/v1/stats` returns lemond's own aggregates. A hook that lets the router call it, pinning a loaded engine for the duration of the short call, would deliver R9 (memory in stats) and give R10 a place to land, and it would let the conformance L4 check pass. That is the reason the live test case above fails.
-
-If a different shape suits Lemonade better, for example a manifest-declared metrics route instead of a method call, the plane's parsers and tests carry over unchanged.

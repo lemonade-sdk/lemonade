@@ -1,4 +1,4 @@
-// AP7 (R10): budget verb. Run: bash test/cpp/adapter_spec/run.sh ap7
+// Requests R10 in docs/dev/adapter-plane.md.
 #include "adapter_spec.h"
 #include "check.h"
 
@@ -23,15 +23,15 @@ static int body() {
     THROWS(parse_budget_reply(json{{"accepted", true}}), "now_bytes");
     THROWS(parse_budget_reply(json{{"accepted", true}, {"now_bytes", -3}}), "now_bytes");
     THROWS(parse_budget_reply(json{{"accepted", true}, {"now_bytes", 2.5}}), "now_bytes");
-    return report("ap7");
+    return report("budget");
 }
 
 int main() {
     try {
         return body();
     } catch (const std::exception& e) {
-        std::cerr << "ap7: uncaught exception (a check above did not run): " << e.what() << "\n";
-        report("ap7");
+        std::cerr << "budget: uncaught exception (a check above did not run): " << e.what() << "\n";
+        report("budget");
         return 2;
     }
 }

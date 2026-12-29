@@ -5,6 +5,7 @@
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/runtime_config.h"
 #include "lemon/server_process.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/aixlog.hpp"
@@ -145,7 +146,10 @@ void AdapterServer::load(const std::string& model_name, const ModelInfo& model_i
 
     const json ready = spec.value("ready", json::object());
     const std::string ready_path = ready.value("path", std::string("/v1/models"));
-    const long ready_timeout = ready.value("timeout_s", 600L);
+    long ready_timeout = ready.value("timeout_s", kDefaultStartupTimeoutSeconds);
+    if (const auto* config = RuntimeConfig::global()) {
+        ready_timeout = config->backend_startup_timeout_seconds(ready_timeout);
+    }
     const std::string ready_field = ready.value("json_field", std::string{});
     const json ready_values = ready.value("ready_values", json::array());
     const json error_values = ready.value("error_values", json::array());
@@ -202,7 +206,7 @@ void AdapterServer::load(const std::string& model_name, const ModelInfo& model_i
     std::vector<std::string> allowed_dirs = {spec_dir.string()};
     if (fs::path(command.program).is_absolute()) {
         allowed_dirs.push_back(fs::path(command.program).parent_path().string());
-        // When the binary's directory is named "bin", also push the engine bundle's root (parent of <binary>/bin) to allow LD_LIBRARY_PATH to point to sibling lib directories.
+        // An engine bundle keeps its libraries in siblings of its bin/ folder.
         if (fs::path(command.program).parent_path().filename() == "bin") {
             allowed_dirs.push_back(fs::path(command.program).parent_path().parent_path().string());
         }
@@ -258,6 +262,10 @@ void AdapterServer::load(const std::string& model_name, const ModelInfo& model_i
                 last = "";
             }
             if (contains(ready_values, last)) break;
+            if (load_cancelled()) {
+                stop_server();
+                throw std::runtime_error("adapter " + name + ": load cancelled");
+            }
             if (contains(error_values, last) || std::chrono::steady_clock::now() > deadline) {
                 stop_server();
                 throw std::runtime_error("adapter " + name + ": engine did not become ready (" + ready_field +

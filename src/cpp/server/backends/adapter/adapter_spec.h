@@ -28,8 +28,6 @@ struct SpecError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// ---- helpers that already existed in adapter_server.cpp -------------------------------------
-
 // A spec name is a file stem in the adapters folder: letters, digits, - _ . ; at most 64; no "..".
 bool valid_spec_name(const std::string& name);
 // Replaces every occurrence of each key (e.g. "{port}") in text with its value.
@@ -45,13 +43,11 @@ bool contains(const json& values, const std::string& v);
 inline const std::vector<std::string> kPlaceholders = {
     "{port}", "{model}", "{model_path}", "{device}", "{gpu_uuids}", "{ctx}", "{spec_dir}"};
 
-// Builds the engine's argv (without the program) from spec["args"], filling each placeholder from
-// `values` (keys like "{port}"). A placeholder is "{", an identifier ([A-Za-z_][A-Za-z0-9_]*), "}"; any
-// other braces (e.g. "{}") are plain text. Each element stays one argv entry after filling, even when a
-// value contains spaces. Throws SpecError, naming the field or token, when "args" is not an array of
-// strings, an element uses a placeholder outside kPlaceholders or one `values` does not supply, or the
-// spec_version is not an integer. "args_template" (one string, split on whitespace) is read only when
-// "args" is absent and spec_version is 1 or absent. No "args" and no template gives an empty argv.
+// The argv after the program, from spec["args"] with each placeholder replaced from `values` (keys like
+// "{port}"). An element stays one argv entry even when a value contains spaces. A placeholder is an
+// identifier in braces; any other braces (e.g. "{}") are plain text. "args_template" (one string, split
+// on whitespace) is read only when "args" is absent and spec_version is 1 or absent. SpecError names a
+// field of the wrong type, a placeholder outside kPlaceholders, or one that `values` lacks.
 std::vector<std::string> build_argv(const json& spec, const std::map<std::string, std::string>& values);
 
 // ---- the environment (R3) ----
@@ -62,39 +58,31 @@ inline const std::vector<std::string> kEnvPrefixes = {
 // ... and these exact names.
 inline const std::vector<std::string> kEnvNames = {"LD_LIBRARY_PATH", "TZ"};
 
-// Builds the engine's extra environment from a spec's "env" object (name -> string), filling
-// placeholders from `values` as build_argv does. Returns pairs in the object's key order.
-// Throws SpecError when: env is not an object (null or absent is fine: empty result); a value is
-// not a string; a name is not allowed (named in the message); LD_LIBRARY_PATH has an entry (split
-// on ':' and ';' as the dynamic loader does, empty entries ignored) that is not absolute or not
-// inside one of `allowed_dirs` after filling (a dir D contains P when P == D or P starts with
-// D + "/"; an entry containing ".." is refused). The refused entry is named in the message. The returned value is the filled string as given.
+// The (name, value) pairs of a spec's "env" object in key order, values filled as in build_argv.
+// Refused with a SpecError that names it: a value that is not a string, a name not listed above, and
+// an LD_LIBRARY_PATH entry that contains "..", is relative, or lies outside `allowed_dirs`.
 std::vector<std::pair<std::string, std::string>> build_env(
     const json& env, const std::map<std::string, std::string>& values, const std::vector<std::string>& allowed_dirs);
 
-// LD_LIBRARY_PATH as handed to the engine: empty entries removed (including leading, trailing and
-// repeated separators), ':' between the rest. An empty entry makes the dynamic loader search the
-// current working directory, which a spec does not control. Other values are returned as given. Applied where the launch environment
-// is assembled, so build_env keeps returning the filled string as given.
+// The value to launch with. Drops empty LD_LIBRARY_PATH entries, which would make ld.so search the
+// current working directory; any other variable is returned as given.
 std::string launch_env_value(const std::string& name, const std::string& value);
 
 // ---- which card (R11) ----
 
 struct Gpu {
     int index;         // the driver's index on this host
-    std::string uuid;  // NVIDIA "GPU-..."; AMD "amd:<device>:<subsystem>" (the fleet's id scheme)
+    std::string uuid;  // as lemond reports it (GPUInfo::uuid); empty when unknown
 };
 struct DeviceChoice {
     int index;
     std::string uuid;
 };
 
-// Resolves the device to run on. `requested` (the user's adapter_device option) wins when not
-// empty, else `spec_default`, else "0". The text is a decimal index (e.g. "1") or a uuid that must
-// match one entry of `inventory` exactly (case-insensitive). An index is matched against
-// Gpu::index, never the position in `inventory` (an inventory may be sparse, e.g. indexes 1 and 3,
-// or unordered). Throws SpecError when no entry has that index, the uuid matches none, the number
-// does not fit an int, or the text is neither. Leading/trailing spaces ignored.
+// Resolves the device to run on: `requested` (the user's adapter_device option), else `spec_default`,
+// else "0". The text is a decimal index or a whole uuid (case-insensitive). An index means Gpu::index,
+// never a position: an inventory may be sparse or unordered. Anything that names no card in
+// `inventory` is a SpecError.
 DeviceChoice choose_device(const std::string& requested, const std::string& spec_default, const std::vector<Gpu>& inventory);
 
 // The values of the {device} and {gpu_uuids} placeholders.
@@ -102,6 +90,8 @@ struct DeviceValues {
     std::string device;     // the card's index as decimal text
     std::string gpu_uuids;  // the card's uuid, or the index text when the card has no uuid
 };
+// A `requested` of "auto" counts as empty: RecipeOptions keeps it so that it can override a device
+// set in a lower layer.
 // With an empty inventory (lemond found no card list) the text is used as given, trimmed, and
 // gpu_uuids equals device. Otherwise choose_device decides, its SpecError propagates, and gpu_uuids is
 // the card's uuid, or the index text when the card has none.

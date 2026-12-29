@@ -22,7 +22,7 @@ SNAPSHOT = {
         {
             "device_type": "GPU",
             "name": "Tesla P100-PCIE-16GB",
-            "uuid": "GPU-eff8bb7c",
+            "uuid": "GPU-aaaa0000",
             "total_memory": 16 * 1024 * MIB,
             "used_memory": 406 * MIB,
         },

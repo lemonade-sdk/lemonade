@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Re-greps every entry of test/cpp/adapter_spec/hook_map.json against the working tree and prints the ones
 that no longer match (file gone, pattern gone, or the declaration head text differs from the recorded
-signature). Exit 1 when any entry is off. No dependencies.
+signature). Exit 1 when any entry is off, 2 when the map cannot be read. No dependencies.
+
+tools/adapter_hook_map.py is the other check: it fingerprints the declarations listed in
+src/cpp/server/backends/adapter/hook_map.json, whole bodies included, and can rewrite them with --update.
 
     python3 tools/adapter_hook_check.py [--map PATH] [--root DIR]
 """
@@ -33,7 +36,11 @@ def main():
     a = ap.parse_args()
     root = Path(a.root)
     mp = Path(a.map) if a.map else ROOT / "test/cpp/adapter_spec/hook_map.json"
-    hooks = json.loads(mp.read_text())["hooks"]
+    try:
+        hooks = json.loads(mp.read_text(encoding="utf-8"))["hooks"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"cannot read the hook map {mp}: {e!r}", file=sys.stderr)
+        return 2
     bad = 0
     for h in hooks:
         f = root / h["file"]

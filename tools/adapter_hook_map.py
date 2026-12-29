@@ -25,8 +25,13 @@ MAP = ROOT / "src/cpp/server/backends/adapter/hook_map.json"
 
 
 def _strip_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    return re.sub(r"(//|#(?!include|pragma|define|if|endif|else)).*", " ", text)
+    # String literals are matched first so that a "//" or "#" inside one is kept.
+    return re.sub(
+        r'("(?:\\.|[^"\\\n])*")|/\*.*?\*/|(?://|#(?!include|pragma|define|if|endif|else))[^\n]*',
+        lambda m: m.group(1) or " ",
+        text,
+        flags=re.S,
+    )
 
 
 def extract(hook: dict) -> str | None:
@@ -58,7 +63,7 @@ def extract(hook: dict) -> str | None:
         hook.get("kind") == "paren"
     ):  # from the anchor to the parenthesis that closes it (CMake)
         open_at = text.find("(", m.start())
-        if open_at < 0:  # the anchor matched but no "(" follows it
+        if open_at < 0:
             return None
         depth = 0
         for i in range(open_at, len(text)):
@@ -124,7 +129,7 @@ def main() -> int:
         return 0
     for h in missing:
         print(f"MISSING {h['id']} ({h['file']}): {h['used_for']}")
-    for h, fp in moved:
+    for h, _ in moved:
         print(f"MOVED   {h['id']} ({h['file']}): {h['used_for']}")
     if moved or missing:
         print(

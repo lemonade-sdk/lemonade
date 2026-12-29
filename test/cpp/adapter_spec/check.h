@@ -1,6 +1,6 @@
 #pragma once
 // A tiny harness shared by the adapter_spec job tests: CHECK and THROWS count failures; main returns
-// the count so run.sh exits non-zero when anything failed.
+// the count so the test exits non-zero when anything failed.
 #include <exception>
 #include <iostream>
 #include <string>

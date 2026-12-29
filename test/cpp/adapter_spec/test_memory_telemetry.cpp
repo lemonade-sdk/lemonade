@@ -1,4 +1,4 @@
-// AP10 (R9): memory_telemetry. Run: bash test/cpp/adapter_spec/run.sh ap10
+// Requests R9 in docs/dev/adapter-plane.md.
 #include "adapter_spec.h"
 #include "check.h"
 
@@ -25,15 +25,15 @@ static int body() {
     CHECK(bad2.is_object() && bad2.contains("error"));
     const json bad3 = memory_telemetry(json("text"));
     CHECK(bad3.is_object() && bad3.contains("error"));
-    return report("ap10");
+    return report("memory_telemetry");
 }
 
 int main() {
     try {
         return body();
     } catch (const std::exception& e) {
-        std::cerr << "ap10: uncaught exception (a check above did not run): " << e.what() << "\n";
-        report("ap10");
+        std::cerr << "memory_telemetry: uncaught exception (a check above did not run): " << e.what() << "\n";
+        report("memory_telemetry");
         return 2;
     }
 }

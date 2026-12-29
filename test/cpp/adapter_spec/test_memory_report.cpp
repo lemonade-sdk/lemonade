@@ -1,4 +1,4 @@
-// AP6 (R9): memory report. Run: bash test/cpp/adapter_spec/run.sh ap6
+// Requests R9 in docs/dev/adapter-plane.md.
 #include "adapter_spec.h"
 #include "check.h"
 
@@ -30,15 +30,15 @@ static int body() {
     THROWS(parse_memory_report(json{{"devices", {{{"uuid", "GPU-a"}, {"bytes", -5}}}}}), "bytes");
     THROWS(parse_memory_report(json{{"devices", {{{"uuid", "GPU-a"}, {"bytes", 1}}, {{"uuid", "gpu-a"}, {"bytes", 2}}}}}), "uuid");
     THROWS(parse_memory_report(json{{"devices", "GPU-a"}}), "devices");
-    return report("ap6");
+    return report("memory_report");
 }
 
 int main() {
     try {
         return body();
     } catch (const std::exception& e) {
-        std::cerr << "ap6: uncaught exception (a check above did not run): " << e.what() << "\n";
-        report("ap6");
+        std::cerr << "memory_report: uncaught exception (a check above did not run): " << e.what() << "\n";
+        report("memory_report");
         return 2;
     }
 }

@@ -1,4 +1,4 @@
-// AP2 (R1, R16): build_argv. Run: bash test/cpp/adapter_spec/run.sh ap2
+// Requests R1, R16 in docs/dev/adapter-plane.md.
 #include "adapter_spec.h"
 #include "check.h"
 
@@ -41,15 +41,15 @@ static int body() {
 
     // braces that are not a placeholder token pass through (JSON in an argument)
     CHECK(build_argv(json{{"args", {"--cfg", "{}"}}}, vals) == (V{"--cfg", "{}"}));
-    return report("ap2");
+    return report("argv");
 }
 
 int main() {
     try {
         return body();
     } catch (const std::exception& e) {
-        std::cerr << "ap2: uncaught exception (a check above did not run): " << e.what() << "\n";
-        report("ap2");
+        std::cerr << "argv: uncaught exception (a check above did not run): " << e.what() << "\n";
+        report("argv");
         return 2;
     }
 }

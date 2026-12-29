@@ -1,7 +1,6 @@
 {
   "about": "Every Lemonade declaration the adapter backend (src/cpp/server/backends/adapter/) depends on. If a change moves one, tools/adapter_hook_map.py --check names it: adapt the adapter backend (or note a follow-up), then run --update. Engines are out of tree: their adapter specs never need a Lemonade change.",
   "adapter_spec_version": 1,
-  "lemonade_version": "2026.45.3",
   "hooks": [
     {
       "id": "descriptor-struct",
@@ -9,7 +8,7 @@
       "anchor": "^struct BackendDescriptor\\b",
       "kind": "block",
       "used_for": "adapter.h fills BackendDescriptor field by field, in order",
-      "fingerprint": "2eea8de349d7cd30"
+      "fingerprint": "b89be9adcf0c6386"
     },
     {
       "id": "slot-policy",
@@ -33,7 +32,7 @@
       "anchor": "^struct ProcessOutput\\b",
       "kind": "block",
       "used_for": "whether the engine's output goes to lemond's log",
-      "fingerprint": "9711295cb0f62393"
+      "fingerprint": "25c738d3b95fafd2"
     },
     {
       "id": "native-process",
@@ -97,7 +96,7 @@
       "anchor": "^\\s*void start_server\\(",
       "kind": "decl",
       "used_for": "starts the engine and waits for the spec's ready path",
-      "fingerprint": "5d75baaa25fcaf5c"
+      "fingerprint": "1c7c0e890a451204"
     },
     {
       "id": "stop-server",
@@ -121,7 +120,7 @@
       "anchor": "^\\s*json forward_request\\(",
       "kind": "decl",
       "used_for": "proxying OpenAI requests",
-      "fingerprint": "9f19323ec240ec9d"
+      "fingerprint": "c7f1907966c6630c"
     },
     {
       "id": "forward-get",

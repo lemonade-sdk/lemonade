@@ -50,7 +50,7 @@ specs = {
         k: v for k, v in dict(base, args=["--port", "{port}"]).items() if k != "binary"
     },
 }
-# An engine bundle laid out <engine>/bin/<binary> + <engine>/cuda12-libs (our llama.cpp builds): library paths
+# An engine bundle laid out <engine>/bin/<binary> + <engine>/cuda12-libs: library paths
 # anywhere under <engine>/ are the engine's own, so they are allowed.
 os.makedirs(T + "/engine/bin")
 shutil.copy(HERE + "/fake_engine.py", T + "/engine/bin/fake_engine.py")
@@ -73,6 +73,17 @@ specs["fake-uuid"] = dict(
         LEMONADE_ENGINE_RECORD=T + "/record-uuid.json",
     ),
 )
+# A status that never reaches ready_values: only the configured startup deadline ends the load.
+specs["fake-neverready"] = dict(
+    base,
+    args=["--port", "{port}"],
+    ready={
+        "path": "/health",
+        "timeout_s": 600,
+        "json_field": "status",
+        "ready_values": ["never"],
+    },
+)
 specs["fake-memory"] = dict(base, args=["--port", "{port}"], memory_path="/memory")
 for n, s in specs.items():
     json.dump(s, open(f"{T}/adapters/{n}.json", "w"), indent=1)
@@ -88,6 +99,10 @@ json.dump(
     },
     open(T + "/home/.config/lemonade/user_models.json", "w"),
     indent=1,
+)
+json.dump(
+    {"broadcast": False, "backend_startup_timeout_seconds": 10},
+    open(T + "/home/.config/lemonade/config.json", "w"),
 )
 PORT = int(os.environ.get("ADAPTER_LIVE_PORT", "13807"))
 lemond = sys.argv[1]
@@ -273,6 +288,14 @@ try:
         )
     else:
         print("SKIP R11 checks: no NVIDIA card on this host")
+    t0 = time.time()
+    st, body = call("/api/v1/load", {"model_name": "fake-neverready"})
+    secs = time.time() - t0
+    check(
+        "backend_startup_timeout_seconds bounds the readiness wait",
+        st >= 400 and "did not become ready" in body and secs < 60,
+        f"status {st} after {secs:.0f}s: {body[:160]}",
+    )
     for model, needle in (
         ("fake-preload", "LD_PRELOAD"),
         ("fake-badph", "{shell}"),

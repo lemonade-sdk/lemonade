@@ -1,4 +1,4 @@
-// AP5 (R16): check_spec. Run: bash test/cpp/adapter_spec/run.sh ap5
+// Requests R16 in docs/dev/adapter-plane.md.
 #include "adapter_spec.h"
 #include "check.h"
 
@@ -46,15 +46,15 @@ static int body() {
     // not an object
     c = check_spec(json::array());
     CHECK(c.level_cap == 0 && c.problems.size() == 1);
-    return report("ap5");
+    return report("check_spec");
 }
 
 int main() {
     try {
         return body();
     } catch (const std::exception& e) {
-        std::cerr << "ap5: uncaught exception (a check above did not run): " << e.what() << "\n";
-        report("ap5");
+        std::cerr << "check_spec: uncaught exception (a check above did not run): " << e.what() << "\n";
+        report("check_spec");
         return 2;
     }
 }

@@ -1,4 +1,4 @@
-// AP8 (R5): ready states. Run: bash test/cpp/adapter_spec/run.sh ap8
+// Requests R5 in docs/dev/adapter-plane.md.
 #include "adapter_spec.h"
 #include "check.h"
 
@@ -33,15 +33,15 @@ static int body() {
     CHECK(st(ready_state(json{{"status", "loading"}, {"progress", "half"}}, spec), ReadyState::Loading, -1));
     // progress is read only while loading
     CHECK(st(ready_state(json{{"status", "ok"}, {"progress", 0.5}}, spec), ReadyState::Ready, -1));
-    return report("ap8");
+    return report("ready_state");
 }
 
 int main() {
     try {
         return body();
     } catch (const std::exception& e) {
-        std::cerr << "ap8: uncaught exception (a check above did not run): " << e.what() << "\n";
-        report("ap8");
+        std::cerr << "ready_state: uncaught exception (a check above did not run): " << e.what() << "\n";
+        report("ready_state");
         return 2;
     }
 }

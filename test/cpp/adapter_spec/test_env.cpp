@@ -1,4 +1,4 @@
-// AP3 (R3): build_env. Run: bash test/cpp/adapter_spec/run.sh ap3
+// Requests R3 in docs/dev/adapter-plane.md.
 #include "adapter_spec.h"
 #include "check.h"
 
@@ -7,7 +7,7 @@ using E = std::vector<std::pair<std::string, std::string>>;
 
 static int body() {
     const std::map<std::string, std::string> vals = {{"{device}", "GPU-abc"}, {"{spec_dir}", "/opt/eng"}};
-    const std::vector<std::string> dirs = {"/opt/eng", "/mnt/raid0/engines/llama.cpp/b1"};
+    const std::vector<std::string> dirs = {"/opt/eng", "/srv/engines/llama.cpp/b1"};
 
     CHECK(build_env(json(), vals, dirs).empty());
     CHECK(build_env(json::object(), vals, dirs).empty());
@@ -23,8 +23,8 @@ static int body() {
     THROWS(build_env(json{{"CUDA", "1"}}, vals, dirs), "CUDA");  // a prefix needs its underscore
 
     // LD_LIBRARY_PATH: only absolute entries inside the engine's own dirs
-    CHECK(build_env(json{{"LD_LIBRARY_PATH", "{spec_dir}/lib:/mnt/raid0/engines/llama.cpp/b1/cuda12-libs"}}, vals, dirs) ==
-          (E{{"LD_LIBRARY_PATH", "/opt/eng/lib:/mnt/raid0/engines/llama.cpp/b1/cuda12-libs"}}));
+    CHECK(build_env(json{{"LD_LIBRARY_PATH", "{spec_dir}/lib:/srv/engines/llama.cpp/b1/cuda12-libs"}}, vals, dirs) ==
+          (E{{"LD_LIBRARY_PATH", "/opt/eng/lib:/srv/engines/llama.cpp/b1/cuda12-libs"}}));
     CHECK(build_env(json{{"LD_LIBRARY_PATH", "/opt/eng"}}, vals, dirs).size() == 1);   // the dir itself
     // empty entries are ignored by the check, and the value is returned as given (not rebuilt)
     CHECK(build_env(json{{"LD_LIBRARY_PATH", "/opt/eng/lib::"}}, vals, dirs) == (E{{"LD_LIBRARY_PATH", "/opt/eng/lib::"}}));
@@ -49,15 +49,15 @@ static int body() {
     // wrong shapes
     THROWS(build_env(json::array({"CUDA_VISIBLE_DEVICES=0"}), vals, dirs), "env");
     THROWS(build_env(json{{"CUDA_VISIBLE_DEVICES", 0}}, vals, dirs), "CUDA_VISIBLE_DEVICES");
-    return report("ap3");
+    return report("env");
 }
 
 int main() {
     try {
         return body();
     } catch (const std::exception& e) {
-        std::cerr << "ap3: uncaught exception (a check above did not run): " << e.what() << "\n";
-        report("ap3");
+        std::cerr << "env: uncaught exception (a check above did not run): " << e.what() << "\n";
+        report("env");
         return 2;
     }
 }
