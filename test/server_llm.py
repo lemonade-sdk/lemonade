@@ -185,6 +185,7 @@ class LLMTests(ServerTestBase):
             "llamacpp-hrx",
             "gufo",
             "loom",
+            "sglang",
             "vllm",
         }:
             context = getattr(completion, "x_lemonade_context", None)
@@ -288,7 +289,13 @@ class LLMTests(ServerTestBase):
 
         complete_response = ""
         chunk_count = 0
-        expect_context = get_current_config()[0] in {"llamacpp", "gufo", "loom", "vllm"}
+        expect_context = get_current_config()[0] in {
+            "llamacpp",
+            "gufo",
+            "loom",
+            "sglang",
+            "vllm",
+        }
         final_context = None
         for chunk in stream:
             context = getattr(chunk, "x_lemonade_context", None)
@@ -371,6 +378,7 @@ class LLMTests(ServerTestBase):
             prompt=TEST_PROMPT,
             stream=False,
             max_tokens=10,
+            extra_body=get_extra_body("completions"),
         )
 
         print(f"Response: {completion.choices[0].text}")
@@ -392,6 +400,7 @@ class LLMTests(ServerTestBase):
             prompt=TEST_PROMPT,
             stream=True,
             max_tokens=10,
+            extra_body=get_extra_body("completions"),
         )
 
         complete_response = ""
@@ -419,6 +428,7 @@ class LLMTests(ServerTestBase):
                 prompt=TEST_PROMPT,
                 stream=True,
                 max_tokens=10,
+                extra_body=get_extra_body("completions"),
             )
 
             complete_response = ""
@@ -533,6 +543,7 @@ class LLMTests(ServerTestBase):
             prompt="Just say 'I am Joe and I like apples'. Here we go: 'I am Joe and",
             stop=["apples"],
             max_tokens=10,
+            extra_body=get_extra_body("completions"),
         )
 
         print(f"Response: {completion.choices[0].text}")
@@ -578,6 +589,7 @@ class LLMTests(ServerTestBase):
             prompt=prompt,
             echo=True,
             max_tokens=10,
+            extra_body=get_extra_body("completions"),
         )
 
         print(f"Response: {completion.choices[0].text}")

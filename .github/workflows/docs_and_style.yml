@@ -135,6 +135,9 @@ jobs:
       - name: Check the vendored Nexus SDK matches its pin and patches
         run: python tools/update_nexus_sdk.py --check
 
+      - name: Run the SGLang profile tool unit tests
+        run: python -m unittest test.test_sglang_rocm_profile -v
+
       - name: Run the registry-throttle retry unit tests
         run: |
           pip install requests openai

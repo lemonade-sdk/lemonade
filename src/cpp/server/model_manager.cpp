@@ -613,20 +613,28 @@ models::CatalogSetDeps ModelManager::make_catalog_deps(
     const std::string& huggingface = models::huggingface_descriptor().id.str();
     const std::string default_source = default_model_source_provider_
         ? default_model_source_provider_() : huggingface;
-    if (automatic) {
+    const bool mirror_source = default_source == huggingface ||
+        default_source == models::modelscope_descriptor().id.str();
+    if (automatic || mirror_source) {
         const std::string alternate_source = default_source == huggingface
             ? models::modelscope_descriptor().id.str() : huggingface;
-        deps.resolve_builtin_source = [this, default_source, alternate_source](ModelInfo& info) {
+        deps.resolve_builtin_source = [this, automatic, default_source, alternate_source](ModelInfo& info) {
             if (!info.source.empty() || !info.registry_source.empty() ||
                 !checkpoint_looks_like_repo_id(info.checkpoint())) return;
             const bool collection = is_model_collection_recipe(info.recipe);
-            if (!collection && download_policy(info) != backends::DownloadPolicy::Repository) return;
+            if (collection ? !automatic : download_policy(info) != backends::DownloadPolicy::Repository) return;
             const auto previous = store_.find(info.model_name);
-            if (previous && previous->pull_source_default == "auto" &&
+            if (previous && previous->pull_source_default == (automatic ? "auto" : default_source) &&
                 previous->recipe == info.recipe && previous->checkpoints == info.checkpoints) {
                 info.registry_source = previous->registry_source;
                 info.pull_source_default = previous->pull_source_default;
                 return;
+            }
+            if (!automatic && previous && previous->downloaded && previous->recipe == info.recipe &&
+                previous->checkpoints == info.checkpoints) {
+                info.registry_source = previous->registry_source;
+                resolve_all_model_paths(info);
+                if (artifacts_->complete(info)) return;
             }
             info.registry_source = default_source;
             ModelInfo alternate = info;
@@ -645,12 +653,16 @@ models::CatalogSetDeps ModelManager::make_catalog_deps(
             info.registry_source = alternate.registry_source;
         };
     }
-    deps.pin_registries = [this, automatic, default_source] {
+    deps.pin_registries = [this, automatic, mirror_source, default_source] {
         auto pinned = registries_.pin();
         auto builtin = std::make_shared<json>(*pinned.builtin);
         for (auto& [name, row] : builtin->items()) {
             try {
-                apply_default_pull_source(row, automatic ? "" : default_source);
+                ModelInfo model;
+                model.recipe = row.value("recipe", "");
+                const bool shared = mirror_source && !is_model_collection_recipe(model.recipe) &&
+                    !row.value("hf_load", false) && download_policy(model) == backends::DownloadPolicy::Repository;
+                apply_default_pull_source(row, automatic || shared ? "" : default_source);
             } catch (const std::exception& e) {
                 LOG(ERROR, "ModelManager") << "Cannot apply default source to built-in model '"
                                           << name << "': " << e.what() << std::endl;
@@ -736,11 +748,43 @@ backends::DownloadPolicy ModelManager::download_policy(const ModelInfo& info) co
     return artifacts_->download_policy(info);
 }
 
+void ModelManager::ensure_downloaded_for_load(const std::string& name, ModelInfo& info, bool do_not_upgrade,
+                                              const utils::CancelToken& cancel) {
+    if (store_.is_downloaded(*artifacts_, name, &info)) return;
+
+    LOG(INFO, "ModelManager") << "Model not cached, downloading: " << name << std::endl;
+    download_registered_model(info, do_not_upgrade, nullptr, cancel);
+    if (download_policy(info) != backends::DownloadPolicy::Repository) {
+        info = get_model_info(name);
+    } else if (!store_.is_downloaded(*artifacts_, name, &info)) {
+        throw std::runtime_error("Downloaded model is unavailable under the current source: " + name);
+    }
+}
+
 void ModelManager::download_registered_model(const ModelInfo& info, bool do_not_upgrade,
                                              DownloadProgressCallback progress_callback,
                                              const utils::CancelToken& cancel) {
-    if (config_.automatic_model_source && config_.automatic_model_source() &&
-        download_policy(info) == backends::DownloadPolicy::Repository) {
+    const bool repository_download = download_policy(info) == backends::DownloadPolicy::Repository;
+    const bool automatic = config_.automatic_model_source && config_.automatic_model_source();
+    bool can_recover = !automatic && repository_download && !is_model_collection_recipe(info.recipe) &&
+        !info.extra<bool>("hf_load", false) && !info.user_registered &&
+        info.pull_source_default.empty() && default_model_source_provider_ && !info.registry_source.empty();
+    if (can_recover) {
+        const auto rows = registries_.pin();
+        const auto* row = rows.row(models::RegistryDocument::Builtin, info.model_name);
+        can_recover = false;
+        if (row) {
+            json authored = *row;
+            apply_default_pull_source(authored, "");
+            can_recover = authored.value("source", "").empty() && authored.value("registry_source", "").empty();
+        }
+    }
+    const bool switched_source = can_recover && info.registry_source != default_model_source_provider_();
+    if (can_recover && !artifacts_->complete(info)) {
+        invalidate_models_cache();
+        if (get_model_info(info.model_name).downloaded) return;
+    }
+    if ((automatic || switched_source) && repository_download) {
         ingest_->pull(info.model_name, json::object(), do_not_upgrade, progress_callback,
                       cancel, /*allow_backend_args=*/true);
         return;

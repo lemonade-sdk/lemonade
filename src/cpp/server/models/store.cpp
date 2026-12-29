@@ -178,24 +178,32 @@ std::map<std::string, std::filesystem::path> ModelStore::resolved_paths_for(
     return paths;
 }
 
-bool ModelStore::is_downloaded(const ModelArtifactStore& artifacts, const std::string& name) {
-    auto snapshot = current();
-    const std::string key = key_for(*snapshot, name);
-    const ModelInfo* row = snapshot->find(key);
-    if (row == nullptr) {
-        return false;
+bool ModelStore::is_downloaded(const ModelArtifactStore& artifacts, const std::string& name,
+                               ModelInfo* installed) {
+    constexpr int kMaxChecks = 4;
+    for (int attempt = 0; attempt < kMaxChecks; ++attempt) {
+        auto snapshot = current();
+        const std::string key = key_for(*snapshot, name);
+        const ModelInfo* row = snapshot->find(key);
+        if (row == nullptr) {
+            return false;
+        }
+        const backends::DownloadPolicy policy = artifacts.download_policy(*row);
+        // A collection has no files of its own; composition derives its state from its components.
+        if (!row->downloaded ||
+            is_model_collection_recipe(row->recipe) ||
+            policy == backends::DownloadPolicy::SelfManaged ||
+            policy == backends::DownloadPolicy::None ||
+            artifacts.complete(*row)) {
+            if (installed && row->downloaded) *installed = *row;
+            return row->downloaded;
+        }
+        if (!snapshot->valid) return false;
+        patch_download(artifacts, key, false, row);
+        const auto latest = current();
+        const auto* replacement = latest->find(key);
+        if (!latest->valid || replacement == row || !replacement || !replacement->downloaded) return false;
     }
-    const backends::DownloadPolicy policy = artifacts.download_policy(*row);
-    // A collection has no files of its own; composition derives its state from its components.
-    if (!row->downloaded ||
-        is_model_collection_recipe(row->recipe) ||
-        policy == backends::DownloadPolicy::SelfManaged ||
-        policy == backends::DownloadPolicy::None ||
-        artifacts.complete(*row)) {
-        return row->downloaded;
-    }
-    // Nothing rebuilds on its own, so the published row is corrected here.
-    patch_download(artifacts, key, false);
     return false;
 }
 
@@ -217,7 +225,11 @@ void ModelStore::invalidate() {
 
 bool ModelStore::cache_valid_locked() const { return cache_valid_; }
 
-ModelStore::Write::Write(ModelStore& store) : store_(store), lock_(store.writer_mutex_) {
+ModelStore::Write::Write(ModelStore& store)
+    : Write(store, std::unique_lock<std::mutex>(store.writer_mutex_)) {}
+
+ModelStore::Write::Write(ModelStore& store, std::unique_lock<std::mutex> lock)
+    : store_(store), lock_(std::move(lock)) {
     // The write works on a copy of the set readers hold and the publish moves that copy
     // into the new snapshot: a published set is never mutated in place, and no second
     // copy of it lives on between writes.
@@ -414,7 +426,12 @@ void ModelStore::patch_download(const ModelArtifactStore& artifacts,
     // Self-managed downloads can use a request-only source.
     const bool check_source = downloaded_info != nullptr &&
         artifacts.download_policy(*downloaded_info) == backends::DownloadPolicy::Repository;
-    if (check_source && found->registry_source != downloaded_info->registry_source) {
+    const auto matches_download = [&](const ModelInfo& row) {
+        return (!check_source || row.registry_source == downloaded_info->registry_source) &&
+            (!downloaded || !downloaded_info ||
+             (row.recipe == downloaded_info->recipe && row.checkpoints == downloaded_info->checkpoints));
+    };
+    if (!matches_download(*found)) {
         return;
     }
 
@@ -436,14 +453,19 @@ void ModelStore::patch_download(const ModelArtifactStore& artifacts,
 
     const std::string resolved = patched.resolved_path();
 
-    ModelStore::Write store_write(*this);
+    std::unique_lock<std::mutex> lock(writer_mutex_);
+    if (!downloaded && downloaded_info &&
+        (!cache_valid_locked() || read()->find(model_name) != downloaded_info)) {
+        return;
+    }
+    ModelStore::Write store_write(*this, std::move(lock));
     if (!store_write.cache_valid()) {
         return;  // Something else rebuilt while this ran, and it read the disk again
     }
     bool component_in_set = false;
     if (auto it = store_write.draft().find(model_name); it != store_write.draft().end()) {
-        // The source can change while paths are resolved outside the writer lock.
-        if (check_source && it->second.registry_source != downloaded_info->registry_source) {
+        // The model can be replaced while paths are resolved outside the writer lock.
+        if (!matches_download(it->second) || (downloaded && it->second.resolved_paths != found->resolved_paths)) {
             return;
         }
         // Options are patched into the live row without invalidating, so a save that
