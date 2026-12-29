@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lemonade Nexus Maintainers <lemonade@amd.com>
+Date: Tue, 29 Dec 2026 12:15:00 -0800
+Subject: [PATCH] boringtun-ffi: allow base64 0.23 alongside 0.22
+
+Debian testing/unstable ships librust-base64-dev 0.23.x without a 0.22
+compat package. boringtun-ffi only uses base64::Engine::{encode,decode}
+and engine::general_purpose::STANDARD, which are unchanged in 0.23.
+---
+ crates/boringtun-ffi/Cargo.toml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/crates/boringtun-ffi/Cargo.toml b/crates/boringtun-ffi/Cargo.toml
+index 247533f..8e3c785 100644
+--- a/crates/boringtun-ffi/Cargo.toml
++++ b/crates/boringtun-ffi/Cargo.toml
+@@ -9,7 +9,7 @@ crate-type = ["staticlib", "rlib"]
+ 
+ [dependencies]
+ boringtun = { version = "0.7", features = ["ffi-bindings"] }
+-base64 = "0.22"
++base64 = ">=0.22, <0.24"
+ 
+ [dev-dependencies]
+ rand_core = { version = "0.6", features = ["getrandom"] }
+-- 
+2.47.0

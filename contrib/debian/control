@@ -59,7 +59,6 @@ Depends:
  unzip,
  libatomic1,
  libgomp1,
-Built-Using: ${cargo:Built-Using}
 Static-Built-Using: ${cargo:Static-Built-Using}
 Recommends:
  libsecret-1-0,

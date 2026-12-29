@@ -647,7 +647,7 @@ at the top of this file.
 | quote | 1.0.46 | MIT OR Apache-2.0 | Copyright David Tolnay |
 | rand_core | 0.6.4 | MIT OR Apache-2.0 | Copyrights in the Rand project are retained by their contributors. No; copyright assignment is required to contribute to the Rand project; Copyright 2018 Developers of the Rand project; Copyright (c) 2014 The Rust Project Developers |
 | redox_syscall | 0.5.18 | MIT | Copyright (c) 2017 Redox OS Developers |
-| ring | 0.17.14 | Apache-2.0 AND ISC | Copyright 2015-2025 Brian Smith; the BoringSSL authors (Apache-2.0 parts) |
+| ring | 0.17.14 | Apache-2.0 AND ISC AND OpenSSL | Copyright 2015-2025 Brian Smith; the BoringSSL authors (Apache-2.0 / ISC / OpenSSL / SSLeay parts) |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers |
 | semver | 1.0.28 | MIT OR Apache-2.0 | Copyright David Tolnay |

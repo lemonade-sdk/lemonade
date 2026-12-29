@@ -72,5 +72,7 @@
   "exclude": [
     "projects/LemonadeNexusSDK/src/main.cpp"
   ],
-  "patches": []
+  "patches": [
+    "0001-boringtun-ffi-allow-base64-0.23.patch"
+  ]
 }

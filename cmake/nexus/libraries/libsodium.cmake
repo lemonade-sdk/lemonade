@@ -8,4 +8,7 @@ if(PkgConfig_FOUND AND NOT APPLE AND NOT WIN32)
     endif()
 endif()
 
+if(FETCHCONTENT_FULLY_DISCONNECTED AND NOT FETCHCONTENT_SOURCE_DIR_LIBSODIUM)
+    message(FATAL_ERROR "System libsodium (>= 1.0.18) not found and FETCHCONTENT_FULLY_DISCONNECTED is ON")
+endif()
 include("${NEXUS_SDK_ROOT}/cmake/libraries/libsodium.cmake")

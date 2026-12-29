@@ -8,4 +8,7 @@ if(NOT APPLE AND NOT WIN32)
     endif()
 endif()
 
+if(FETCHCONTENT_FULLY_DISCONNECTED AND NOT FETCHCONTENT_SOURCE_DIR_SPDLOG)
+    message(FATAL_ERROR "System spdlog not found and FETCHCONTENT_FULLY_DISCONNECTED is ON")
+endif()
 include("${NEXUS_SDK_ROOT}/cmake/libraries/spdlog.cmake")

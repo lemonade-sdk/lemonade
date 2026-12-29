@@ -533,7 +533,7 @@ add_compile_definitions(CPPHTTPLIB_LISTEN_BACKLOG=128)
 if(NOT USE_SYSTEM_HTTPLIB)
     FetchContent_Declare(httplib
         GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
-        GIT_TAG d66d9a95997d51a8ba9822a611d1267757741535  # v0.51.0
+        GIT_TAG c419c904da4ed0d057f169c225c58cc795c07e4d  # v0.61.0
         GIT_SHALLOW TRUE
     )
     # Header-only mode compiles httplib's whole server, client and TLS code into

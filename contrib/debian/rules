@@ -44,12 +44,20 @@ override_dh_auto_configure:
 				cp "$$crate/Cargo.lock" "debian/$$name.Cargo.lock.bak"; \
 			fi; \
 			rm -f "$$crate/Cargo.lock"; \
-			cargo generate-lockfile --offline --manifest-path "$$crate/Cargo.toml"; \
+			/usr/share/cargo/bin/cargo -Zavoid-dev-deps generate-lockfile --offline --manifest-path "$$crate/Cargo.toml"; \
 		done; \
 	fi
+	# Invoke /usr/share/cargo/bin/cargo directly whenever /usr/bin/cargo >= 1.85
+	# (Debian 13+, Ubuntu 26.04+). Ubuntu 24.04 ships /usr/bin/cargo 1.75, so
+	# CMake falls back to /usr/lib/rust-1.85/bin/cargo using CARGO_HOME above.
 	# BUILD_TESTING=OFF: override_dh_auto_test is a no-op and no test binary is
 	# packaged, so the unit-test targets would be built and discarded.
-	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF
+	CARGO_CMAKE_ARGS=""; \
+	SYS_CARGO_VER=$$(/usr/bin/cargo --version 2>/dev/null | sed -n 's/^cargo \([0-9]*\.[0-9]*\).*/\1/p'); \
+	if [ -n "$$SYS_CARGO_VER" ] && [ "$$(printf '%s\n' 1.85 "$$SYS_CARGO_VER" | sort -V | head -n1)" = 1.85 ]; then \
+		CARGO_CMAKE_ARGS="-DLEMONADE_CARGO_EXECUTABLE=/usr/share/cargo/bin/cargo -DLEMONADE_NEXUS_CARGO_TARGET=$(DEB_HOST_RUST_TYPE)"; \
+	fi; \
+	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON $$CARGO_CMAKE_ARGS
 
 override_dh_auto_test:
 	# No tests configured
@@ -59,7 +67,7 @@ override_dh_install:
 
 override_dh_gencontrol:
 	if [ -d debian/cargo_registry ] && [ -n "$(DH_CARGO_BUILT_USING)" ]; then \
-		CARGO_BUILT_USING_TARGET_DIR=$(CURDIR)/$(DEB_BUILD_DIR)/nexus-sdk/cargo \
+		CARGO_BUILT_USING_TARGET_DIR=$(CURDIR)/$(DEB_BUILD_DIR)/nexus-sdk/cargo/$(DEB_HOST_RUST_TYPE)/release \
 			$(DH_CARGO_BUILT_USING) lemonade-server; \
 	fi
 	dh_gencontrol

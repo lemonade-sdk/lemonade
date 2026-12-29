@@ -353,8 +353,8 @@ committed.
 
 `src/LemonadeNexusSDK/UPSTREAM.json` pins one Nexus commit. Lemonade-only
 changes are `git format-patch` files in `src/LemonadeNexusSDK/patches/`,
-applied in order; the series is empty at the moment. No other change to the
-vendored tree is allowed; send fixes to Nexus so the series stays short.
+applied in order. No other change to the vendored tree is allowed; send fixes
+to Nexus so the series stays short.
 
 1. Run `python tools/update_nexus_sdk.py <commit-or-tag>`. Add
    `--source <path>` to use a local Nexus clone. The script fetches the commit,
