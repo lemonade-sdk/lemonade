@@ -166,9 +166,8 @@ namespace detail {
 std::error_code read_opened_file_inside(NativeFile file, const std::filesystem::path& root,
                                         std::size_t max_bytes, std::string& contents) {
     contents.clear();
-    std::error_code ec;
-    const std::filesystem::path base = std::filesystem::canonical(long_path(root), ec);
-    if (ec) return ec;
+    // Not resolved again: a root swapped for a symlink since the caller resolved it would pass.
+    const std::filesystem::path base = long_path(root).lexically_normal();
     const std::error_code refused = std::make_error_code(std::errc::permission_denied);
     const std::error_code result = [&]() -> std::error_code {
 #ifdef _WIN32
@@ -206,8 +205,7 @@ std::error_code read_opened_file_inside(NativeFile file, const std::filesystem::
                           named_info.nNumberOfLinks == 1;
         CloseHandle(named);
         if (!same) return refused;
-        // Both sides in the \\?\ form, whichever form canonical() returned.
-        if (!path_inside_lexically(opened, long_path(base))) return refused;
+        if (!path_inside_lexically(opened, base)) return refused;
         const std::uint64_t size =
             (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
         if (size > max_bytes) return std::make_error_code(std::errc::file_too_large);

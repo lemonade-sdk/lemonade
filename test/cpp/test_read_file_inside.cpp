@@ -39,7 +39,7 @@ static void write_file(const fs::path& path, const std::string& bytes) {
 }
 
 int main() {
-    const fs::path scratch = lemon::test::make_scratch_dir("read-file-inside");
+    const fs::path scratch = fs::canonical(lemon::test::make_scratch_dir("read-file-inside"));
     const fs::path root = scratch / "sandbox";
     const fs::path outside = scratch / "outside";
     fs::create_directories(root);
@@ -112,10 +112,22 @@ int main() {
     ec = read_file_inside(root / "fifo.wav", root, 16, contents);
     check("FIFO is refused without blocking", static_cast<bool>(ec));
 
+    fs::create_directories(scratch / "swap-root");
+    fs::create_directories(scratch / "swap-outside");
+    write_file(scratch / "swap-root" / "clip.wav", "RIFF-inside");
+    write_file(scratch / "swap-outside" / "clip.wav", "RIFF-secret");
+    const fs::path swap_root = fs::canonical(scratch / "swap-root");
+    fs::rename(swap_root, scratch / "swap-root-moved");
+    fs::create_directory_symlink(scratch / "swap-outside", swap_root);
+    ec = read_file_inside(swap_root / "clip.wav", swap_root, 16, contents);
+    check("root swapped for an outside symlink after the caller resolved it is refused",
+          ec && contents.empty());
+
     fs::create_directory_symlink(root, scratch / "linked-root");
-    ec = read_file_inside(scratch / "linked-root" / "inside.wav", scratch / "linked-root", 16,
-                          contents);
-    check("root reached through a symlink still reads", !ec && contents == "RIFF-inside");
+    const fs::path linked_root = fs::canonical(scratch / "linked-root");
+    ec = read_file_inside(linked_root / "inside.wav", linked_root, 16, contents);
+    check("root reached through a symlink reads once the caller resolves it",
+          !ec && contents == "RIFF-inside");
 #endif
 
 #ifdef __linux__
