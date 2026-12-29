@@ -56,9 +56,9 @@ constexpr const char* kDefaultChatModel       = "Qwen3.5-4B-MTP-GGUF";
 constexpr const char* kDefaultTranscribeModel = "Whisper-Tiny";
 constexpr const char* kDefaultImageModel      = "SD-Turbo";
 
-// Largest file `audio_path` may name, in bytes: cpp-httplib's default request cap
-// (CPPHTTPLIB_PAYLOAD_MAX_LENGTH), which already bounds an /audio/transcriptions upload.
+// A fixed bound: cpp-httplib 0.26.0-0.30.0, which Lemonade accepts, default their payload cap to SIZE_MAX.
 constexpr std::size_t kMaxAudioFileBytes = 100 * 1024 * 1024;
+const std::string kAudioLimit = std::to_string(kMaxAudioFileBytes / (1024 * 1024)) + " MiB";
 
 bool is_notification(const json& message) {
     return !message.contains("id");
@@ -583,7 +583,7 @@ json McpServer::tool_transcribe_audio(const json& arguments) {
         const std::error_code ec =
             utils::read_file_inside(resolved, root, kMaxAudioFileBytes, audio_data);
         if (ec == std::errc::file_too_large || (!ec && audio_data.empty())) {
-            throw std::invalid_argument("`audio_path` is empty or exceeds the 100 MiB audio limit");
+            throw std::invalid_argument("`audio_path` is empty or exceeds the " + kAudioLimit + " audio limit");
         }
         if (ec) throw std::invalid_argument(rejected);
         if (filename.empty()) {
@@ -1839,7 +1839,7 @@ std::vector<McpTool> McpServer::build_tools() {
                         {"allow_download", {{"type", "boolean"},
                                             {"description", "Permit downloading the default model when none is loaded or downloaded. Defaults to false."}}},
                         {"audio_path",    {{"type", "string"},
-                                           {"description", "Path to a local audio file of at most 100 MiB inside the MCP image sandbox (<cache_dir>/mcp-images or LEMONADE_MCP_IMAGE_DIR). Relative paths resolve against the sandbox root; absolute paths must stay within it. Preferred over `audio_base64`."}}},
+                                           {"description", "Path to a local audio file of at most " + kAudioLimit + " inside the MCP image sandbox (<cache_dir>/mcp-images or LEMONADE_MCP_IMAGE_DIR). Relative paths resolve against the sandbox root; absolute paths must stay within it. Preferred over `audio_base64`."}}},
                         {"audio_base64",  {{"type", "string"}, {"description", "Base64-encoded audio data. Used when `audio_path` is not provided."}}},
                         {"filename",      {{"type", "string"}, {"description", "Original audio filename, used as an input-format hint."}}},
                         {"language",      {{"type", "string"}, {"description", "Optional source language hint."}}},
