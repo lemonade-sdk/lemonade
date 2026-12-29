@@ -173,21 +173,23 @@ std::int64_t parse_mcp_ctx_size(const nlohmann::json& value) {
 nlohmann::json call_mcp_server_capability(ServerContext& ctx,
                                           const std::string& tool_name,
                                           const nlohmann::json& arguments) {
+    auto mcp_peer_forbidden_result = []() {
+        return mcp_model_tool_result(
+            {{"error", "Mesh peer lacks permission for this tool's target operation"}, {"http_status", 403}},
+            true);
+    };
+
     auto call_rest = [&ctx](const std::string& method,
                             const std::string& path,
                             const nlohmann::json& body,
-                            httplib::Response& response) {
+                            httplib::Response& response) -> bool {
         // An attributed mesh peer entering /mcp holds svc:mcp, which must not escalate
         // to another route family (e.g. svc:backends for install or svc:models_manage
         // for pull/delete) when an MCP tool dispatches in-process.
         if (nexus_access::request_from_mesh_peer()) {
             const auto target_family = ctx.registry ? ctx.registry->family_for(method, path) : std::nullopt;
             if (!target_family || !nexus_access::peer_allows_family(*target_family)) {
-                response.status = 403;
-                response.set_content(
-                    nlohmann::json{{"error", "Mesh peer lacks permission for this tool's target operation"}}.dump(),
-                    "application/json");
-                return;
+                return false;
             }
         }
         httplib::Request request;
@@ -200,27 +202,28 @@ nlohmann::json call_mcp_server_capability(ServerContext& ctx,
         // The same ApiRoute and service implementation that serves HTTP.
         // /mcp already crossed Lemonade's regular API-key boundary.
         ctx.server->handle_request(request, response);
+        return true;
     };
 
-    auto call_json_handler = [&call_rest](const nlohmann::json& body,
-                                         const char* path) {
+    auto call_json_handler = [&call_rest, &mcp_peer_forbidden_result](const nlohmann::json& body,
+                                                                      const char* path) {
         httplib::Response response;
-        call_rest("POST", path, body, response);
+        if (!call_rest("POST", path, body, response)) return mcp_peer_forbidden_result();
         return mcp_model_http_result(response);
     };
 
-    auto call_get_handler = [&call_rest](const char* path) {
+    auto call_get_handler = [&call_rest, &mcp_peer_forbidden_result](const char* path) {
         httplib::Response response;
-        call_rest("GET", path, nlohmann::json::object(), response);
+        if (!call_rest("GET", path, nlohmann::json::object(), response)) return mcp_peer_forbidden_result();
         return mcp_model_http_result(response);
     };
 
-    auto call_binary_handler = [&call_rest](const nlohmann::json& body,
-                                           const char* path,
-                                           const std::string& label,
-                                           const std::string& fallback_mime_type) {
+    auto call_binary_handler = [&call_rest, &mcp_peer_forbidden_result](const nlohmann::json& body,
+                                                                        const char* path,
+                                                                        const std::string& label,
+                                                                        const std::string& fallback_mime_type) {
         httplib::Response response;
-        call_rest("POST", path, body, response);
+        if (!call_rest("POST", path, body, response)) return mcp_peer_forbidden_result();
         if (response.status >= 400) return mcp_model_http_result(response);
         std::string mime_type = response.get_header_value("Content-Type");
         if (mime_type.empty()) {
@@ -417,7 +420,9 @@ nlohmann::json call_mcp_server_capability(ServerContext& ctx,
             httplib::Request request;
             request.method = "GET";
             httplib::Response response;
-            call_rest("GET", "/api/v1/system-info", nlohmann::json::object(), response);
+            if (!call_rest("GET", "/api/v1/system-info", nlohmann::json::object(), response)) {
+                return mcp_peer_forbidden_result();
+            }
             if (response.status >= 400) return mcp_model_http_result(response);
             nlohmann::json system_info = nlohmann::json::parse(response.body);
             if (!system_info.contains("recipes")) {
