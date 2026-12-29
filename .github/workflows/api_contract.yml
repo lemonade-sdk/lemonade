@@ -22,5 +22,12 @@ jobs:
           python-version: '3.12'
       - name: Install dependencies
         run: python -m pip install --upgrade pip requests
+      - name: Fetch the base commit for the lock comparison
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          echo "CONTRACT_BASE_REF=$BASE_SHA" >> "$GITHUB_ENV"
       - name: Check contract spec, lock and sources
         run: python test/contract/test_contract_static.py

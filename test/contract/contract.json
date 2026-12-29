@@ -183,7 +183,7 @@
       "routes": [],
       "shapes": {},
       "rules": [
-        "with LEMONADE_API_KEY set, every gated route returns 401 on a missing or wrong key",
+        "with LEMONADE_API_KEY set, every gated route under /v1 and /api/v1 returns 401 on a missing or wrong key",
         "/live stays reachable without a key"
       ]
     },

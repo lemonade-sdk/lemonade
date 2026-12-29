@@ -12,6 +12,7 @@ import glob
 import json
 import os
 import re
+import subprocess
 import sys
 import unittest
 
@@ -123,6 +124,24 @@ def update_lock():
     print(f"wrote {os.path.relpath(LOCK_PATH, REPO_ROOT)}")
 
 
+def _base_lock():
+    ref = os.environ.get("CONTRACT_BASE_REF")
+    if not ref:
+        return None
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False
+        )
+
+    if git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode:
+        raise RuntimeError(f"CONTRACT_BASE_REF {ref} is not a fetched commit")
+    blob = f"{ref}:{os.path.relpath(LOCK_PATH, REPO_ROOT).replace(os.sep, '/')}"
+    if git("cat-file", "-e", blob).returncode:
+        return None
+    return json.loads(git("show", blob).stdout)
+
+
 def lock_violations(lock, contract):
     rows = rows_by_id(contract)
     problems = []
@@ -227,6 +246,26 @@ class ContractLockTest(unittest.TestCase):
             expected,
             "contract.json changed without refreshing the lock; run "
             "`python test/contract/test_contract_static.py --update` and commit both",
+        )
+
+    def test_base_branch_lock_still_holds(self):
+        base = _base_lock()
+        if base is None:
+            self.skipTest("no base branch lock to compare against")
+        contract = load_contract()
+        self.assertGreaterEqual(
+            contract["major"], base["major"], "contract major went backwards"
+        )
+        if not base.get("released") or base["major"] != contract["major"]:
+            return
+        problems = lock_violations(base, contract)
+        if not load_json(LOCK_PATH).get("released"):
+            problems.append("the lock was un-released")
+        self.assertEqual(
+            problems,
+            [],
+            "this change breaks the contract released on the base branch; "
+            "removals and retypes need a new major and a release note",
         )
 
 
