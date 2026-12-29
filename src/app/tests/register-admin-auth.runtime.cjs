@@ -59,14 +59,18 @@ assert.equal(serverErrorCode('Forbidden'), '');
 const apiClass = source.statements.find(statement =>
   ts.isClassDeclaration(statement) && statement.name?.text === 'LemonadeAPI');
 assert.ok(apiClass);
-const members = ['apiKey', 'adminApiKey', 'explicitAdminApiKey', 'setSessionAdminApiKey', 'setSessionApiKey',
+const members = ['baseUrl', 'apiKey', 'adminApiKey', 'explicitAdminApiKey', 'setSessionAdminApiKey', 'setSessionApiKey',
   '_noteServerChange', '_headers', '_fetch', '_json', '_modelOptionsPath', 'saveModelOptions'].flatMap(name => {
   const found = apiClass.members.filter(member => member.name?.getText(source) === name);
   assert.ok(found.length, `${name} missing from LemonadeAPI`);
   return found.map(member => member.getText(source));
 });
-const clientProgram = ts.transpileModule(`class Client {
-  baseUrl = 'http://server-a:13305';
+const normalizeBaseUrl = source.statements.find(statement =>
+  ts.isFunctionDeclaration(statement) && statement.name?.text === 'normalizeBaseUrl');
+assert.ok(normalizeBaseUrl, 'normalizeBaseUrl missing from api.ts');
+const clientProgram = ts.transpileModule(`${normalizeBaseUrl.getText(source).replace(/^export /, '')}
+class Client {
+  _hostBaseUrl = null;
   _sessionApiKey = '';
   _sessionAdminApiKey = '';
   _connectionId = 0;
@@ -86,8 +90,14 @@ assert.deepEqual((clientProgram.diagnostics || []).filter(e => e.category === ts
 
 function makeClient() {
   const requests = [];
+  const storage = new Map();
   const scope = {
     module: { exports: {} },
+    process: { env: {} },
+    DEFAULT_BASE_URL: 'http://localhost:13305',
+    LS_BASE_URL: 'lemonade_base_url',
+    safeGetLocalStorage: key => storage.get(key) ?? null,
+    safeSetLocalStorage: (key, value) => { storage.set(key, value); return true; },
     Headers, FormData, ReadableStream, Blob, URL,
     serverErrorMessage: text => text,
     serverErrorCode,
@@ -103,14 +113,13 @@ function makeClient() {
 
 (async () => {
   const { client, requests } = makeClient();
+  client.baseUrl = 'http://server-a:13305';
   client.setSessionApiKey('regular');
   client.setSessionAdminApiKey('admin-for-server-a');
   client.setSessionApiKey('regular-rotated');
   assert.equal(client.adminApiKey, 'admin-for-server-a', 'a new regular key on the same server keeps the admin key');
 
-  const previous = client.baseUrl;
   client.baseUrl = 'http://server-b:13305';
-  client._noteServerChange(previous);
   assert.equal(client.explicitAdminApiKey, '', 'switching servers drops the previous server\'s admin key');
   await client._json('/internal/config', { auth: 'admin' });
   assert.deepEqual(requests.at(-1), { url: 'http://server-b:13305/internal/config', authorization: 'Bearer regular-rotated' });
