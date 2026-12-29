@@ -15,7 +15,9 @@
 #include <string>
 #include <system_error>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -77,7 +79,16 @@ int main() {
     check("file past MAX_PATH is read",
           deep.native().size() > 260 && !ec && contents == "RIFF-deep");
 
-#ifndef _WIN32
+#ifdef _WIN32
+    write_file(root / "being-written.wav", "RIFF-writing");
+    HANDLE writer = CreateFileW((root / "being-written.wav").c_str(), GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    ec = read_file_inside(root / "being-written.wav", root, 16, contents);
+    if (writer != INVALID_HANDLE_VALUE) CloseHandle(writer);
+    check("file another process holds open for writing is read",
+          writer != INVALID_HANDLE_VALUE && !ec && contents == "RIFF-writing");
+#else
     fs::create_directory_symlink(outside, root / "linked-dir");
     ec = read_file_inside(root / "linked-dir" / "secret.wav", root, 16, contents);
     check("symlinked parent leading outside is refused",
