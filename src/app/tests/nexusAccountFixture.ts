@@ -49,7 +49,7 @@ export async function setupNexusAccount(page: Page, options: {
     hasOwnNetwork: false, refuseMembership: false, deletePending: false, joinedNetworks: [] as string[],
     inviteFailure: undefined as { status: number; error: string } | undefined,
     access: {} as Record<string, { see: boolean; connect: boolean }>,
-    peerFailures: 0, peerRefused: false, peerModels: [] as Record<string, unknown>[],
+    peerFailures: 0, peerRefused: false, peerModels: [] as Record<string, unknown>[], localModels: [] as Record<string, unknown>[],
     avatarSaveGate: undefined as Promise<void> | undefined,
     avatar: {state: 'ready', image: null as string | null, revision: 0, can_write: !options.readOnly, pending: false} };
   await page.addInitScript(({ desktop, cancelPasskey, source, key }) => {
@@ -68,14 +68,14 @@ export async function setupNexusAccount(page: Page, options: {
       },
     } });
   }, { desktop: options.desktop !== false, cancelPasskey: Boolean(options.cancelPasskey), source, key: options.apiKey ?? (options.remote ? '' : 'fixture-server-key') });
-  await page.route(/\/(api\/v1|v1\/nexus)\//, async route => {
+  await page.route(/\/(api\/v1|v1)\//, async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const body = request.method() === 'POST' ? request.postDataJSON() as Record<string, unknown> : null;
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
     if (!path.includes('/nexus/')) return route.fulfill(options.apiUnauthorized
       ? { status: 401, headers, json: { error: 'Unauthorized' } }
-      : { headers, json: path.endsWith('/health') ? { status: 'ok', version: 'test', all_models_loaded: [] } : path.endsWith('/models') ? { data: [] } : {} });
+      : { headers, json: path.endsWith('/health') ? { status: 'ok', version: 'test', all_models_loaded: [] } : path.endsWith('/models') ? { data: fixture.localModels } : {} });
     calls.push({ path, origin: new URL(request.url()).origin, method: request.method(), body, authorization: request.headers().authorization });
     if (options.unauthorized) return route.fulfill({ status: 401, headers, json: { error: 'Unauthorized' } });
     if (options.remote && request.method() === 'POST') return route.fulfill({ status: 403, headers, json: { error: 'Use the local controller for identity, lifecycle and relay operations' } });

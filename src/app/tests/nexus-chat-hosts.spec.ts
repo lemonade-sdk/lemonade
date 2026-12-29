@@ -5,11 +5,13 @@ import { setupNexusAccount, enableNexusMesh } from './nexusAccountFixture';
 const gpuBox: NexusDevice = { node_id: 'gpu', device_name: 'GPU box', tunnel_ip: '10.8.0.9', management_pubkey: 'gpu-key', permissions: ['read'], permissions_known: true,
   is_admin: false, is_online: true, can_remove: false, is_inference: true, can_connect: true, connection_type: 'p2p' };
 const gpuModel = { id: 'Qwen-on-gpu', model_name: 'Qwen-on-gpu', labels: ['chat'], recipe: 'llamacpp', downloaded: true };
+const localModel = { id: 'Local-chat', model_name: 'Local-chat', labels: ['chat'], recipe: 'llamacpp', downloaded: true };
 
 async function openPickerWithMeshHost(page: Page, prepare: (fixture: Awaited<ReturnType<typeof setupNexusAccount>>) => void) {
   const fixture = await setupNexusAccount(page);
   fixture.state.members.push(gpuBox);
   fixture.peerModels = [gpuModel];
+  fixture.localModels = [localModel];
   prepare(fixture);
   await enableNexusMesh(page);
   await page.getByRole('button', { name: 'Chat', exact: true }).first().click();
@@ -35,14 +37,14 @@ test('the serving remote host leads the picker so its selected model is the firs
   const first = menu.getByRole('option').first();
   await expect(first).toContainText('Qwen-on-gpu');
   await expect(first).toHaveAttribute('aria-selected', 'true');
-  await expect(groups.nth(1).getByRole('option').first()).toBeVisible();
+  await expect(groups.nth(1).getByRole('option', { name: 'Local-chat, This device' })).toBeVisible();
   await menu.locator('.composer__model-search input').press('ArrowDown');
   await expect(first).toBeFocused();
   const head = groups.first().locator('.composer__model-host-head');
   await head.click();
   await expect(head).toHaveAttribute('aria-expanded', 'false');
   await expect(groups.first().getByRole('option')).toHaveCount(0);
-  await expect(groups.nth(1).getByRole('option').first()).toBeVisible();
+  await expect(groups.nth(1).getByRole('option', { name: 'Local-chat, This device' })).toBeVisible();
 });
 
 test('a host whose first answer is missing is read again instead of showing an error', async ({ page }) => {
