@@ -4,7 +4,8 @@
 The stable-diffusion.cpp release tags used by Lemonade look like
 ``master-684-138da14``. This updater is intentionally narrow: it updates only
 existing sd-cpp backend keys in backend_versions.json, rejects nightly aliases,
-and does not create new keys.
+and does not create new keys. With --verify it instead checks that the release
+holds every file Lemonade downloads for those backends (backend_pins.py).
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ import json
 import re
 from pathlib import Path
 from typing import Iterable
+
+import backend_pins
 
 SDCPP_RELEASE_RE = re.compile(r"^master-[0-9]+-[0-9a-f]{7,40}$")
 DEFAULT_BACKENDS = ("cpu", "vulkan", "rocm-stable", "metal", "cuda")
@@ -48,6 +51,11 @@ def parse_args() -> argparse.Namespace:
             "Default: cpu,vulkan,rocm-stable,metal,cuda. rocm-nightly is rejected."
         ),
     )
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Check the release for these backends instead of updating their pins",
+    )
     return parser.parse_args()
 
 
@@ -75,7 +83,7 @@ def validate_backends(
 
 def main() -> int:
     args = parse_args()
-    release = args.release.strip()
+    release = args.release
     if not SDCPP_RELEASE_RE.match(release):
         raise SystemExit(
             f"Invalid stable-diffusion.cpp release tag '{release}'. "
@@ -89,6 +97,16 @@ def main() -> int:
 
     section: dict[str, object] = data["sd-cpp"]
     backends = validate_backends(args.backends, section)
+
+    if args.verify:
+        try:
+            checker = backend_pins.Checker(data)
+            results = [checker.check("sd-cpp", key, release) for key in backends]
+        except backend_pins.PinCheckError as error:
+            raise SystemExit(backend_pins.annotate("error", str(error)))
+        for result in results:
+            result.print()
+        return 0 if all(result.ok for result in results) else 1
 
     old = {key: section[key] for key in backends}
     for key in backends:

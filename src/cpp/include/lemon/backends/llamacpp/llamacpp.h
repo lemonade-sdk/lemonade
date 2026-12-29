@@ -42,12 +42,12 @@ inline const BackendDescriptor descriptor = {
          {}, /*excluded_families*/ {{"amd_gpu", {"gfx950"}}}},
         {"rocm", BackendTier::Core, BackendFormat::Native, {"windows", "linux"},
          {{"amd_gpu", {"gfx103X", "gfx110X", "gfx1150", "gfx1151", "gfx1152", "gfx120X", "gfx908", "gfx90a", "gfx942", "gfx950"}}}, "AMD GPUs supported by ROCm",
-         // CDNA arches (gfx908, gfx90a, gfx942) lack Windows ROCm binaries; gfx950
-         // additionally lacks a nightly-channel asset.
+         // CDNA arches (gfx908, gfx90a, gfx942) lack Windows ROCm binaries.
+         // gfx942 and gfx950 additionally lack a nightly-channel asset.
          {{"gfx950", {/*os*/ {"linux"}, /*channels*/ {"stable"}}},
           {"gfx908", {/*os*/ {"linux"}, /*channels*/ {}}},
           {"gfx90a", {/*os*/ {"linux"}, /*channels*/ {}}},
-          {"gfx942", {/*os*/ {"linux"}, /*channels*/ {}}}}},
+          {"gfx942", {/*os*/ {"linux"}, /*channels*/ {"stable"}}}}},
         {"cpu", BackendTier::Core, BackendFormat::Native, {"windows", "linux"}, {{"cpu", {"x86_64", "arm64"}}}, "x86_64 CPU; ARM64 CPU (Linux)"},
         {"nathanw", BackendTier::Guest, BackendFormat::Container, {"linux"}, {{"amd_gpu", {"gfx1151"}}}, "AMD Strix Halo (Vulkan performance fork)"},
         {"halobox", BackendTier::Guest, BackendFormat::Container, {"linux"}, {{"amd_gpu", {"gfx1151"}}}, "AMD Strix Halo (Halo Box ROCm fork)"},
