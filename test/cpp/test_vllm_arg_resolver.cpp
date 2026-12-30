@@ -134,8 +134,36 @@ static bool expect_utilization(const char* name,
     return ok;
 }
 
+static bool expect_revision(const char* name, const VLLMArgResolution& actual,
+                            const std::string& expected) {
+    const bool ok = actual.revision == expected;
+    std::printf("[%s] %s\n  got: %s\n  want: %s\n", ok ? "PASS" : "FAIL", name,
+                actual.revision.c_str(), expected.c_str());
+    return ok;
+}
+
 int main() {
     int failures = 0;
+
+    failures += !expect_revision("no explicit revision keeps the default",
+        resolve_vllm_args("Test", "Test/Model", json::object(), ""), "");
+    for (const char* args : {"--revision awq", "--revision=awq", "--revision 'awq'"}) {
+        const auto resolved = resolve_vllm_args("Test", "Test/Model", json::object(), args);
+        failures += !expect_revision("revision is extracted from resolved arguments", resolved, "awq");
+        failures += !expect_args("revision remains in the backend arguments", resolved, "--revision awq");
+    }
+    json revision_config = {
+        {"families", {{"test", {{"args", "--revision family"}}}}},
+        {"models", {{"Test", {{"family", "test"}, {"args", "--revision model"}}}}}
+    };
+    failures += !expect_revision("model revision overrides family",
+        resolve_vllm_args("Test", "Test/Model", revision_config, ""), "model");
+    failures += !expect_revision("user revision overrides model and family",
+        resolve_vllm_args("Test", "Test/Model", revision_config, "--revision user"), "user");
+    failures += !expect_revision("repeated revision follows vLLM's last-value precedence",
+        resolve_vllm_args("Test", "Test/Model", json::object(), "--revision main --revision awq"), "awq");
+    failures += !expect_error("missing revision value is rejected", "--revision", "requires one non-empty value");
+    failures += !expect_error("empty revision value is rejected", "--revision=", "requires one non-empty value");
 
     failures += !expect_args(
         "checkpoint regex applies family args",

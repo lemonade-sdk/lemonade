@@ -142,6 +142,47 @@ int main() {
         expect(detect_vllm_quant_method(active, repo, false, fetch).empty() && requests == 0,
                std::string("valid unquantized config skips network: ") + body);
     }
+    const auto revisions = scratch.root / "revision-cache";
+    const auto main_snapshot = revisions / "snapshots" / "main-commit";
+    const std::string awq_commit(40, 'a');
+    write_config(main_snapshot, fp16);
+    write_config(revisions / "snapshots" / awq_commit, awq);
+    fs::create_directories(revisions / "refs" / "release");
+    std::ofstream(revisions / "refs" / "awq") << awq_commit << '\n';
+    std::ofstream(revisions / "refs" / "release" / "awq") << awq_commit << '\n';
+    requests = 0;
+    expect(detect_vllm_quant_method(main_snapshot, revisions, true, fetch, "awq") == "awq"
+               && requests == 0,
+           "explicit AWQ revision overrides a cached FP16 main while offline");
+    expect(detect_vllm_quant_method(main_snapshot, revisions, true, fetch, "release/awq") == "awq"
+               && requests == 0,
+           "revision names containing a slash resolve through their cached ref");
+    expect(detect_vllm_quant_method(main_snapshot, revisions, true, fetch, awq_commit) == "awq"
+               && requests == 0,
+           "commit revision reads its snapshot without a ref");
+    expect(detect_vllm_quant_method(main_snapshot, revisions, true, fetch, "uncached").empty()
+               && requests == 0,
+           "uncached offline revision never falls back to main or unrelated snapshots");
+    expect(detect_vllm_quant_method(main_snapshot, revisions, false, fetch, "uncached") == "awq"
+               && requests == 1,
+           "uncached online revision permits remote detection instead of reading main");
+    requests = 0;
+    const std::string fp16_commit(40, 'b');
+    write_config(revisions / "snapshots" / fp16_commit, fp16);
+    std::ofstream(revisions / "refs" / "fp16") << fp16_commit << '\n';
+    expect(detect_vllm_quant_method(revisions / "snapshots" / awq_commit, revisions,
+                                   false, fetch, "fp16").empty() && requests == 0,
+           "selected FP16 revision overrides an unrelated AWQ snapshot without a request");
+    const auto outside = scratch.root / "outside-revision";
+    write_config(outside, awq);
+    expect(detect_vllm_quant_method({}, revisions, true, fetch, "../../outside-revision").empty()
+               && requests == 0,
+           "revision traversal cannot read a config outside the cache");
+    std::ofstream(revisions / "refs" / "invalid") << "../../outside-revision\n";
+    expect(detect_vllm_quant_method({}, revisions, true, fetch, "invalid").empty()
+               && requests == 0,
+           "invalid cached ref cannot escape the snapshots directory");
+
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures == 0 ? 0 : 1;
 }

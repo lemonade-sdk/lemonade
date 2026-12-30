@@ -12,6 +12,7 @@
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
+#include "lemon/utils/url_utils.h"
 #include <lemon/utils/aixlog.hpp>
 #include <algorithm>
 #include <chrono>
@@ -376,7 +377,8 @@ void VLLMServer::load(const std::string& model_name,
     const std::string repo_id = registry_repo_id_from_checkpoint(model_id);
     const fs::path repo_cache = cache_root.empty() ? fs::path() : cache_root /
         hf_cache::repo_id_to_cache_dir_name(repo_id, registry_source.str());
-    const fs::path quant_snapshot = active_snapshot.empty() && !repo_cache.empty()
+    const fs::path quant_snapshot = active_snapshot.empty() && !repo_cache.empty() &&
+                                    resolved_vllm_args.revision.empty()
         ? hf_cache::active_snapshot_path(repo_cache) : active_snapshot;
     const auto* config = RuntimeConfig::global();
     std::string quant_method = detect_vllm_quant_method(
@@ -385,8 +387,10 @@ void VLLMServer::load(const std::string& model_name,
             if (descriptor == nullptr || descriptor->endpoint_default.empty()) {
                 return std::string();
             }
+            const std::string& revision = resolved_vllm_args.revision.empty()
+                ? descriptor->default_revision : resolved_vllm_args.revision;
             const std::string url = descriptor->endpoint_default + "/" + repo_id +
-                "/resolve/" + descriptor->default_revision + "/config.json";
+                "/resolve/" + utils::url_encode(revision) + "/config.json";
             auto response = HttpClient::get(url);
             if (response.status_code == 200) {
                 return response.body;
@@ -394,7 +398,7 @@ void VLLMServer::load(const std::string& model_name,
             LOG(DEBUG, "vLLM") << "Could not fetch config.json for " << repo_id
                                << " (http " << response.status_code << ")" << std::endl;
             return std::string();
-        });
+        }, resolved_vllm_args.revision);
     if (quant_method == "awq" && launch_policy.force_awq_kernel) {
         if (!resolved_vllm_args.has_quantization_arg) {
             LOG(DEBUG, "vLLM") << "Detected AWQ; forcing --quantization awq" << std::endl;

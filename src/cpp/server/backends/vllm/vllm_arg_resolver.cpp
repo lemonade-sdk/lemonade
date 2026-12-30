@@ -329,6 +329,16 @@ VLLMArgResolution resolve_vllm_args(const std::string& model_name,
     take_speculative_config(family, "family");
     take_speculative_config(model_entry, "model");
 
+    std::string revision;
+    for (const auto& arg : resolved) {
+        if (arg.flag == "--revision") {
+            if (arg.values.size() != 1 || arg.values.front().empty()) {
+                throw std::runtime_error("vLLM argument '--revision' requires one non-empty value");
+            }
+            revision = arg.values.front();
+        }
+    }
+
     return {
         flatten_args(resolved),
         has_memory_budget_arg(resolved),
@@ -336,7 +346,8 @@ VLLMArgResolution resolve_vllm_args(const std::string& model_name,
         has_enforce_eager,
         quantization_arg != nullptr,
         quantization_value,
-        speculative_config
+        speculative_config,
+        revision
     };
 }
 

@@ -22,6 +22,7 @@ struct VLLMArgResolution {
     // Structured rather than a passthrough flag: the `vllm_args` tokenizer strips quotes
     // and would corrupt inline JSON. The backend re-serializes it.
     std::string speculative_config;
+    std::string revision;
 };
 
 VLLMArgResolution resolve_vllm_args(const std::string& model_name,
