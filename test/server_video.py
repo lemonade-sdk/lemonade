@@ -847,6 +847,66 @@ class VideoGenerationTests(ServerTestBase):
         finally:
             requests.delete(f"{self.base_url}/jobs/{job_id}", timeout=TIMEOUT_DEFAULT)
 
+    def _sleep_job(self):
+        body = {"steps": [{"id": "wait", "op": "sleep", "params": {"ms": 1}}]}
+        response = requests.post(
+            f"{self.base_url}/jobs", json=body, timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(response.status_code, 202, response.text[:300])
+        return response.json()["id"]
+
+    def test_020_list_shows_each_video_newest_first(self):
+        """GET /videos lists videos as GET /videos/{id} reports them, and no other jobs."""
+        first = self._create({"model": "user.does-not-exist", "prompt": "a cat"})
+        second = self._create({"model": "user.does-not-exist", "prompt": "a dog"})
+        other = self._sleep_job()
+        try:
+            for job_id in (first, second):
+                self._wait(job_id, timeout=TIMEOUT_MODEL_OPERATION)
+            response = requests.get(f"{self.base_url}/videos", timeout=TIMEOUT_DEFAULT)
+            self.assertEqual(response.status_code, 200, response.text[:300])
+            videos = response.json()["videos"]
+            ids = [video["id"] for video in videos]
+            self.assertNotIn(other, ids)
+            self.assertLess(ids.index(second), ids.index(first))
+            single = requests.get(
+                f"{self.base_url}/videos/{first}", timeout=TIMEOUT_DEFAULT
+            ).json()
+            self.assertEqual(videos[ids.index(first)], single)
+        finally:
+            for job_id in (first, second, other):
+                requests.delete(
+                    f"{self.base_url}/jobs/{job_id}", timeout=TIMEOUT_DEFAULT
+                )
+
+    def test_021_delete_removes_the_video(self):
+        """DELETE /videos/{id} removes the video, and refuses a job that is not a video."""
+        job_id = self._create({"model": "user.does-not-exist", "prompt": "a cat"})
+        self._wait(job_id, timeout=TIMEOUT_MODEL_OPERATION)
+        response = requests.delete(
+            f"{self.base_url}/videos/{job_id}", timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(response.status_code, 200, response.text[:300])
+        self.assertEqual(response.json(), {"status": "deleted"})
+        for method in (requests.get, requests.delete):
+            gone = method(f"{self.base_url}/videos/{job_id}", timeout=TIMEOUT_DEFAULT)
+            self.assertEqual(gone.status_code, 404, gone.text[:300])
+        listed = requests.get(f"{self.base_url}/videos", timeout=TIMEOUT_DEFAULT)
+        self.assertNotIn(job_id, [video["id"] for video in listed.json()["videos"]])
+
+        other = self._sleep_job()
+        try:
+            refused = requests.delete(
+                f"{self.base_url}/videos/{other}", timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(refused.status_code, 404, refused.text[:300])
+            kept = requests.get(
+                f"{self.base_url}/jobs/{other}", timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(kept.status_code, 200, kept.text[:300])
+        finally:
+            requests.delete(f"{self.base_url}/jobs/{other}", timeout=TIMEOUT_DEFAULT)
+
 
 if __name__ == "__main__":
     run_server_tests(VideoGenerationTests, description="VIDEO GENERATION TESTS")
