@@ -26,6 +26,9 @@ std::optional<nlohmann::json> find_video(ServerContext& ctx, const std::string& 
 
 void write_unknown_video(httplib::Response& res);
 
+nlohmann::json video_json(const nlohmann::json& job);
+nlohmann::ordered_json video_schema();
+
 void prune_video_files(ServerContext& ctx);
 
 } // namespace lemon
