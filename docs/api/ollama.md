@@ -441,7 +441,7 @@ This endpoint does not take any parameters.
     - `families` - A list holding only `family`.
     - `parameter_size` - From the model name, e.g. `0.6B`; empty when the name has none.
     - `quantization_level` - From the checkpoint, e.g. `Q4_0`; empty when the checkpoint has none.
-    - `context_length` - llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`, else `max_context_window`. Omitted for other recipes and model types, or when no context size is known.
+    - `context_length` - llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`. Omitted for static-only, unknown, other-recipe and non-chat model cases.
 
 ### Errors
 
@@ -522,7 +522,7 @@ Requires `LEMONADE_API_KEY` when it is set.
   - `families` - A list holding only `family`.
   - `parameter_size` - From the model name, e.g. `0.6B`; empty when the name has none.
   - `quantization_level` - From the checkpoint, e.g. `Q4_0`; empty when the checkpoint has none.
-  - `context_length` - llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`, else `max_context_window`. Omitted for other recipes and model types, or when no context size is known.
+  - `context_length` - llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`. Omitted for static-only, unknown, other-recipe and non-chat model cases.
 - `capabilities` - From the model's labels: `completion` for chat models, `embedding` for embedding models, `image` for image generation models, `speech` for text-to-speech models, plus `tools`, `vision` and `thinking` for the `tool-calling` (or `tools`), `vision` and `reasoning` labels, and `audio` for llama.cpp models with the `chat-transcription` label. A SystemOne decision model reports only `decision`, plus `vision` when it has that label.
 - `model_info` - `general.architecture` (the recipe) and `<recipe>.context_length` (the context size in `parameters`); the other keys are always `0`.
 
@@ -892,7 +892,7 @@ This endpoint does not take any parameters.
     - `families` - A list holding only `family`.
     - `parameter_size` - From the model name, e.g. `0.6B`; empty when the name has none.
     - `quantization_level` - From the checkpoint, e.g. `Q4_0`; empty when the checkpoint has none.
-    - `context_length` - llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`, else `max_context_window`. Omitted for other recipes and model types, or when no context size is known.
+    - `context_length` - llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`. Omitted for static-only, unknown, other-recipe and non-chat model cases.
   - `expires_at` - Always `2099-01-01T00:00:00Z`.
   - `size_vram` - Always `0`.
 

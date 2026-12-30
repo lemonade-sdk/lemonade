@@ -83,9 +83,9 @@ public:
         response["data"] = json::array();
         response["object"] = "list";
 
-        for (const auto& [row_id, model_info] : ctx_.model_manager->listing_rows(models)) {
+        for (const auto& row : ctx_.model_manager->listing_rows(models)) {
             response["data"].push_back(
-                ctx_.model_json->to_json(row_id, *model_info, 0, include_paths));
+                ctx_.model_json->to_json(row.public_name, *row.info, 0, include_paths));
         }
 
         res.set_content(response.dump(), "application/json");

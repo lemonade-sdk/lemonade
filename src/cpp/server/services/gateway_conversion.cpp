@@ -130,7 +130,7 @@ ordered_json ollama_details_schema() {
             "families": {"type": "array", "items": {"type": "string"}, "description": "A list holding only `family`."},
             "parameter_size": {"type": "string", "description": "From the model name, e.g. `0.6B`; empty when the name has none."},
             "quantization_level": {"type": "string", "description": "From the checkpoint, e.g. `Q4_0`; empty when the checkpoint has none."},
-            "context_length": {"type": "integer", "description": "llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`, else `max_context_window`. Omitted for other recipes and model types, or when no context size is known."}
+            "context_length": {"type": "integer", "description": "llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`. Omitted for static-only, unknown, other-recipe and non-chat model cases."}
         }
     })");
 }

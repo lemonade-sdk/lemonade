@@ -813,19 +813,27 @@ std::string ModelManager::canonical_for_request(const std::string& requested) {
     return resolved && resolved->via_alias ? resolved->canonical_id : requested;
 }
 
-std::vector<std::pair<std::string, const ModelInfo*>> ModelManager::listing_rows(
+std::vector<ModelManager::ListingRow> ModelManager::listing_rows(
     const std::map<std::string, ModelInfo>& listed) {
-    std::vector<std::pair<std::string, const ModelInfo*>> rows;
+    std::vector<ListingRow> rows;
     rows.reserve(listed.size());
     for (const auto& [id, info] : listed) {
-        rows.emplace_back(id, &info);
+        rows.push_back({id, info.model_name.empty() ? id : info.model_name, &info});
     }
     for (const auto& [alias_id, target] : alias_manager_.get_all_aliases()) {
         if (listed.count(alias_id) > 0) continue;
-        const std::string alias_target = alias_manager_.resolve_alias(alias_id).value_or(target);
-        auto row = listed.find(resolve_model_name(alias_target));
-        if (row == listed.end()) row = listed.find(alias_target);
-        if (row != listed.end()) rows.emplace_back(alias_id, &row->second);
+        auto row = listed.find(target);
+        if (row == listed.end()) {
+            row = std::find_if(listed.begin(), listed.end(),
+                               [&target](const auto& entry) {
+                                   return entry.second.model_name == target;
+                               });
+        }
+        if (row != listed.end()) {
+            rows.push_back({alias_id,
+                            row->second.model_name.empty() ? row->first : row->second.model_name,
+                            &row->second});
+        }
     }
     return rows;
 }
