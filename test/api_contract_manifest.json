@@ -89,7 +89,9 @@
     {"method": "POST", "versioned_path": "videos"},
     {"method": "GET", "versioned_path": "videos/{param}"},
     {"method": "GET", "versioned_path": "videos/{param}/content"},
-    {"method": "POST", "versioned_path": "videos/{param}/cancel"}
+    {"method": "POST", "versioned_path": "videos/{param}/cancel"},
+    {"method": "GET", "versioned_path": "videos"},
+    {"method": "DELETE", "versioned_path": "videos/{param}"}
   ],
   "websocket_routes": [
     {"method": "WS", "path": "/realtime"},
