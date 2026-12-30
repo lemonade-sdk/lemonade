@@ -8,6 +8,7 @@
 using lemon::ModelType;
 using lemon::backends::build_flm_serve_args;
 using lemon::backends::FLMArgResolution;
+using lemon::backends::FlmModelSource;
 using lemon::backends::resolve_flm_args;
 
 namespace {
@@ -24,9 +25,10 @@ std::string join(const std::vector<std::string>& values) {
 }
 
 bool expect_args(const char* name, const std::string& input, int ctx_size,
-                 const std::string& expected) {
+                 const std::string& expected,
+                 FlmModelSource source = FlmModelSource::Catalog) {
     try {
-        FLMArgResolution resolution = resolve_flm_args(input, ctx_size);
+        FLMArgResolution resolution = resolve_flm_args(input, ctx_size, source);
         std::string actual = join(resolution.args);
         bool ok = actual == expected;
         std::printf("[%s] %s\n  got:  %s\n  want: %s\n",
@@ -39,9 +41,10 @@ bool expect_args(const char* name, const std::string& input, int ctx_size,
 }
 
 bool expect_error(const char* name, const std::string& input, int ctx_size,
-                  const std::string& expected_substring) {
+                  const std::string& expected_substring,
+                  FlmModelSource source = FlmModelSource::Catalog) {
     try {
-        (void)resolve_flm_args(input, ctx_size);
+        (void)resolve_flm_args(input, ctx_size, source);
     } catch (const std::exception& e) {
         std::string message = e.what();
         bool ok = message.find(expected_substring) != std::string::npos;
@@ -56,9 +59,11 @@ bool expect_error(const char* name, const std::string& input, int ctx_size,
 }
 
 bool expect_serve_args(const char* name, ModelType type, const std::string& checkpoint,
-                       const std::vector<std::string>& expected) {
-    const auto resolution = resolve_flm_args("--pmode balanced", 8192);
-    const auto actual = build_flm_serve_args(type, checkpoint, 8192, 8001, resolution);
+                       const std::vector<std::string>& expected,
+                       const std::string& flm_args = "--pmode balanced",
+                       FlmModelSource source = FlmModelSource::Catalog) {
+    const auto resolution = resolve_flm_args(flm_args, 8192, source);
+    const auto actual = build_flm_serve_args(type, checkpoint, 8192, 8001, resolution, source);
     const bool ok = actual == expected;
     std::printf("[%s] %s\n  got:  %s\n  want: %s\n",
                 ok ? "PASS" : "FAIL", name, join(actual).c_str(), join(expected).c_str());
@@ -85,6 +90,12 @@ int main() {
     failures += !expect_serve_args("chat", ModelType::LLM, "inkling-2:mini",
         {"serve", "inkling-2:mini", "--ctx-len", "8192", "--port", "8001", "--host", "127.0.0.1",
          "--pmode", "balanced", "--quiet"});
+
+    failures += !expect_serve_args("model folder", ModelType::LLM, "/models/My-Qwen3-NPU2",
+        {"serve", "--model-dir", "/models/My-Qwen3-NPU2", "--ctx-len", "8192",
+         "--port", "8001", "--host", "127.0.0.1",
+         "--family", "qwen3", "--xclbin-folder", "Qwen3-4B-NPU2", "--quiet"},
+        "--family qwen3 --xclbin-folder Qwen3-4B-NPU2", FlmModelSource::Folder);
 
     failures += !expect_args("empty args", "", 8192, "");
     failures += !expect_args(
@@ -132,9 +143,36 @@ int main() {
     failures += !expect_error(
         "too many arguments are blocked",
         "--pmode balanced --prefill-chunk-len 1 --img-pre-resize 1 --socket 1 "
-        "--q-len 1 --preemption 1 --pmode turbo",
+        "--q-len 1 --preemption 1 --family a --xclbin-folder b --pmode turbo",
         8192,
-        "too many arguments");
+        "too many arguments",
+        FlmModelSource::Folder);
+
+    failures += !expect_args(
+        "a model folder takes every flag at once",
+        "--family qwen3.5 --xclbin-folder Qwen3.5-9B-NPU2 --pmode balanced "
+        "--prefill-chunk-len 1 --img-pre-resize 1 --socket 1 --q-len 1 --preemption 1",
+        8192,
+        "--family qwen3.5 --xclbin-folder Qwen3.5-9B-NPU2 --pmode balanced "
+        "--prefill-chunk-len 1 --img-pre-resize 1 --socket 1 --q-len 1 --preemption 1",
+        FlmModelSource::Folder);
+    failures += !expect_error("a model folder needs a family", "", 8192,
+                              "--family <family>", FlmModelSource::Folder);
+    failures += !expect_error("kernels alone do not name the family",
+                              "--xclbin-folder Qwen3-4B-NPU2", 8192,
+                              "--family <family>", FlmModelSource::Folder);
+    failures += !expect_error("family is blocked for a catalog model", "--family qwen3", 8192,
+                              "extra_models_dir");
+    failures += !expect_error("kernels are blocked for a catalog model",
+                              "--xclbin-folder Qwen3-4B-NPU2", 8192, "extra_models_dir");
+    for (const char* value :
+         {"../Qwen3-4B-NPU2", "/tmp/xclbins", "..", "a/../b", "--host", "a\\b", "C:"}) {
+        failures += !expect_error("kernels are named, never located",
+                                  std::string("--family qwen3 --xclbin-folder ") + value, 8192,
+                                  "must be a name", FlmModelSource::Folder);
+    }
+    failures += !expect_error("model-dir stays managed", "--family qwen3 --model-dir /tmp/x", 8192,
+                              "not allowed", FlmModelSource::Folder);
 
     if (failures != 0) {
         std::printf("%d FLM argument resolver test(s) failed\n", failures);

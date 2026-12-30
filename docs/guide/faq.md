@@ -63,9 +63,9 @@
 
    You can use the official Hugging Face Hub utility (`pip install huggingface-hub`) to manage models outside of Lemonade, e.g., `hf cache ls` will print all models and their sizes.
 
-   **Secondary: Extra Models Directory (GGUF)**
+   **Secondary: Extra Models Directory**
 
-   Lemonade Server can discover GGUF models from a secondary directory using the `extra_models_dir` option, so a library you already have works without downloading anything again. Suggested paths:
+   Lemonade Server can discover GGUF models and FastFlowLM model folders from a secondary directory using the `extra_models_dir` option, so a library you already have works without downloading anything again. Suggested paths:
 
    - **LM Studio:** `~/.lmstudio/models`, or `C:\Users\You\.lmstudio\models` on Windows
    - **A Hugging Face cache:** `~/.cache/huggingface/hub`

@@ -299,6 +299,7 @@ CAPABILITIES = {
                 "slots": False,
                 "static_max_context_window": True,
                 "memory_used_bytes": True,
+                "imported_model_folder": True,
             },
             "test_models": {
                 "llm": "llama3.2-1b-FLM",

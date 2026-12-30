@@ -4,6 +4,7 @@
 #include <string>
 
 using lemon::backends::FlmOutputClassifier;
+using lemon::backends::flm_error_message;
 using lemon::utils::ProcessLineClassifier;
 using lemon::utils::ProcessLineLevel;
 
@@ -36,6 +37,14 @@ void expect(Classifier& classify, const std::string& line, ProcessLineLevel expe
 void expect(const std::string& line, ProcessLineLevel expected) {
     FlmOutputClassifier classify;
     expect(classify, line, expected);
+}
+
+void expect_message(const std::string& line, const std::string& expected) {
+    const std::string actual = flm_error_message(line);
+    const bool ok = actual == expected;
+    std::printf("[%s] error message '%s' <- %s\n", ok ? "PASS" : "FAIL", actual.c_str(),
+                line.c_str());
+    if (!ok) ++failures;
 }
 
 }  // namespace
@@ -171,6 +180,15 @@ int main() {
 
     expect("[FLM]  WebServer started on port 8001 with 4 I/O threads", ProcessLineLevel::Info);
     expect("Enter 'exit' to stop the server", ProcessLineLevel::Drop);
+
+    expect_message("[ERROR]  --family nope cannot run this model folder\r",
+                   "--family nope cannot run this model folder");
+    expect_message("[ERROR]", "");
+    expect_message("[ERROR]  \r", "");
+    expect_message("Error parsing arguments: unrecognised option '--model-dir'",
+                   "Error parsing arguments: unrecognised option '--model-dir'");
+    expect_message("[LOG]  Body: [ERROR] typed by a user", "");
+    expect_message("[FLM]  WebServer started on port 8001 with 4 I/O threads", "");
 
     if (failures) {
         std::printf("%d failure(s)\n", failures);

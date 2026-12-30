@@ -7,7 +7,7 @@ There are three ways to get a model into Lemonade:
 | Option | Use when | What happens |
 |--------|----------|--------------|
 | [Pull a model](#pull-a-model) | The model is published on Hugging Face or ModelScope | Lemonade downloads it into your model store and registers it |
-| [Point at a folder of GGUFs](#imported-models-extra_models_dir) | You already have GGUF files on disk, or share a library with LM Studio or llama.cpp | Lemonade lists them where they sit and downloads nothing |
+| [Point at a folder of models](#imported-models-extra_models_dir) | You already have GGUF files or FastFlowLM NPU model folders on disk, or share a library with LM Studio or llama.cpp | Lemonade lists them where they sit and downloads nothing |
 | [Edit the JSON files by hand](#configuration-files) | You need full control over a definition and can restart `lemond` | You describe the model yourself in `user_models.json` |
 
 Pulling covers most cases and has several front ends that all end in the same registration; pick one under [Pull a Model](#pull-a-model).
@@ -367,7 +367,7 @@ Every registered alias is exposed as an independent model entry in `/v1/models`,
 
 ## Imported models (`extra_models_dir`)
 
-`extra_models_dir` is a directory that `lemond` scans recursively for `.gguf` files, listing everything it finds alongside your other models. The files stay where they are and Lemonade reads them in place. It is empty by default, which disables the feature.
+`extra_models_dir` is a directory that `lemond` scans recursively for `.gguf` files and [FastFlowLM model folders](#fastflowlm-model-folders), listing everything it finds alongside your other models. The files stay where they are and Lemonade reads them in place. It is empty by default, which disables the feature.
 
 ```bash
 lemonade config set extra_models_dir="/home/you/.lmstudio/models"
@@ -402,13 +402,13 @@ A Halogen model can be read from a folder made with `hf download <repo> --local-
 
 ### Model Naming Scheme
 
-A model's name comes from the directory layout around its files. A path uses the Hugging Face / ModelScope cache rules only when its GGUFs are inside a recognized cache layout such as `models--<org>--<repo>/snapshots/<commit>/...` or `modelscope--models--<org>--<repo>/snapshots/<commit>/...`. A folder merely named like a cache repo is not sufficient. All other paths use the non-HF/MS rules below.
+A model's name comes from the directory layout around its files. A path uses the Hugging Face / ModelScope cache rules only when its model files are inside a recognized cache layout such as `models--<org>--<repo>/snapshots/<commit>/...` or `modelscope--models--<org>--<repo>/snapshots/<commit>/...`. A folder merely named like a cache repo is not sufficient. All other paths use the non-HF/MS rules below.
 
 These notes apply to both:
 
 - Files whose names declare the same shard series are one model, as in `model-Q4_K_M-00001-of-00003.gguf`, and its name drops the shard suffix. The `-`, `.`, and `_` separators are accepted before the shard index.
 - An `mmproj` file joins the model in its folder.
-- Names are assigned in a fixed order: files at the search root, then files in reserved directories, then folders, each group in sorted path order. A model at the search root keeps its name when a directory is reserved later.
+- Names are assigned in a fixed order: files at the search root, then files in reserved directories, then GGUF folders, then FastFlowLM model folders, each group in sorted path order. A model at the search root keeps its name when a directory is reserved later.
 - Every imported model is also addressable as `extra.<name>`; see the [model naming spec](#model-naming-spec). [Model aliases](#model-aliases-aliasesjson) are a separate feature that you define yourself in `aliases.json`.
 
 #### Non-HF/MS folders
@@ -480,16 +480,35 @@ Reserved names must match exactly. `embeddings` is reserved; `Embedding`, `embed
 
 A file with `mmproj` anywhere in its name is attached as the model's `mmproj` and adds the `vision` label. When several are present the first by filename wins, so the choice is stable across restarts. An `mmproj` sitting directly in a reserved directory is attached only when that directory holds one main model; if you keep several vision models in one reserved directory, give each model and its `mmproj` their own subdirectory.
 
+### FastFlowLM model folders
+
+A folder under `extra_models_dir` that holds a `model.q4nx` file is listed as one NPU chat model, so you can run a FastFlowLM build that is not in FastFlowLM's own catalog. FastFlowLM cannot tell which model family a folder belongs to, so name it the first time you load the model:
+
+```bash
+lemonade load My-Qwen3-4B-NPU2 --flm-args "--family qwen3 --xclbin-folder Qwen3-4B-NPU2" --save-options
+```
+
+`--save-options` keeps the settings, so later loads need only the model name.
+
+| Argument | Required | Value |
+|---|---|---|
+| `--family` | Yes | The FastFlowLM model family, such as `qwen3`. |
+| `--xclbin-folder` | Unless the folder has the same name as the official model; always for a folder in a Hugging Face or ModelScope cache | The official FastFlowLM model whose NPU kernels the folder was built for, such as `Qwen3-4B-NPU2`. |
+
+If either value is missing or unknown, the load fails with an error that lists the valid ones or shows what to add.
+
+> **Warning:** Use only the kernels the model was built for. FastFlowLM does not check that they match, and the wrong ones give garbled output or hang the NPU, which can take a reboot to recover.
+
 ### Properties of an imported model
 
 | Property | Value |
 |---|---|
-| `recipe` | `llamacpp` |
+| `recipe` | `llamacpp`, or `flm` for a FastFlowLM model folder |
 | `suggested` | `true` |
 | `downloaded` | `true` |
-| `labels` | `custom`, the directory-selected mode (`chat` by default), and `vision` if multimodal |
+| `labels` | `custom`, the directory-selected mode (`chat` by default, and always for a FastFlowLM model folder), and `vision` if multimodal |
 | `type` | Derived from `labels` |
-| `size` | Sum of all `.gguf` file sizes in GB |
+| `size` | Sum of all `.gguf` file sizes, or of a FastFlowLM model folder's `model.q4nx` and vision weights, in GB |
 | `source` | `extra_models_dir` |
 
 ### Deleting an imported model

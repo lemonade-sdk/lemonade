@@ -8,6 +8,7 @@
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/fastflowlm/fastflowlm_server.h"
+#include "lemon/error_types.h"
 #include "lemon/model_manager.h"
 #include "lemon/runtime_config.h"
 #include "lemon/recipe_options.h"
@@ -49,9 +50,10 @@ void check(const std::string& what, bool ok) {
     if (!ok) ++g_failures;
 }
 
-DownloadPolicy policy_for(const std::string& recipe) {
+DownloadPolicy policy_for(const std::string& recipe, const std::string& source = "") {
     ModelInfo info;
     info.recipe = recipe;
+    info.source = source;
     return ops_for(recipe)->plan_download(info, BackendOpsContext{});
 }
 
@@ -61,6 +63,8 @@ int run() {
     check("a registry model is fetched into the models directory",
           policy_for("llamacpp") == DownloadPolicy::Repository);
     check("flm pulls its own weights", policy_for("flm") == DownloadPolicy::SelfManaged);
+    check("flm does not pull a folder the user supplied",
+          policy_for("flm", lemon::local_origin::extra_models_dir) == DownloadPolicy::Repository);
     check("cloud has no bytes to fetch", policy_for("cloud") == DownloadPolicy::None);
     // A recipe the registry does not know falls the same way as an ordinary local
     // model, so an unregistered recipe is never silently skipped.
@@ -333,6 +337,53 @@ private:
     lemon::RuntimeConfig config_;
 };
 
+#ifndef _WIN32
+void test_refused_model_folder(lemon::BackendManager& manager) {
+    lemon::RuntimeConfig::global()->set({{"flm", {{"runtime", "xrt"}}}});
+    const fs::path install_dir = BackendUtils::get_install_directory("flm", "npu");
+    const fs::path binary = install_dir / lemon::backends::fastflowlm::spec()->binary;
+    fs::create_directories(install_dir);
+    std::ofstream(install_dir / "version.txt") << "v1.0.11";
+    std::ofstream(binary) << "#!/bin/sh\n"
+                             "case \"$*\" in\n"
+                             "validate*) echo '{\"ready\": true}'; exit 0 ;;\n"
+                             "'serve --model-dir /models/Mine '*late*) echo '[FLM]  Loading model: Mine' ;;\n"
+                             "'serve --model-dir /models/Mine '*) ;;\n"
+                             "*) exit 1 ;;\n"
+                             "esac\n"
+                             "printf '[ERROR]  the reason: caf\\351\\n[ERROR]  a consequence\\n'\n"
+                             "exit 1\n";
+    fs::permissions(binary, fs::perms::owner_all);
+
+    lemon::ModelInfo folder;
+    folder.recipe = "flm";
+    folder.source = lemon::local_origin::extra_models_dir;
+    folder.checkpoints["main"] = "/models/Mine";
+    for (const std::string family : {"early", "late"}) {
+        // flm's output is not logged at this level, but its reason is still reported.
+        lemon::backends::FastFlowLMServer server("warning", nullptr, &manager);
+        const lemon::RecipeOptions options("flm", {{"flm_args", "--family " + family}});
+        std::string message;
+        bool retryable = false;
+        try {
+            server.load("extra.Mine", folder, options);
+        } catch (const lemon::ConfigurationException& error) {
+            message = error.what();
+        } catch (const std::runtime_error& error) {
+            message = error.what();
+            retryable = true;
+        }
+        check("flm's reason to refuse a model folder is reported (" + family + ")",
+              message.find("the reason") != std::string::npos);
+        // JSON throws on invalid UTF-8, and the message goes into a reply.
+        check("flm's reason fits in a JSON reply (" + family + ")", !json(message).dump().empty());
+        check("only a failure after loading began is retried (" + family + ")",
+              retryable == (family == "late"));
+    }
+    fs::remove_all(install_dir);
+}
+#endif
+
 int run() {
     Fixture fixture;
     auto* config = lemon::RuntimeConfig::global();
@@ -401,6 +452,9 @@ int run() {
               ops->check_install("npu", true).installed);
         fs::remove_all(install_dir);
     }
+#ifndef _WIN32
+    test_refused_model_folder(manager);
+#endif
     return failures == 0 ? 0 : 1;
 }
 

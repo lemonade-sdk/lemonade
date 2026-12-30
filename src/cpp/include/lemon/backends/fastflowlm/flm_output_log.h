@@ -57,6 +57,17 @@ inline utils::ProcessLineLevel classify_flm_output_line(const std::string& line)
     return ProcessLineLevel::Info;
 }
 
+// The message of a line flm prints as an error, or "" for any other line.
+inline std::string flm_error_message(const std::string& line) {
+    constexpr std::string_view marker = "[ERROR]";
+    const bool marked = line.rfind(marker, 0) == 0;
+    // Errors in the command line itself come without the marker.
+    if (!marked && line.rfind("Error", 0) != 0) return "";
+    const auto first = line.find_first_not_of(" \t\r\n", marked ? marker.size() : 0);
+    if (first == std::string::npos) return "";
+    return line.substr(first, line.find_last_not_of(" \t\r\n") - first + 1);
+}
+
 // Classifies the lines of one flm serve output stream. FLM releases before the
 // body summary print every JSON request body, user text included, as indented
 // JSON on the lines after "[LOG]  Body: ", as newer ones still do when

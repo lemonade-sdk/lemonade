@@ -1,6 +1,8 @@
 #include "lemon/models/scan_catalog.h"
 
 #include "lemon/backends/backend_descriptor_registry.h"
+#include "lemon/backends/fastflowlm/fastflowlm.h"
+#include "lemon/backends/fastflowlm/fastflowlm_models.h"
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/gguf_reader.h"
@@ -202,12 +204,13 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
         return discovered;
     }
 
-    LOG(INFO, "ModelManager") << "Scanning for GGUF models in: " << extra_models_dir_ << std::endl;
+    LOG(INFO, "ModelManager") << "Scanning for models in: " << extra_models_dir_ << std::endl;
 
     // Track which directories we've processed (for multimodal/multi-shard detection)
     std::map<fs::path, std::vector<fs::path>> dirs_with_gguf;  // directory -> list of gguf files
     std::map<fs::path, std::vector<fs::path>> category_files;
     std::vector<fs::path> standalone_files;  // GGUF files not in subdirectories
+    std::set<fs::path> flm_folders;
 
     // A Loom bundle ships its weights as payload: a GGUF beside the bundle's card
     // and lock is part of that bundle, which llama.cpp cannot run.
@@ -229,7 +232,7 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
         return false;
     };
 
-    // Recursively find all .gguf files
+    // Recursively find all .gguf files and FLM model folders
     try {
         for (const auto& entry : fs::recursive_directory_iterator(
                  search_path, fs::directory_options::skip_permission_denied)) {
@@ -238,8 +241,11 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
 
             std::string filename = entry.path().filename().string();
 
-            if (!gguf_reader_detail::ends_with_ignore_case(filename, ".gguf") ||
-                is_draft_gguf_filename(filename)) continue;
+            const bool flm_model = filename == backends::fastflowlm::kModelFile &&
+                                   entry.path().parent_path() != search_path;
+            if (!flm_model &&
+                (!gguf_reader_detail::ends_with_ignore_case(filename, ".gguf") ||
+                 is_draft_gguf_filename(filename))) continue;
 
             // Registry-owned files were already attached to their original
             // model IDs. Do not surface them again as extra.* models. A
@@ -255,6 +261,10 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
             }
             if (registered) continue;
             if (inside_bundle(entry.path())) continue;
+            if (flm_model) {
+                flm_folders.insert(entry.path().parent_path());
+                continue;
+            }
 
             fs::path parent_dir = entry.path().parent_path();
             const std::string deployment_label =
@@ -394,9 +404,52 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
                                            claimed_names);
     }
 
+    for (const auto& folder : flm_folders) {
+        add_flm_folder(folder, discovered, search_path, claimed_names);
+    }
+
     LOG(INFO, "ModelManager") << "Discovered " << discovered.size() << " models from extra directory" << std::endl;
 
     return discovered;
+}
+
+void ScanCatalog::add_flm_folder(
+    const fs::path& folder,
+    std::map<std::string, ModelInfo>& discovered,
+    const fs::path& search_path,
+    std::set<std::string>& claimed_names) const {
+
+    std::string name = path_to_utf8(folder.filename());
+    std::string qualifier = path_to_utf8(folder.parent_path().filename());
+    const CacheRepoNaming cache = cache_repo_naming(folder, search_path);
+    if (!cache.name.empty()) {
+        name = cache.name;
+        qualifier = cache.qualifier;
+    }
+
+    const BackendDescriptor& flm = backends::fastflowlm::descriptor;
+    ModelInfo info = init_info(std::string(extra_model_prefix) + name);
+    info.recipe = flm.recipe;
+    info.device = flm.default_device;
+    info.checkpoints["main"] = path_to_utf8(folder);
+    // Not the folder: the size stands for the memory a model needs, and flm leaves some
+    // files, such as Qwen4's engram table, on disk.
+    info.resolved_paths["main"] = path_to_utf8(folder / backends::fastflowlm::kModelFile);
+    info.resolved_paths["config"] = path_to_utf8(folder / "config.json");
+    // flm's own catalog uses all three names.
+    for (const char* weights :
+         {"vision_weight.q4nx", "vision_weights.q4nx", "image_audio_weights.q4nx"}) {
+        std::error_code ec;
+        if (fs::is_regular_file(folder / weights, ec)) {
+            info.labels.push_back("vision");
+            info.resolved_paths["vision"] = path_to_utf8(folder / weights);
+            break;
+        }
+    }
+    lemon::backends::ensure_deployment_label(info.labels, flm.recipe);
+    info.type = get_model_type_from_labels(info.labels);
+
+    add_extra_model(discovered, claimed_names, name, qualifier, std::move(info));
 }
 
 void ScanCatalog::scan_directory(

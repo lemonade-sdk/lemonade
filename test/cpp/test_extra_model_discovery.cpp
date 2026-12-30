@@ -464,6 +464,7 @@ static void test_loom_bundle_payload_is_not_a_model() {
     touch(bundle / "model.json");
     touch(bundle / "model.json.lock");
     touch(bundle / "parameter" / "weights-Q4_K_M.gguf");
+    touch(bundle / "parameter" / "model.q4nx");
     touch(dir / "plain" / "Qwen3-8B-Q4_K_M.gguf");
     // A folder that merely records a model.json is not a bundle.
     touch(dir / "notes" / "model.json");
@@ -490,6 +491,102 @@ static void test_loom_bundle_payload_is_not_a_model() {
     fs::remove_all(dir);
 }
 
+static void test_flm_folders() {
+    fs::path dir = make_temp_dir();
+    touch(dir / "My-Qwen3-NPU2" / "model.q4nx");
+    touch(dir / "My-Qwen3-NPU2" / "config.json");
+    touch(dir / "npu" / "My-VL-NPU2" / "model.q4nx");
+    touch(dir / "npu" / "My-VL-NPU2" / "vision_weight.q4nx");
+    touch(dir / "npu" / "My-Omni-NPU2" / "model.q4nx");
+    touch(dir / "npu" / "My-Omni-NPU2" / "image_audio_weights.q4nx");
+    touch(dir / "models--acme--Tuned-NPU2" / "snapshots" /
+          "1111111111111111111111111111111111111111" / "model.q4nx");
+    touch(dir / "models--acme--Tuned-NPU2" / "snapshots" /
+          "1111111111111111111111111111111111111111" / "vision_weights.q4nx");
+    touch(dir / "models--acme--Tuned-NPU2" / "refs" / "main");
+    std::ofstream(dir / "models--acme--Tuned-NPU2" / "refs" / "main")
+        << "1111111111111111111111111111111111111111";
+    touch(dir / "plain" / "Qwen3-8B-Q4_K_M.gguf");
+    // Neither the search root itself nor unrelated .q4nx files are model folders.
+    touch(dir / "model.q4nx");
+    touch(dir / "parts" / "vision_weight.q4nx");
+
+    auto models = ScanCatalog::for_dir(dir.string()).enumerate({});
+
+    check("only the four FLM folders and the GGUF are discovered", models.size() == 5);
+    check_type(models, "an FLM folder is a chat model", "extra.My-Qwen3-NPU2",
+               ModelType::LLM, "chat");
+    check_type(models, "a GGUF beside FLM folders is still discovered", "extra.plain",
+               ModelType::LLM, "chat");
+    check("an FLM folder in a hub cache takes the repository's name",
+          find_model(models, "extra.Tuned-NPU2") != nullptr);
+
+    if (const ModelInfo* info = find_model(models, "extra.My-Qwen3-NPU2")) {
+        check("an FLM folder runs on flm", info->recipe == "flm");
+        check("an FLM folder is an NPU model", info->device == lemon::DEVICE_NPU);
+        check("an FLM folder is labelled custom", has_label(*info, "custom"));
+        check("an FLM folder without vision weights is not a vision model",
+              !has_label(*info, "vision"));
+        check("the checkpoint is the folder",
+              fs::path(info->checkpoint()) == dir / "My-Qwen3-NPU2");
+        check("the size is that of the weights, not of the whole folder",
+              fs::path(info->resolved_path()) == dir / "My-Qwen3-NPU2" / "model.q4nx");
+        check("the context window is read from the folder's config.json",
+              fs::path(info->resolved_path("config")) == dir / "My-Qwen3-NPU2" / "config.json");
+    }
+    for (const char* id : {"extra.My-VL-NPU2", "extra.My-Omni-NPU2", "extra.Tuned-NPU2"}) {
+        const ModelInfo* info = find_model(models, id);
+        check((std::string(id) + " is a vision model").c_str(), info && has_label(*info, "vision"));
+        check((std::string(id) + " counts its vision weights in its size").c_str(),
+              info && !info->resolved_path("vision").empty());
+    }
+    if (const ModelInfo* info = find_model(models, "extra.plain")) {
+        check("a GGUF keeps the llama.cpp recipe", info->recipe == "llamacpp");
+    }
+
+    fs::remove_all(dir);
+}
+
+static void test_flm_folders_sharing_a_name() {
+    fs::path dir = make_temp_dir();
+    touch(dir / "alice" / "Tuned" / "model.q4nx");
+    touch(dir / "bob" / "Tuned" / "model.q4nx");
+
+    auto models = ScanCatalog::for_dir(dir.string()).enumerate({});
+
+    check("FLM folders sharing a name are both listed", models.size() == 2);
+    const ModelInfo* first = find_model(models, "extra.Tuned");
+    const ModelInfo* second = find_model(models, "extra.bob-Tuned");
+    check("the first in path order keeps the folder name",
+          first && fs::path(first->checkpoint()) == dir / "alice" / "Tuned");
+    check("the second is qualified with the folder that contains it",
+          second && fs::path(second->checkpoint()) == dir / "bob" / "Tuned");
+
+    fs::remove_all(dir);
+}
+
+static void test_flm_folders_do_not_rename_ggufs() {
+    fs::path dir = make_temp_dir();
+    touch(dir / "a" / "Same" / "model.q4nx");
+    touch(dir / "b" / "Same" / "weights.gguf");
+    touch(dir / "c" / "Both" / "model.q4nx");
+    touch(dir / "c" / "Both" / "weights.gguf");
+
+    auto models = ScanCatalog::for_dir(dir.string()).enumerate({});
+
+    check("both kinds are listed for every folder", models.size() == 4);
+    for (const char* id : {"extra.Same", "extra.Both"}) {
+        const ModelInfo* info = find_model(models, id);
+        check((std::string(id) + " stays the GGUF").c_str(), info && info->recipe == "llamacpp");
+    }
+    for (const char* id : {"extra.a-Same", "extra.c-Both"}) {
+        const ModelInfo* info = find_model(models, id);
+        check((std::string(id) + " is the FLM folder").c_str(), info && info->recipe == "flm");
+    }
+
+    fs::remove_all(dir);
+}
+
 int main() {
     test_root_files();
     test_split_variant_folder();
@@ -512,6 +609,9 @@ int main() {
     test_discovery_is_independent_of_creation_order();
     test_qualified_id_skips_kept_folder_name();
     test_loom_bundle_payload_is_not_a_model();
+    test_flm_folders();
+    test_flm_folders_sharing_a_name();
+    test_flm_folders_do_not_rename_ggufs();
 
     if (g_failures == 0) {
         std::printf("All extra model discovery tests passed.\n");
