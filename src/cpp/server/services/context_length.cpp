@@ -45,34 +45,24 @@ int64_t ollama_details_context_length(Router* router, ModelManager* model_manage
     return resolve_effective_context_length(router, model_manager, model_id, info);
 }
 
-int64_t ollama_details_context_length_for_loaded(Router* router, ModelManager* model_manager,
-                                                 const std::string& model_id,
-                                                 const std::string& recipe,
+int64_t ollama_details_context_length_for_loaded(const std::string& recipe,
                                                  const std::string& loaded_type,
-                                                 const json& loaded_options) {
+                                                 const json& loaded_options,
+                                                 int64_t effective_context_length) {
     if (recipe != "llamacpp") {
         return 0;
     }
-    // The captured type answers first, matching the tags/show gate: a loaded
-    // non-chat model never emits the field even with a positive ctx_size.
     if (loaded_type != model_type_to_string(ModelType::LLM)) {
         return 0;
     }
-    // The captured instance's own options answer first, so a row never pairs
-    // one load's checkpoint with a successor's context size.
+    if (effective_context_length > 0) {
+        return effective_context_length;
+    }
     const json ctx_json = loaded_options.value("ctx_size", json());
     if (ctx_json.is_number() && ctx_json.get<int64_t>() > 0) {
         return ctx_json.get<int64_t>();
     }
-    // One snapshot answers both the existence check and the metadata read, so a
-    // concurrent removal cannot fail the whole listing with "Model not found".
-    const std::string canonical =
-        model_manager->resolve_alias(model_id).value_or(model_id);
-    const auto info = model_manager->store().find(canonical);
-    if (!info) {
-        return 0;
-    }
-    return ollama_details_context_length(router, model_manager, model_id, *info);
+    return 0;
 }
 
 } // namespace lemon
