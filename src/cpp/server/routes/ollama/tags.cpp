@@ -62,8 +62,9 @@ public:
             json response;
             response["models"] = json::array();
 
-            for (const auto& [id, model_info] : ctx_.model_manager->listing_rows(models)) {
-                const ModelInfo& info = *model_info;
+            for (const auto& row : ctx_.model_manager->listing_rows(models)) {
+                const ModelInfo& info = *row.info;
+                const std::string& id = row.public_name;
                 // info.size is in GB (2^30 bytes).
                 int64_t size_bytes = static_cast<int64_t>(info.size * 1073741824.0);
                 response["models"].push_back({
@@ -74,7 +75,8 @@ public:
                     {"digest", "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
                     {"details", ollama_details(id, info.recipe, info.checkpoint(),
                                                ollama_details_context_length(
-                                                   ctx_.router, ctx_.model_manager, id, info))}
+                                                   ctx_.router, ctx_.model_manager,
+                                                   row.canonical_id, info))}
                 });
             }
 

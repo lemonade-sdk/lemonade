@@ -42,7 +42,28 @@ int64_t ollama_details_context_length(Router* router, ModelManager* model_manage
         get_model_type_from_labels(info.labels) != ModelType::LLM) {
         return 0;
     }
-    return resolve_effective_context_length(router, model_manager, model_id, info);
+    auto ctx_size_of = [](const RecipeOptions& options) -> int64_t {
+        const json ctx_json = options.get_option("ctx_size");
+        return ctx_json.is_number() ? ctx_json.get<int64_t>() : 0;
+    };
+
+    if (router && model_manager) {
+        const std::string loaded_name =
+            model_manager->resolve_alias(model_id).value_or(model_id);
+        const int64_t loaded_ctx =
+            ctx_size_of(router->get_model_recipe_options(loaded_name));
+        if (loaded_ctx > 0) {
+            return loaded_ctx;
+        }
+
+        const RecipeOptions no_request_options(info.recipe, json::object());
+        const int64_t configured_ctx =
+            ctx_size_of(router->resolve_effective_options(info, no_request_options));
+        if (configured_ctx > 0) {
+            return configured_ctx;
+        }
+    }
+    return 0;
 }
 
 int64_t ollama_details_context_length_for_loaded(const std::string& recipe,

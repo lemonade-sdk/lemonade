@@ -217,9 +217,16 @@ public:
     // Delete a model
     void delete_model(const std::string& model_name);
 
+    struct ListingRow {
+        std::string public_name;
+        std::string canonical_id;
+        const ModelInfo* info;
+    };
+
     // The rows of a listing: the models given, plus one row per alias that resolves
-    // to one of them, keyed by the alias. Pointers into `listed`.
-    std::vector<std::pair<std::string, const ModelInfo*>> listing_rows(
+    // to one of them. Public and canonical names are fixed together while the
+    // listing snapshot is assembled.
+    std::vector<ListingRow> listing_rows(
         const std::map<std::string, ModelInfo>& listed);
 
     // One requested name to one model: normalize, snapshot precedence, then the
