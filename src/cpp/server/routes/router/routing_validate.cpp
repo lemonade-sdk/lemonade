@@ -34,7 +34,8 @@ const RouteArg kHasTools{"has_tools", ArgIn::JsonBody, {{"type", "boolean"}}, fa
                          "Simulate a request carrying tool definitions. Defaults to `false`."};
 const RouteArg kTurns{"turns", ArgIn::JsonBody, {{"type", "integer"}, {"minimum", 0}}, false, Support::Available,
                       "Simulate conversation depth for `min_turns` and `max_turns` conditions. Defaults to `1`. "
-                      "An explicit `0` counts as `1`, like every real request."};
+                      "An explicit `0` counts as `1`, like every real request. The simulated earlier turns "
+                      "carry no text, so `min_total_chars` and `max_total_chars` count only `prompt`."};
 const RouteArg kMetadata{"metadata", ArgIn::JsonBody,
                          {{"type", "object"}, {"additionalProperties", {{"type", "string"}}}}, false, Support::Available,
                          "String-valued metadata pairs matched by `metadata` conditions."};
@@ -204,16 +205,9 @@ public:
         }
 
         try {
-            // The policy is not attached to a registered model, so any component name is
-            // accepted as-is. require_declared_components keeps its default, so the
-            // document must still be internally consistent, as registration requires.
-            RoutingPolicyParseOptions options;
-            options.resolve_component = [](const std::string& name) -> std::optional<std::string> {
-                return name;
-            };
             json normalized_routing;
             RoutePolicy policy = parse_route_policy_collection(
-                req.arg(kPolicy), options, &normalized_routing);
+                req.arg(kPolicy), routing_validate_parse_options(), &normalized_routing);
 
             [[maybe_unused]] auto helper_lease =
                 ctx_.router->lease_transient_routing_helpers(policy.helper_models);

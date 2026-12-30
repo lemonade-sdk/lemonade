@@ -617,6 +617,14 @@ json desugar_routing_router(const json& routing) {
     return out;
 }
 
+RoutingPolicyParseOptions routing_validate_parse_options() {
+    RoutingPolicyParseOptions options;
+    options.resolve_component = [](const std::string& name) -> std::optional<std::string> {
+        return name;
+    };
+    return options;
+}
+
 RoutePolicy parse_route_policy_collection(const json& collection_json,
                                           const RoutingPolicyParseOptions& options,
                                           json* out_normalized_routing) {

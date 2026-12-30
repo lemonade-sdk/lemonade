@@ -380,9 +380,11 @@ static std::optional<json> load_policies_json(const fs::path& tier_dir, const st
 
 // Built per case: a semantic_similarity classifier caches its embeddings on its
 // own instance, so a shared policy would pin every case to the first's vectors.
-static std::optional<RoutePolicy> build_policy(const json& policy_json, const std::string& rel) {
+static std::optional<RoutePolicy> build_policy(
+    const json& policy_json, const std::string& rel,
+    const lemon::RoutingPolicyParseOptions& options = lemon::RoutingPolicyParseOptions{}) {
     try {
-        return lemon::parse_route_policy_collection(policy_json);
+        return lemon::parse_route_policy_collection(policy_json, options);
     } catch (const std::exception& e) {
         fail(rel + ": route policy builds", e.what());
         return std::nullopt;
@@ -518,7 +520,8 @@ static void check_validate_matches(const json& policy_json, const json& row,
     if (row.contains("services") && !apply_row_services(fake, row.at("services"), name + ".services")) {
         return;
     }
-    std::optional<RoutePolicy> policy = build_policy(policy_json, name);
+    std::optional<RoutePolicy> policy =
+        build_policy(policy_json, name, lemon::routing_validate_parse_options());
     if (!policy) return;
     std::optional<RoutingPolicyEngine> engine = compile_engine(std::move(*policy), fake.make(), name);
     if (!engine) return;

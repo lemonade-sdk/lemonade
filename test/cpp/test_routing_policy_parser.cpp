@@ -964,7 +964,8 @@ static void test_classifier_schema_rules_match_the_parser() {
             check(("the parser refuses " + type + " with " + key + ", as the schema does").c_str(),
                   !accepted);
         }
-        for (const auto& [key, _] : then.value("properties", json::object()).items()) {
+        const json properties = then.value("properties", json::object());
+        for (const auto& [key, _] : properties.items()) {
             claimed.insert(key);
         }
     }

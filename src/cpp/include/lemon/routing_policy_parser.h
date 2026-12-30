@@ -67,6 +67,12 @@ const std::set<std::string>& routing_metadata_match_keys();
 // The policy root keys a registered row keeps in its extras, copied as stored. `recipe` and `components` live in their own row fields.
 json route_policy_fields_from_extras(const std::map<std::string, json>& extras);
 
+// The options POST /v1/routing/validate parses with. The policy is not attached to
+// a registered model, so any component name is accepted as-is;
+// require_declared_components keeps its default, so the document must still be
+// internally consistent, as registration requires.
+RoutingPolicyParseOptions routing_validate_parse_options();
+
 // Parse a full collection.router document into engine-ready policy state.
 // Throws std::invalid_argument with a user-facing message on validation errors.
 //
