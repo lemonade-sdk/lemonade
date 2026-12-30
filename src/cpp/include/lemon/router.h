@@ -183,6 +183,8 @@ public:
     // resolved inside load_model, once eviction has freed memory.
     RecipeOptions resolve_effective_options(const ModelInfo& model_info,
                                             const RecipeOptions& request_options) const;
+    int64_t resolve_configured_context_size(const ModelInfo& model_info,
+                                            const RuntimeConfig& config) const;
 
     // Apply request intent to an already-live process without reloading it.
     // Returns false when the requested model is not currently live. A set `cancel`

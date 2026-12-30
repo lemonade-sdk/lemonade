@@ -35,6 +35,8 @@ public:
      * If the name is not an alias, returns std::nullopt.
      */
     std::optional<std::string> resolve_alias(const std::string& alias_or_name) const;
+    static std::optional<std::string> resolve_alias(
+        const std::map<std::string, std::string>& aliases, const std::string& alias_or_name);
 
     /**
      * Check if a string is registered as an alias key.

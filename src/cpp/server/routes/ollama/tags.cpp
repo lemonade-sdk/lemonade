@@ -1,6 +1,8 @@
 #include <lemon/utils/aixlog.hpp>
 
 #include "lemon/model_manager.h"
+#include "lemon/router.h"
+#include "lemon/runtime_config.h"
 #include "lemon/server/api_route.h"
 #include "lemon/server/context_length.h"
 #include "lemon/server/gateway_conversion.h"
@@ -57,14 +59,18 @@ public:
 
     void handle(RouteRequest&, httplib::Response& res) override {
         try {
-            auto models = ctx_.model_manager->get_downloaded_models();
+            const auto rows = ctx_.model_manager->listing_rows(false);
+            const auto loaded = ctx_.router->get_all_loaded_models();
+            const RuntimeConfig config(ctx_.config->snapshot());
 
             json response;
             response["models"] = json::array();
 
-            for (const auto& row : ctx_.model_manager->listing_rows(models)) {
+            for (const auto& row : rows) {
                 const ModelInfo& info = *row.info;
                 const std::string& id = row.public_name;
+                const auto context = resolve_snapshot_context_length(
+                    ctx_.router, row.canonical_id, info, loaded, config);
                 // info.size is in GB (2^30 bytes).
                 int64_t size_bytes = static_cast<int64_t>(info.size * 1073741824.0);
                 response["models"].push_back({
@@ -74,9 +80,7 @@ public:
                     {"size", size_bytes},
                     {"digest", "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
                     {"details", ollama_details(id, info.recipe, info.checkpoint(),
-                                               ollama_details_context_length(
-                                                   ctx_.router, ctx_.model_manager,
-                                                   row.canonical_id, info))}
+                                               ollama_details_context_length(info, context))}
                 });
             }
 

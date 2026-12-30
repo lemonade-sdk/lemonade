@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -21,7 +22,8 @@ public:
     // registrations can be cyclic. `include_paths` is the opt-in to absolute
     // filesystem paths, as in /models/{id}/files.
     nlohmann::json to_json(const std::string& model_id, const ModelInfo& info,
-                           int depth = 0, bool include_paths = false) const;
+                           int depth = 0, bool include_paths = false,
+                           std::optional<int64_t> context_length = std::nullopt) const;
 
     // The smaller window.SERVER_MODELS entry the legacy status page reads.
     nlohmann::json status_page_json(const std::string& model_id, const ModelInfo& info) const;

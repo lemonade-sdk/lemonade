@@ -1,5 +1,8 @@
 #include "lemon/model_manager.h"
+#include "lemon/router.h"
+#include "lemon/runtime_config.h"
 #include "lemon/server/api_route.h"
+#include "lemon/server/context_length.h"
 #include "lemon/server/model_json.h"
 #include "lemon/server/model_loader.h"
 #include "lemon/server/shared_args.h"
@@ -43,9 +46,14 @@ public:
             utils::normalize_model_name(req.value(openai::models::kId, std::string()));
 
         if (auto resolved = ctx_.model_manager->resolve(model_id)) {
+            const auto loaded = ctx_.router->get_all_loaded_models();
+            const RuntimeConfig config(ctx_.config->snapshot());
+            const auto context = resolve_snapshot_context_length(
+                ctx_.router, resolved->canonical_id, *resolved->info, loaded, config);
             res.set_content(ctx_.model_json
                                 ->to_json(resolved->wire_id, *resolved->info, 0,
-                                          req.value(openai::models::kIncludePaths, false))
+                                          req.value(openai::models::kIncludePaths, false),
+                                          context.tokens)
                                 .dump(),
                             "application/json");
             return;

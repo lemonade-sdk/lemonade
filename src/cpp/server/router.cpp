@@ -1900,6 +1900,24 @@ RecipeOptions Router::resolve_effective_options(const ModelInfo& model_info,
     return effective;
 }
 
+int64_t Router::resolve_configured_context_size(const ModelInfo& model_info,
+                                                const RuntimeConfig& config) const {
+    const std::string backend_option = model_info.recipe + "_backend";
+    RecipeOptions tentative = model_info.recipe_options.inherit(
+        RecipeOptions(model_info.recipe, config.recipe_options("")));
+    const json backend_json = tentative.get_option(backend_option);
+    const std::string backend = backend_json.is_string() ? backend_json.get<std::string>() : "";
+    RecipeOptions default_opts(model_info.recipe, config.recipe_options(backend));
+    RecipeOptions arch_opts(model_info.recipe,
+                            model_manager_->get_architecture_defaults(model_info.gguf.architecture));
+    RecipeOptions effective = model_info.recipe_options.inherit(arch_opts.inherit(default_opts));
+    if (const auto* ops = backends::ops_for(model_info.recipe)) {
+        ops->resolve_runtime_options(model_info, effective);
+    }
+    const json ctx_size = effective.get_option("ctx_size");
+    return ctx_size.is_number_integer() ? ctx_size.get<int64_t>() : 0;
+}
+
 RecipeOptions Router::get_model_recipe_options(const std::string& model_name) const {
     std::lock_guard<std::mutex> lock(load_mutex_);
     auto* server = find_server_by_model_name(resolve_model_name(model_name));

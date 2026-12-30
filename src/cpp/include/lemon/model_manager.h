@@ -220,14 +220,10 @@ public:
     struct ListingRow {
         std::string public_name;
         std::string canonical_id;
-        const ModelInfo* info;
+        std::shared_ptr<const ModelInfo> info;
     };
 
-    // The rows of a listing: the models given, plus one row per alias that resolves
-    // to one of them. Public and canonical names are fixed together while the
-    // listing snapshot is assembled.
-    std::vector<ListingRow> listing_rows(
-        const std::map<std::string, ModelInfo>& listed);
+    std::vector<ListingRow> listing_rows(bool show_all);
 
     // One requested name to one model: normalize, snapshot precedence, then the
     // alias map. Every surface that accepts a model name answers through this.

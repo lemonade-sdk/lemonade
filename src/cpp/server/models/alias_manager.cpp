@@ -117,11 +117,15 @@ bool AliasManager::remove_alias(const std::string& alias) {
 }
 
 std::optional<std::string> AliasManager::resolve_alias(const std::string& alias_or_name) const {
-    std::string current = utils::normalize_model_name(alias_or_name);
     std::shared_lock lock(mutex_);
+    return resolve_alias(aliases_, alias_or_name);
+}
 
-    auto it = aliases_.find(current);
-    if (it == aliases_.end()) {
+std::optional<std::string> AliasManager::resolve_alias(
+    const std::map<std::string, std::string>& aliases, const std::string& alias_or_name) {
+    std::string current = utils::normalize_model_name(alias_or_name);
+    auto it = aliases.find(current);
+    if (it == aliases.end()) {
         return std::nullopt;
     }
 
@@ -129,7 +133,7 @@ std::optional<std::string> AliasManager::resolve_alias(const std::string& alias_
     visited.insert(current);
     size_t depth = 0;
 
-    while (it != aliases_.end() && depth < MAX_ALIAS_CHAIN_DEPTH) {
+    while (it != aliases.end() && depth < MAX_ALIAS_CHAIN_DEPTH) {
         std::string next_target = it->second;
         if (visited.count(next_target)) {
             LOG(WARNING, "AliasManager") << "Circular alias chain detected starting from '" << alias_or_name << "'" << std::endl;
@@ -138,10 +142,10 @@ std::optional<std::string> AliasManager::resolve_alias(const std::string& alias_
         current = next_target;
         visited.insert(current);
         depth++;
-        it = aliases_.find(current);
+        it = aliases.find(current);
     }
 
-    if (depth >= MAX_ALIAS_CHAIN_DEPTH && it != aliases_.end()) {
+    if (depth >= MAX_ALIAS_CHAIN_DEPTH && it != aliases.end()) {
         LOG(WARNING, "AliasManager") << "Alias chain depth exceeded " << MAX_ALIAS_CHAIN_DEPTH << " for '" << alias_or_name << "'" << std::endl;
         return std::nullopt;
     }

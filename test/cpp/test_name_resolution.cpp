@@ -1,8 +1,12 @@
+#include <lemon/config_file.h>
 #include <lemon/model_manager.h>
 #include <lemon/models/alias_manager.h>
 #include <lemon/models/catalog.h>
 #include <lemon/models/registry_descriptors.h>
 #include <lemon/models/store_snapshot.h>
+#include <lemon/router.h>
+#include <lemon/server/api_route.h>
+#include <lemon/server/context_length.h>
 #include <lemon/utils/path_utils.h>
 #include <nlohmann/json.hpp>
 
@@ -19,6 +23,10 @@ using lemon::ModelInfo;
 using lemon::ModelManager;
 using lemon::ModelManagerConfig;
 using nlohmann::json;
+
+namespace lemon {
+std::unique_ptr<ApiRoute> make_ollama_show_route(ServerContext& ctx);
+}
 
 // The chain length the resolver stops at.
 constexpr int kChainLimit =
@@ -145,6 +153,15 @@ int main() {
           manager.set_alias("Resolution-Model", "Claimant-Model", err));
     check("so the snapshot answers, not the alias",
           resolves_to(manager, "Resolution-Model", "Resolution-Model"));
+    int matching_rows = 0;
+    for (const auto& entry : manager.listing_rows(true)) {
+        if (entry.public_name == "Resolution-Model") {
+            ++matching_rows;
+            check("the listing gives the real model precedence over an alias",
+                  entry.canonical_id == "Resolution-Model");
+        }
+    }
+    check("the listing does not duplicate a name shadowing an alias", matching_rows == 1);
     manager.remove_alias("Resolution-Model");
 
     check("an alias to a model nobody has yields no target",
@@ -157,6 +174,111 @@ int main() {
           chained && chained->canonical_id == "Resolution-Model" && chained->via_alias);
     check("and answers with the alias it was asked under",
           chained && chained->wire_id == "chain-1");
+
+    check("an alias can target a model's input alias",
+          manager.set_alias("input-shortcut", "Contested-Name", err));
+    const auto listing = manager.listing_rows(true);
+    auto listed_as = [&listing](const std::string& name, const std::string& canonical) {
+        for (const auto& entry : listing) {
+            if (entry.public_name == name) return entry.canonical_id == canonical;
+        }
+        return false;
+    };
+    check("a listing includes aliases through a chain",
+          listed_as("chain-1", "Resolution-Model"));
+    check("a listing resolves an input alias to the same target as requests",
+          listed_as("input-shortcut", "Claimant-Model"));
+    check("a shadowed model's listing retains its canonical identity",
+          listed_as("builtin.Contested-Name", "Contested-Name"));
+    check("the listing keeps its target when an alias is reassigned",
+          manager.set_alias("my-shortcut", "Claimant-Model", err) &&
+              listed_as("my-shortcut", "Resolution-Model"));
+
+    ModelInfo context_model = row("Resolution-Model");
+    context_model.max_context_window = 32768;
+    context_model.recipe_options = lemon::RecipeOptions("llamacpp", {{"ctx_size", 4096}});
+    lemon::RuntimeConfig config(lemon::ConfigFile::base_defaults());
+    lemon::RuntimeConfig::set_global(&config);
+    auto router = std::make_unique<lemon::Router>(&config, &manager, nullptr);
+    const lemon::RuntimeConfig captured_config(config.snapshot());
+    json loaded = json::array({{
+        {"canonical_model_name", "Resolution-Model"},
+        {"checkpoint", context_model.checkpoint()},
+        {"recipe", "llamacpp"},
+        {"effective_context_length", 2048},
+    }});
+    const json captured = loaded;
+    loaded[0]["effective_context_length"] = 8192;
+    const auto captured_context = lemon::resolve_snapshot_context_length(
+        router.get(), "Resolution-Model", context_model, captured, captured_config);
+    check("captured context stays with the original loaded instance",
+          captured_context.source == lemon::ContextLengthSource::Loaded &&
+              captured_context.tokens == 2048);
+    check("loaded context takes precedence over configured context",
+          router->resolve_configured_context_size(context_model, captured_config) == 4096);
+    config.set({{"ctx_size", 8192}});
+    const lemon::RuntimeConfig old_config(config.snapshot());
+    config.set({{"ctx_size", 16384}});
+    ModelInfo default_context_model = row("Resolution-Model");
+    default_context_model.recipe_options = lemon::RecipeOptions("llamacpp", json::object());
+    check("configured context uses the captured runtime defaults",
+          router->resolve_configured_context_size(default_context_model, old_config) == 8192 &&
+              router->resolve_configured_context_size(default_context_model, config) == 16384);
+    config.set({{"ctx_size", -1}});
+    check("Ollama details report a captured loaded context",
+          lemon::ollama_details_context_length(context_model, captured_context) == 2048);
+    loaded[0]["checkpoint"] = "org/replacement:other.gguf";
+    const auto replaced_context = lemon::resolve_snapshot_context_length(
+        router.get(), "Resolution-Model", context_model, loaded, captured_config);
+    check("a replacement checkpoint cannot supply another model's context",
+          replaced_context.source == lemon::ContextLengthSource::Configured &&
+              replaced_context.tokens == 4096);
+    context_model.recipe_options = lemon::RecipeOptions("llamacpp", {{"ctx_size", -1}});
+    const auto maximum_context = lemon::resolve_snapshot_context_length(
+        router.get(), "Resolution-Model", context_model, loaded, captured_config);
+    check("the static maximum is not presented as an effective Ollama context",
+          maximum_context.source == lemon::ContextLengthSource::ModelMaximum &&
+              maximum_context.tokens == 32768 &&
+              lemon::ollama_details_context_length(context_model, maximum_context) == 0);
+    check("Ollama show uses the static maximum for an unloaded auto-sized model",
+          lemon::ollama_show_context_length(context_model, maximum_context) == 32768);
+    loaded[0]["checkpoint"] = context_model.checkpoint();
+    loaded[0].erase("effective_context_length");
+    context_model.recipe_options = lemon::RecipeOptions("llamacpp", {{"ctx_size", 4096}});
+    const auto unknown_context = lemon::resolve_snapshot_context_length(
+        router.get(), "Resolution-Model", context_model, loaded, captured_config);
+    check("an unknown running context does not borrow configured or static values",
+          unknown_context.source == lemon::ContextLengthSource::LoadedUnknown);
+    check("Ollama show reports an unknown running context rather than a saved value",
+          lemon::ollama_show_context_length(context_model, unknown_context) == -1);
+    context_model.labels = {"embedding"};
+    check("a non-chat model does not expose Ollama details context",
+          lemon::ollama_details_context_length(context_model, captured_context) == 0);
+
+    manager.set_options("Resolution-Model", {{"ctx_size", 4096}});
+    lemon::ServerContext server_context;
+    server_context.router = router.get();
+    server_context.model_manager = &manager;
+    server_context.config = &config;
+    auto show = lemon::make_ollama_show_route(server_context);
+    const auto show_spec = show->spec();
+    httplib::Request http;
+    lemon::RouteRequest show_request{http, show_spec};
+    show_request.body = {{"model", "chain-1:latest"}};
+    httplib::Response show_response;
+    show_response.status = 200;
+    show->handle(show_request, show_response);
+    const json shown = json::parse(show_response.body);
+    check("Ollama show resolves a tagged alias and reports its configured context",
+          show_response.status == 200 && shown["parameters"] == "num_ctx 4096" &&
+              shown["details"]["context_length"] == 4096);
+    show_request.body = {{"model", "missing-model:latest"}};
+    httplib::Response missing_response;
+    show->handle(show_request, missing_response);
+    check("Ollama show returns not found for a missing tagged model",
+          missing_response.status == 404);
+    router.reset();
+    lemon::RuntimeConfig::set_global(nullptr);
 
     chain_to(manager, "deep", kChainLimit + 1);
     check("a chain still naming an alias at the limit yields no target",

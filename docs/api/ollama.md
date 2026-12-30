@@ -441,7 +441,7 @@ This endpoint does not take any parameters.
     - `families` - A list holding only `family`.
     - `parameter_size` - From the model name, e.g. `0.6B`; empty when the name has none.
     - `quantization_level` - From the checkpoint, e.g. `Q4_0`; empty when the checkpoint has none.
-    - `context_length` - llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`. Omitted for static-only, unknown, other-recipe and non-chat model cases.
+    - `context_length` - llama.cpp chat models only: the loaded `ctx_size`, or the configured `ctx_size` when unloaded. Omitted when only a static maximum is known, when the context is unknown, and for other recipes or model types.
 
 ### Errors
 
@@ -513,7 +513,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 ### Response format
 
 - `modelfile` - A `FROM` line naming the checkpoint.
-- `parameters` - `num_ctx` followed by the effective context size: the loaded `ctx_size`, else the configured `ctx_size`, else `max_context_window`, else the model's saved `ctx_size`. It is concrete for a downloaded llama.cpp chat model; `-1` remains possible when nothing resolves a size, such as an undownloaded model whose context Lemonade sizes at load time.
+- `parameters` - `num_ctx` followed by the loaded `ctx_size`, or, when unloaded, the configured `ctx_size` or `max_context_window`. A static maximum is an upper bound and may exceed the context chosen at load time. For a llama.cpp chat model, an unknown loaded context is `-1`; otherwise, if no size resolves, the model's saved `ctx_size` is used and may be `-1`.
 - `template` - Always empty.
 - `details` - Inferred from the model name, recipe and checkpoint.
   - `parent_model` - Always empty.
@@ -522,7 +522,7 @@ Requires `LEMONADE_API_KEY` when it is set.
   - `families` - A list holding only `family`.
   - `parameter_size` - From the model name, e.g. `0.6B`; empty when the name has none.
   - `quantization_level` - From the checkpoint, e.g. `Q4_0`; empty when the checkpoint has none.
-  - `context_length` - llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`. Omitted for static-only, unknown, other-recipe and non-chat model cases.
+  - `context_length` - llama.cpp chat models only: the loaded `ctx_size`, or the configured `ctx_size` when unloaded. Omitted when only a static maximum is known, when the context is unknown, and for other recipes or model types.
 - `capabilities` - From the model's labels: `completion` for chat models, `embedding` for embedding models, `image` for image generation models, `speech` for text-to-speech models, plus `tools`, `vision` and `thinking` for the `tool-calling` (or `tools`), `vision` and `reasoning` labels, and `audio` for llama.cpp models with the `chat-transcription` label. A SystemOne decision model reports only `decision`, plus `vision` when it has that label.
 - `model_info` - `general.architecture` (the recipe) and `<recipe>.context_length` (the context size in `parameters`); the other keys are always `0`.
 
@@ -892,7 +892,7 @@ This endpoint does not take any parameters.
     - `families` - A list holding only `family`.
     - `parameter_size` - From the model name, e.g. `0.6B`; empty when the name has none.
     - `quantization_level` - From the checkpoint, e.g. `Q4_0`; empty when the checkpoint has none.
-    - `context_length` - llama.cpp chat models only: the effective context window in tokens, the loaded `ctx_size`, else the configured `ctx_size`. Omitted for static-only, unknown, other-recipe and non-chat model cases.
+    - `context_length` - llama.cpp chat models only: the loaded `ctx_size`, or the configured `ctx_size` when unloaded. Omitted when only a static maximum is known, when the context is unknown, and for other recipes or model types.
   - `expires_at` - Always `2099-01-01T00:00:00Z`.
   - `size_vram` - Always `0`.
 

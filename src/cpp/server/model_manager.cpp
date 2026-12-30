@@ -813,27 +813,31 @@ std::string ModelManager::canonical_for_request(const std::string& requested) {
     return resolved && resolved->via_alias ? resolved->canonical_id : requested;
 }
 
-std::vector<ModelManager::ListingRow> ModelManager::listing_rows(
-    const std::map<std::string, ModelInfo>& listed) {
+std::vector<ModelManager::ListingRow> ModelManager::listing_rows(bool show_all) {
+    const auto snapshot = store_.current();
+    const auto aliases = alias_manager_.get_all_aliases();
     std::vector<ListingRow> rows;
-    rows.reserve(listed.size());
-    for (const auto& [id, info] : listed) {
-        rows.push_back({id, info.model_name.empty() ? id : info.model_name, &info});
+    rows.reserve(snapshot->models.size());
+    for (const auto& [canonical, info] : snapshot->models) {
+        if (!show_all && !info.downloaded) continue;
+        const std::string public_name = snapshot->public_name_for(canonical);
+        rows.push_back({public_name.empty() ? canonical : public_name, canonical,
+                        std::shared_ptr<const ModelInfo>(snapshot, &info)});
     }
-    for (const auto& [alias_id, target] : alias_manager_.get_all_aliases()) {
-        if (listed.count(alias_id) > 0) continue;
-        auto row = listed.find(target);
-        if (row == listed.end()) {
-            row = std::find_if(listed.begin(), listed.end(),
-                               [&target](const auto& entry) {
-                                   return entry.second.model_name == target;
-                               });
-        }
-        if (row != listed.end()) {
-            rows.push_back({alias_id,
-                            row->second.model_name.empty() ? row->first : row->second.model_name,
-                            &row->second});
-        }
+    std::sort(rows.begin(), rows.end(), [](const ListingRow& a, const ListingRow& b) {
+        return a.public_name < b.public_name;
+    });
+    for (const auto& [alias_id, target] : aliases) {
+        static_cast<void>(target);
+        const auto named_key = snapshot->canonical_for(alias_id);
+        if (snapshot->find(named_key.empty() ? alias_id : named_key)) continue;
+        const auto resolved = models::AliasManager::resolve_alias(aliases, alias_id);
+        if (!resolved) continue;
+        const auto key = snapshot->canonical_for(*resolved);
+        const std::string canonical = key.empty() ? *resolved : key;
+        const auto* info = snapshot->find(canonical);
+        if (!info || (!show_all && !info->downloaded)) continue;
+        rows.push_back({alias_id, canonical, std::shared_ptr<const ModelInfo>(snapshot, info)});
     }
     return rows;
 }

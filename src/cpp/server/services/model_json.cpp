@@ -35,7 +35,7 @@ int64_t ModelJson::resolve_context_length(const std::string& model_id, const Mod
 }
 
 json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int depth,
-                       bool include_paths) const {
+                       bool include_paths, std::optional<int64_t> context_length_override) const {
     std::vector<std::string> public_components;
     public_components.reserve(info.components.size());
     for (const auto& component : info.components) {
@@ -98,7 +98,8 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
     }
 
     // OpenAI-compatible clients use context_length to set token limits.
-    const int64_t context_length = resolve_context_length(model_id, info);
+    const int64_t context_length = context_length_override
+        ? *context_length_override : resolve_context_length(model_id, info);
     if (context_length > 0) {
         model_json["context_length"] = context_length;
     }

@@ -1,5 +1,8 @@
 #include "lemon/model_manager.h"
+#include "lemon/router.h"
+#include "lemon/runtime_config.h"
 #include "lemon/server/api_route.h"
+#include "lemon/server/context_length.h"
 #include "lemon/server/model_json.h"
 #include "lemon/server/shared_args.h"
 
@@ -72,20 +75,20 @@ public:
         bool show_all = req.value(kShowAll, false);
         const bool include_paths = req.value(openai::models::kIncludePaths, false);
 
-        std::map<std::string, ModelInfo> models;
-        if (show_all) {
-            models = ctx_.model_manager->get_supported_models();
-        } else {
-            models = ctx_.model_manager->get_downloaded_models();
-        }
+        const auto rows = ctx_.model_manager->listing_rows(show_all);
+        const auto loaded = ctx_.router->get_all_loaded_models();
+        const RuntimeConfig config(ctx_.config->snapshot());
 
         json response;
         response["data"] = json::array();
         response["object"] = "list";
 
-        for (const auto& row : ctx_.model_manager->listing_rows(models)) {
+        for (const auto& row : rows) {
+            const auto context = resolve_snapshot_context_length(
+                ctx_.router, row.canonical_id, *row.info, loaded, config);
             response["data"].push_back(
-                ctx_.model_json->to_json(row.public_name, *row.info, 0, include_paths));
+                ctx_.model_json->to_json(row.public_name, *row.info, 0, include_paths,
+                                         context.tokens));
         }
 
         res.set_content(response.dump(), "application/json");
