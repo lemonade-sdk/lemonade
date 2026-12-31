@@ -174,6 +174,11 @@ namespace lemon::backends {
          *  tree or is not a directory in it. */
         static void keep_archive_subdir(const std::string& staging_dir, const std::string& subdir);
 
+        /** The SHA-256 backend_versions.json pins for a GitHub release asset, in lowercase hex, or "" for none. */
+        static std::string pinned_asset_sha256(const std::string& recipe, const std::string& backend,
+                                               const std::string& version, const std::string& repo,
+                                               const std::string& filename);
+
         /** Get the latest version number for the given recipe/backend */
         static std::string get_backend_version(const std::string& recipe, const std::string& backend);
 

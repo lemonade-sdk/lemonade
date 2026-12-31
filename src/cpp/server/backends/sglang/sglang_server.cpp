@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -16,9 +15,6 @@
 #ifdef __linux__
 #include <csignal>
 #include <sys/types.h>
-#ifdef __GLIBC__
-#include <gnu/libc-version.h>
-#endif
 #endif
 
 #include "lemon/backends/hf_cache_util.h"
@@ -49,10 +45,8 @@ namespace {
 
 constexpr const char* kTag = "SGLang";
 constexpr const char* kProfileEnv = "LEMONADE_SGLANG_ROCM_PROFILE";
-constexpr int kInstallSteps = 4;
 // A cold start compiles Triton kernels for the GPU, as vLLM does.
 constexpr long kStartupTimeoutSeconds = 1800;
-constexpr int kProbeTimeoutSeconds = 900;
 
 bool starts_with(const std::string& text, const std::string& prefix) {
     return text.compare(0, prefix.size(), prefix) == 0;
@@ -73,19 +67,6 @@ std::string local_profile_path() {
     std::error_code ec;
     const fs::path dir = local_wheel_dir();
     return fs::is_regular_file(dir / sglang::kLocalProfileFile, ec) ? path_to_utf8(dir) : "";
-}
-
-void require_glibc(const std::string& minimum) {
-    if (minimum.empty()) return;
-#ifdef __GLIBC__
-    const std::string host = gnu_get_libc_version();
-    if (!python_env::version_at_least(host, minimum)) {
-        throw std::runtime_error("This SGLang build needs glibc " + minimum + " or newer; the system has " +
-                                 host);
-    }
-#else
-    throw std::runtime_error("This SGLang build needs glibc " + minimum);
-#endif
 }
 
 python_env::Layout layout_for(const std::string& backend) {
@@ -121,7 +102,7 @@ std::string host_target() {
 }
 
 void report_ready(const DownloadProgressCallback& progress_cb) {
-    python_env::InstallProgress(progress_cb, kInstallSteps, 0).complete("sglang:rocm");
+    python_env::InstallProgress(progress_cb, python_env::kBuildSteps, 0).complete("sglang:rocm");
 }
 
 std::string registry_repo_id(const std::string& checkpoint) {
@@ -151,15 +132,7 @@ public:
     ~SGLangProcess() override { SGLangProcess::stop(); }
 
     std::string start(const ServerCommand& command) override {
-        try {
-            in_use_ = python_env::FileLock::try_acquire(env_dir_ / python_env::kInUseLock, false);
-        } catch (const std::runtime_error& e) {
-            throw ConfigurationException(e.what());
-        }
-        if (!in_use_) {
-            throw ConfigurationException("The SGLang environment " + path_to_utf8(env_dir_) +
-                                         " is being replaced; load the model again");
-        }
+        in_use_ = python_env::hold_env(kTag, env_dir_);
         const std::string token = random_token();
         instance_entry_ = std::string(kInstanceVar) + "=" + token;
         ServerCommand tagged = command;
@@ -252,7 +225,6 @@ void SGLangServer::install(const std::string& backend, bool force,
         throw std::runtime_error(choice.unavailable_reason);
     }
     const sglang::Profile& profile = *choice.profile;
-    require_glibc(profile.min_glibc);
     if (profile.local) {
         LOG(INFO, kTag) << "Installing local SGLang profile " << profile.label << std::endl;
     }
@@ -272,54 +244,27 @@ void SGLangServer::install(const std::string& backend, bool force,
                                      : "Fetching executable artifacts is disabled for sglang:rocm");
     }
 
-    const python_env::UvPin uv_pin = python_env::shipped_uv_pin();
-    const python_env::SharedTools tools = python_env::shared_tools();
-    python_env::InstallProgress progress(progress_cb, kInstallSteps,
-                                         python_env::download_bytes(profile.packages));
-    fs::path uv;
-
-    python_env::InstallSteps steps;
-    steps.create_env = [&](const fs::path& env_dir) {
-        uv = python_env::ensure_uv(tools, uv_pin, progress, 1, kTag);
-        const std::string file = "Python " + profile.python;
-        progress.step(2, file, 5);
-        python_env::create_venv(uv, tools, env_dir, profile.python, progress.heartbeat(2, file, 5),
-                                kTag);
+    python_env::EnvPlan plan;
+    plan.product = kTag;
+    plan.id = id;
+    plan.label = profile.label;
+    plan.python = profile.python;
+    plan.min_glibc = profile.min_glibc;
+    plan.packages = profile.packages;
+    plan.probe_script = sglang::probe_script();
+    plan.probe_env = [&](const fs::path& env_dir) {
+        return sglang::runtime_env(device.target, env_dir, device.env);
     };
-    steps.install_packages = [&](const fs::path& env_dir) {
-        const std::string file = std::to_string(profile.packages.size()) + " wheels for " + profile.label;
-        progress.step(3, file, 15);
-        python_env::install_wheels(uv, tools, env_dir, profile.packages,
-                                   progress.heartbeat(3, file, 15), kTag);
-    };
-    steps.validate = [&](const fs::path& env_dir) {
-        const std::string file = "Checking the SGLang environment";
-        progress.step(4, file, 90);
-        python_env::pip_check(uv, tools, env_dir, progress.heartbeat(4, file, 90), kTag);
-
-        const fs::path result = env_dir / "probe-result.txt";
-        python_env::run_step(python_env::env_python(env_dir),
-                             {"-I", "-c", sglang::probe_script(), path_to_utf8(result)},
-                             sglang::runtime_env(device.target, env_dir, device.env), env_dir,
-                             progress.heartbeat(4, file, 92), "SGLang environment probe", kTag,
-                             kProbeTimeoutSeconds);
-        std::optional<json> probe;
-        std::ifstream result_file(result);
-        for (std::string line; std::getline(result_file, line);) {
-            if (auto parsed = sglang::parse_probe_line(line)) probe = std::move(parsed);
-        }
-        if (!probe) {
-            throw std::runtime_error("SGLang environment probe wrote no result");
-        }
+    plan.check_probe = [&](const std::string& line) {
+        const auto probe = sglang::parse_probe_line(line);
+        if (!probe) throw std::runtime_error("SGLang environment probe wrote no result");
         sglang::check_probe(*probe, profile);
-        // The probe may exit between two heartbeats after a cancel.
-        progress.step(4, file, 99);
         return json{{"profile", profile.label}, {"local", profile.local}, {"probe", *probe}};
     };
 
-    const auto outcome = python_env::install_env(layout, id, force, steps);
-    LOG(INFO, kTag) << (outcome == python_env::InstallOutcome::Installed ? "Installed " : "Already installed: ")
-                    << id << std::endl;
+    python_env::InstallProgress progress(progress_cb, python_env::kBuildSteps,
+                                         python_env::download_bytes(profile.packages));
+    python_env::build_env(layout, plan, force, progress);
     progress.complete("sglang:rocm");
 }
 

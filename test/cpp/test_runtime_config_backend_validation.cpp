@@ -164,28 +164,13 @@ int main() {
     expect_accepted("thenoise", "rocm_bin", "builtin");
     expect_accepted("thenoise", "cuda_bin", "builtin");
 
-#if defined(__linux__) && defined(__x86_64__)
+#if (defined(__linux__) || defined(_WIN32)) && (defined(__x86_64__) || defined(_M_X64))
     try {
         const auto cuda = lemon::backends::TheNoiseServer::get_install_params("cuda", "test-tag");
-        if (cuda.repo == "lemonade-sdk/thenoise" &&
-            cuda.filename == "test-tag-cuda-x64.tar.gz") {
-            std::puts("[PASS] TheNoise CUDA uses the shared Linux release asset");
+        if (cuda.repo == "lemonade-sdk/thenoise" && cuda.filename == "thenoise-manifest.json") {
+            std::puts("[PASS] TheNoise CUDA installs from the release manifest");
         } else {
-            std::puts("[FAIL] TheNoise CUDA release asset name is incorrect");
-            ++failures;
-        }
-    } catch (const std::exception& e) {
-        std::printf("[FAIL] TheNoise CUDA install params failed: %s\n", e.what());
-        ++failures;
-    }
-#elif defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
-    try {
-        const auto cuda = lemon::backends::TheNoiseServer::get_install_params("cuda", "test-tag");
-        if (cuda.repo == "lemonade-sdk/thenoise" &&
-            cuda.filename == "test-tag-cuda-win-x64.zip") {
-            std::puts("[PASS] TheNoise CUDA uses the shared Windows release asset");
-        } else {
-            std::puts("[FAIL] TheNoise CUDA release asset name is incorrect");
+            std::puts("[FAIL] TheNoise CUDA does not name the release manifest");
             ++failures;
         }
     } catch (const std::exception& e) {

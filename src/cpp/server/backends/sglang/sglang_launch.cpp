@@ -417,36 +417,21 @@ EnvVars runtime_env(const std::string& target, const fs::path& env_dir, const En
         env.emplace_back("GPU_ARCHS", target);
     }
 
-    // `import aiter` runs rocminfo from PATH, falling back to ROCM_PATH and
-    // /opt/rocm, and the ROCm wheels resolve libraries through RUNPATH, which
-    // LD_LIBRARY_PATH overrides. Pin all of them to the environment's SDK.
-#ifdef _WIN32
-    constexpr const char* kPathSeparator = ";";
-#else
-    constexpr const char* kPathSeparator = ":";
-#endif
-    std::string path = utils::path_to_utf8(python_env::env_python(env_dir).parent_path());
-    if (const char* inherited = std::getenv("PATH"); inherited && *inherited) {
-        path += std::string(kPathSeparator) + inherited;
-    }
-    env.emplace_back("PATH", path);
-    env.emplace_back("LD_LIBRARY_PATH", "");
-    if (const auto core = python_env::rocm_sdk_core_root(env_dir)) {
-        env.emplace_back("ROCM_PATH", utils::path_to_utf8(*core));
-        env.emplace_back("ROCM_HOME", utils::path_to_utf8(*core));
-        if (target == "gfx1151") {
-            const auto site = core->parent_path();
-            for (const auto& sdk : {*core, site / "_rocm_sdk_device_gfx1151",
-                                    site / "_rocm_sdk_libraries"}) {
-                for (const auto& dir : {sdk / "amdgcn/bitcode", sdk / "lib/llvm/amdgcn/bitcode",
-                                        sdk / "lib/amdgcn/bitcode"}) {
-                    std::error_code ec;
-                    if (fs::is_regular_file(dir / "ocml.bc", ec) &&
-                        fs::is_regular_file(dir / "ockl.bc", ec) &&
-                        fs::is_regular_file(dir / "oclc_isa_version_1151.bc", ec)) {
-                        env.emplace_back("HIP_DEVICE_LIB_PATH", utils::path_to_utf8(dir));
-                        return env;
-                    }
+    // `import aiter` runs rocminfo, which must be the environment's own.
+    python_env::append_rocm_env(env, env_dir);
+    const auto core = python_env::rocm_sdk_core_root(env_dir);
+    if (core && target == "gfx1151") {
+        const auto site = core->parent_path();
+        for (const auto& sdk : {*core, site / "_rocm_sdk_device_gfx1151",
+                                site / "_rocm_sdk_libraries"}) {
+            for (const auto& dir : {sdk / "amdgcn/bitcode", sdk / "lib/llvm/amdgcn/bitcode",
+                                    sdk / "lib/amdgcn/bitcode"}) {
+                std::error_code ec;
+                if (fs::is_regular_file(dir / "ocml.bc", ec) &&
+                    fs::is_regular_file(dir / "ockl.bc", ec) &&
+                    fs::is_regular_file(dir / "oclc_isa_version_1151.bc", ec)) {
+                    env.emplace_back("HIP_DEVICE_LIB_PATH", utils::path_to_utf8(dir));
+                    return env;
                 }
             }
         }
