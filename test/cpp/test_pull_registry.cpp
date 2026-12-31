@@ -1090,6 +1090,356 @@ void test_search_is_a_source_answer() {
     check(threw, "search on a silent source throws instead of pretending");
 }
 
+
+const char* kInterruptedSha256 =
+    "ad7acc2eff398fb50bad67b56211a40a93616aa22c5e44367fed4158a23f8465";
+const char* kRepullSha256 =
+    "bf4c8915013561a662658cc7f8a91aba4cb37750acf690e8529ceda5f69cf5d9";
+
+nlohmann::json single_repo_definition(const std::string& repo_id) {
+    return {{"type", "llm"},
+            {"recipe", "llamacpp"},
+            {"checkpoints", {{"main", repo_id + ":model.gguf"}}}};
+}
+
+void add_repo_fixture(Fixture& fx, const std::string& repo_id, const std::string& snapshot,
+                      const std::map<std::string, std::string>& staged_files,
+                      const std::map<std::string, std::string>& digests) {
+    std::string flat = repo_id;
+    for (auto& c : flat) {
+        if (c == '/') c = '-';
+    }
+    std::vector<RegistryFile> files;
+    for (const auto& [name, bytes] : staged_files) {
+        stage(fx.stage / flat / name, bytes);
+        const auto digest = digests.find(name);
+        files.push_back(file(name, digest == digests.end() ? "" : digest->second));
+    }
+    fx.script[repo_id] = ScriptedRepo{snapshot, files};
+}
+
+void test_failed_first_pull_stays_uncommitted_until_retry() {
+    Fixture fx;
+    fx.stage = lemon::test::make_scratch_dir("pull_interrupted_stage");
+    const std::map<std::string, std::string> files = {
+        {"model.gguf", staged_gguf("interrupted")},
+        {"config.json", "{\"arch\":\"tiny\"}"},
+        {"tokenizer.model", "tok"},
+    };
+    add_repo_fixture(fx, "vendor/interrupted", "snap-int-1", files,
+                     {{"model.gguf", kInterruptedSha256}});
+    const fs::path staged_tokenizer = fx.stage / "vendor-interrupted" / "tokenizer.model";
+    const fs::path saved_tokenizer =
+        lemon::test::make_scratch_dir("pull_interrupted_saved") / "tokenizer.model";
+    fs::copy_file(staged_tokenizer, saved_tokenizer);
+    fs::remove(staged_tokenizer);
+
+    ModelManager mm = fx.make_manager();
+    const auto definition = single_repo_definition("vendor/interrupted");
+    bool threw = false;
+    try {
+        mm.download_model("user.Pull-Interrupted", definition, false, nullptr,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "a pull failing before activation throws");
+
+    const fs::path repo = repo_cache(mm, "vendor/interrupted");
+    const fs::path snapshot = repo / "snapshots" / "snap-int-1";
+    check(fs::exists(snapshot / "model.gguf"), "files fetched before the failure stay");
+    check(fs::exists(snapshot / ".download_manifest.json"),
+          "an interrupted first pull leaves its manifest");
+    check(!fs::exists(repo / "refs" / "main"), "an interrupted first pull writes no active ref");
+
+    mm.invalidate_models_cache();
+    ModelInfo interrupted = mm.get_model_info("user.Pull-Interrupted");
+    check(!interrupted.downloaded, "an uncommitted snapshot is not reported downloaded");
+    check(interrupted.resolved_path("main").empty(),
+          "an uncommitted snapshot resolves no GGUF");
+
+    // Corrupt the complete copy on disk: the retry must verify it against the manifest
+    // hash rather than trust the name, and reuse the untouched sibling.
+    const fs::path downloaded_model = snapshot / "model.gguf";
+    stage(downloaded_model, "GGUF" + std::string(2059, 'z'));
+    const fs::path untouched_config = snapshot / "config.json";
+    const auto config_mtime = fs::last_write_time(untouched_config);
+
+    fs::copy_file(saved_tokenizer, staged_tokenizer);
+    mm.download_model("user.Pull-Interrupted", nlohmann::json::object(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+
+    check(read_file(downloaded_model) == staged_gguf("interrupted"),
+          "retry re-downloads a file that fails hash verification");
+    check(fs::last_write_time(untouched_config) == config_mtime,
+          "retry reuses a file whose hash already verifies");
+    check(!fs::exists(snapshot / ".download_manifest.json"),
+          "a successful retry removes the manifest");
+    check(read_file(repo / "refs" / "main") == "snap-int-1",
+          "a successful retry activates the snapshot");
+
+    mm.invalidate_models_cache();
+    ModelInfo done = mm.get_model_info("user.Pull-Interrupted");
+    check(done.downloaded, "a successful retry updates the downloaded status");
+    check(fs::path(done.resolved_path("main")).filename() == "model.gguf",
+          "a successful retry resolves the GGUF");
+}
+
+void test_failed_repull_keeps_active_snapshot_downloaded() {
+    Fixture fx;
+    fx.stage = lemon::test::make_scratch_dir("pull_repull_stage");
+    const std::map<std::string, std::string> files = {
+        {"model.gguf", staged_gguf("repull")},
+        {"config.json", "{\"arch\":\"tiny\"}"},
+        {"tokenizer.model", "tok"},
+    };
+    add_repo_fixture(fx, "vendor/repull", "snap-repull-1", files,
+                     {{"model.gguf", kRepullSha256}});
+
+    ModelManager mm = fx.make_manager();
+    mm.download_model("user.Repull-Active", single_repo_definition("vendor/repull"), false,
+                      nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    mm.invalidate_models_cache();
+    check(mm.get_model_info("user.Repull-Active").downloaded, "the first pull activates the model");
+
+    const fs::path repo = repo_cache(mm, "vendor/repull");
+    const fs::path snapshot = repo / "snapshots" / "snap-repull-1";
+    const fs::path active_model = snapshot / "model.gguf";
+    const auto model_mtime = fs::last_write_time(active_model);
+    const fs::path staged_tokenizer = fx.stage / "vendor-repull" / "tokenizer.model";
+    const fs::path saved_tokenizer =
+        lemon::test::make_scratch_dir("pull_repull_saved") / "tokenizer.model";
+    fs::copy_file(staged_tokenizer, saved_tokenizer);
+    fs::remove(staged_tokenizer);
+
+    bool queried_during_repull = false;
+    bool downloaded_during_repull = true;
+    auto during_repull = [&](const auto&) -> bool {
+        if (!queried_during_repull) {
+            queried_during_repull = true;
+            downloaded_during_repull = mm.is_model_downloaded("user.Repull-Active");
+        }
+        return true;
+    };
+
+    bool threw = false;
+    try {
+        mm.download_model("user.Repull-Active", nlohmann::json::object(), false, during_repull,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "a failing re-pull of the active snapshot throws");
+    check(queried_during_repull && !downloaded_during_repull,
+          "another client sees the manifest and caches the model as not downloaded");
+    check(!fs::exists(snapshot / ".download_manifest.json"),
+          "the failed re-pull clears its manifest from the active snapshot");
+
+    ModelInfo active = mm.get_model_info("user.Repull-Active");
+    check(active.downloaded,
+          "a failed re-pull does not hide the already active model from the catalog");
+    check(fs::path(active.resolved_path("main")).filename() == "model.gguf",
+          "the active snapshot still resolves its GGUF while the retry manifest sits there");
+    check(read_file(repo / "refs" / "main") == "snap-repull-1",
+          "the active ref stays on the committed snapshot");
+
+    fs::copy_file(saved_tokenizer, staged_tokenizer);
+    mm.download_model("user.Repull-Active", nlohmann::json::object(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    check(fs::last_write_time(active_model) == model_mtime,
+          "the successful re-pull writes no bytes for the active model");
+    check(!fs::exists(snapshot / ".download_manifest.json"),
+          "the successful re-pull cleans up its manifest");
+    mm.invalidate_models_cache();
+    check(mm.get_model_info("user.Repull-Active").downloaded,
+          "the active model stays downloaded after the retry completes");
+}
+
+void test_failed_repull_keeps_manifest_when_shard_missing() {
+    Fixture fx;
+    fx.stage = lemon::test::make_scratch_dir("pull_shards_stage");
+    const std::string first_shard = "Q4_K_M/model-00001-of-00002.gguf";
+    const std::string second_shard = "Q4_K_M/model-00002-of-00002.gguf";
+    const std::map<std::string, std::string> files = {
+        {first_shard, staged_gguf("shard1")},
+        {second_shard, staged_gguf("shard2")},
+    };
+    add_repo_fixture(fx, "vendor/shards", "snap-shards-1", files,
+                     {{first_shard, "0c2cc15e39a6401f79cc491581af5e3c2efb8c39c5c7ae6c6a67f8e86b8269c6"},
+                      {second_shard, "169d897fe99d30e045d1f0c43c54c317721a9bb42ae940a459ae3a3b387f0e9e"}});
+    const auto definition = nlohmann::json{{"type", "llm"},
+                                           {"recipe", "llamacpp"},
+                                           {"checkpoints", {{"main", "vendor/shards:Q4_K_M"}}}};
+
+    ModelManager mm = fx.make_manager();
+    mm.download_model("user.Sharded-Active", definition, false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    mm.invalidate_models_cache();
+    check(mm.get_model_info("user.Sharded-Active").downloaded,
+          "the sharded variant pull activates the model");
+
+    const fs::path repo = repo_cache(mm, "vendor/shards");
+    const fs::path snapshot = repo / "snapshots" / "snap-shards-1";
+    const fs::path second = snapshot / second_shard;
+    stage(second, staged_gguf("corrupt"));
+    stage(fx.stage / "vendor-shards" / second_shard, staged_gguf("corrupt-upstream"));
+
+    bool threw = false;
+    try {
+        mm.download_model("user.Sharded-Active", nlohmann::json::object(), false, nullptr,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "a re-pull failing to replace a shard throws");
+    check(!fs::exists(second), "the mismatched shard is removed before the failure");
+    check(fs::exists(snapshot / ".download_manifest.json"),
+          "the manifest stays while a planned shard is missing");
+    check(!mm.is_model_downloaded("user.Sharded-Active"),
+          "a variant missing a later shard is not reported downloaded");
+}
+
+void test_failed_repull_keeps_manifest_when_support_file_missing() {
+    Fixture fx;
+    fx.stage = lemon::test::make_scratch_dir("pull_support_stage");
+    const std::map<std::string, std::string> files = {
+        {"model.gguf", staged_gguf("repull")},
+        {"tokenizer.json", "tok"},
+    };
+    add_repo_fixture(fx, "vendor/support", "snap-support-1", files,
+                     {{"model.gguf", kRepullSha256},
+                      {"tokenizer.json",
+                       "1a7674eb4ee78df7e1ac439a93c3fa8e3c945784d4dec9fd8e3011738b2f1d62"}});
+
+    ModelManager mm = fx.make_manager();
+    mm.download_model("user.Support-Active", single_repo_definition("vendor/support"), false,
+                      nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    mm.invalidate_models_cache();
+    check(mm.get_model_info("user.Support-Active").downloaded,
+          "the first pull activates the model with its support file");
+
+    const fs::path repo = repo_cache(mm, "vendor/support");
+    const fs::path snapshot = repo / "snapshots" / "snap-support-1";
+    stage(snapshot / "tokenizer.json", "corrupt");
+    stage(fx.stage / "vendor-support" / "tokenizer.json", "tampered");
+
+    bool threw = false;
+    try {
+        mm.download_model("user.Support-Active", nlohmann::json::object(), false, nullptr,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "a re-pull failing to replace a support file throws");
+    check(!fs::exists(snapshot / "tokenizer.json"),
+          "the mismatched support file is removed before the failure");
+    check(fs::exists(snapshot / ".download_manifest.json"),
+          "the manifest stays while a planned support file is missing");
+    check(!mm.is_model_downloaded("user.Support-Active"),
+          "a variant missing its support file is not reported downloaded");
+}
+
+void test_failed_repull_keeps_manifest_when_checkpoint_links_outside() {
+    Fixture fx;
+    fx.stage = lemon::test::make_scratch_dir("pull_link_stage");
+    add_repo_fixture(fx, "vendor/linked", "snap-linked-1",
+                     {{"model.gguf", staged_gguf("repull")}},
+                     {{"model.gguf", kRepullSha256}});
+
+    ModelManager mm = fx.make_manager();
+    mm.download_model("user.Linked-Active", single_repo_definition("vendor/linked"), false,
+                      nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    mm.invalidate_models_cache();
+    check(mm.get_model_info("user.Linked-Active").downloaded,
+          "the first pull activates the model before its checkpoint is relinked");
+
+    const fs::path snapshot = repo_cache(mm, "vendor/linked") / "snapshots" / "snap-linked-1";
+    const fs::path outside = fx.stage / "outside.gguf";
+    stage(outside, staged_gguf("repull"));
+    fs::remove(snapshot / "model.gguf");
+    std::error_code link_ec;
+    fs::create_symlink(outside, snapshot / "model.gguf", link_ec);
+    if (link_ec) {
+        std::cout << "[SKIP] symlink unavailable (" << link_ec.message() << ")" << std::endl;
+        return;
+    }
+
+    bool threw = false;
+    try {
+        mm.download_model("user.Linked-Active", nlohmann::json::object(), false, nullptr,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "a re-pull through a link outside the cache throws");
+    check(fs::exists(snapshot / ".download_manifest.json"),
+          "the manifest stays when a planned file links outside the cache");
+    check(!mm.is_model_downloaded("user.Linked-Active"),
+          "a checkpoint linked outside the cache is not reported downloaded");
+}
+
+enum class Interruption { ForeignWriter, ClientGone, TokenCancelled, InvalidGguf };
+
+void test_failed_repull_keeps_manifest_it_should_not_clear(Interruption kind) {
+    Fixture fx;
+    fx.stage = lemon::test::make_scratch_dir("pull_marker_stage");
+    add_repo_fixture(fx, "vendor/marker", "snap-marker-1",
+                     {{"model.gguf", staged_gguf("repull")}, {"tokenizer.model", "tok"}}, {});
+
+    ModelManager mm = fx.make_manager();
+    mm.download_model("user.Marker-Active", single_repo_definition("vendor/marker"), false,
+                      nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+
+    const fs::path snapshot = repo_cache(mm, "vendor/marker") / "snapshots" / "snap-marker-1";
+    const fs::path manifest = snapshot / ".download_manifest.json";
+    const std::string foreign = "{\"model_name\":\"another-writer\"}";
+    if (kind == Interruption::ForeignWriter || kind == Interruption::InvalidGguf) {
+        fs::remove(fx.stage / "vendor-marker" / "tokenizer.model");
+    }
+    bool reported = false;
+    bool token_cancelled = false;
+    lemon::utils::CancelToken token;
+    token.should_cancel = [&] { return token_cancelled; };
+    auto during_repull = [&](const auto& progress) -> bool {
+        // Past model.gguf's own check, so nothing re-downloads it.
+        if (kind == Interruption::InvalidGguf && progress.file == "tokenizer.model") {
+            stage(snapshot / "model.gguf", "<html>");
+        }
+        if (!reported) {
+            if (kind == Interruption::ForeignWriter) stage(manifest, foreign);
+            token_cancelled = kind == Interruption::TokenCancelled;
+        }
+        reported = true;
+        return kind != Interruption::ClientGone;
+    };
+
+    bool threw = false;
+    try {
+        mm.download_model("user.Marker-Active", nlohmann::json::object(), false, during_repull,
+                          token, /*allow_backend_args=*/true);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw && reported, "the interrupted re-pull throws after reporting progress");
+    switch (kind) {
+        case Interruption::ForeignWriter:
+            check(fs::exists(manifest) && read_file(manifest) == foreign,
+                  "a failed re-pull leaves another writer's manifest alone");
+            break;
+        case Interruption::ClientGone:
+            check(fs::exists(manifest), "a client cancel leaves the manifest without verifying");
+            break;
+        case Interruption::TokenCancelled:
+            check(fs::exists(manifest), "a token cancel leaves the manifest of a hashless plan");
+            break;
+        case Interruption::InvalidGguf:
+            check(fs::exists(manifest), "an invalid hashless GGUF keeps the manifest");
+            check(read_file(snapshot / "model.gguf") == "<html>",
+                  "the invalid GGUF is still in place");
+            break;
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1116,6 +1466,15 @@ int main() {
     test_pointer_collection_pull_requires_its_manifest(true);
     test_pointer_collection_pull_rejects_an_unavailable_manifest();
     test_search_is_a_source_answer();
+    test_failed_first_pull_stays_uncommitted_until_retry();
+    test_failed_repull_keeps_active_snapshot_downloaded();
+    test_failed_repull_keeps_manifest_when_shard_missing();
+    test_failed_repull_keeps_manifest_when_support_file_missing();
+    test_failed_repull_keeps_manifest_when_checkpoint_links_outside();
+    for (const auto kind : {Interruption::ForeignWriter, Interruption::ClientGone,
+                            Interruption::TokenCancelled, Interruption::InvalidGguf}) {
+        test_failed_repull_keeps_manifest_it_should_not_clear(kind);
+    }
 
     if (!g_failures.empty()) {
         std::cerr << g_failures.size() << " failure(s)" << std::endl;

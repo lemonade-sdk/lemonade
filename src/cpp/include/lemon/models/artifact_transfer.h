@@ -33,6 +33,10 @@ struct DownloadPlan {
 
 std::string path_from_file_url(const std::string& url);
 
+// Throws unless `name` stays inside `target_dir` or the repository's own blobs,
+// following a link already standing there.
+void require_safe_placement(const std::string& target_dir, const std::string& name);
+
 // Reads the manifest written by the registry download path.
 DownloadPlan download_plan_from_manifest(const nlohmann::json& manifest);
 

@@ -525,6 +525,138 @@ int main() {
         fs::remove_all(dir);
     }
 
+    // --- an unverified output beside a partial is recopied -------------------
+    {
+        const fs::path dir = make_temp_dir("local_unverified_partial");
+        const std::string content = "complete bytes of the local source";
+        write_file(dir / "source.bin", content);
+        write_file(dir / "cache" / "model.bin", "truncated");
+        write_file(dir / "cache" / "model.bin.partial", "stale partial");
+
+        std::vector<std::unique_ptr<FileTransfer>> local_transfers;
+        local_transfers.push_back(std::make_unique<LocalCopyFileTransfer>());
+        const ArtifactTransfer local_only(std::move(local_transfers));
+
+        DownloadPlan plan;
+        plan.download_path = lemon::utils::path_to_utf8(dir / "cache");
+        plan.files.push_back(DownloadFile{"model.bin", file_url(dir / "source.bin"),
+                                          content.size(), {}, {}, {}});
+        local_only.execute(plan, {}, nullptr, {});
+        check("an output without a digest and with a partial is recopied",
+              read_file(dir / "cache" / "model.bin") == content);
+        check("the stale partial is gone after the recopy",
+              !fs::exists(dir / "cache" / "model.bin.partial"));
+        fs::remove_all(dir);
+    }
+
+    // --- a local source that is also the output is never removed -------------
+    {
+        const fs::path dir = make_temp_dir("local_source_is_output");
+        const std::string content = "bytes that fail the stale digest";
+        write_file(dir / "source.bin", content);
+
+        std::vector<std::unique_ptr<FileTransfer>> local_transfers;
+        local_transfers.push_back(std::make_unique<LocalCopyFileTransfer>());
+        const ArtifactTransfer local_only(std::move(local_transfers));
+
+        DownloadPlan plan;
+        plan.download_path = lemon::utils::path_to_utf8(dir);
+        plan.files.push_back(DownloadFile{"source.bin", file_url(dir / "source.bin"),
+                                          content.size(), "sha256",
+                                          "0000000000000000000000000000000000000000000000000000000000000000",
+                                          {}});
+        bool threw = false;
+        try {
+            local_only.execute(plan, {}, nullptr, {});
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        check("a digest mismatch on the source path fails", threw);
+        check("the source stays intact when it is also the output",
+              fs::exists(dir / "source.bin") && read_file(dir / "source.bin") == content);
+        fs::remove_all(dir);
+    }
+
+    // --- an invalid same-file GGUF is rejected, not deleted ------------------
+    {
+        const fs::path dir = make_temp_dir("local_source_gguf");
+        const std::string content = "<html>not a gguf</html>";
+        write_file(dir / "source.gguf", content);
+
+        std::vector<std::unique_ptr<FileTransfer>> local_transfers;
+        local_transfers.push_back(std::make_unique<LocalCopyFileTransfer>());
+        const ArtifactTransfer local_only(std::move(local_transfers));
+
+        DownloadPlan plan;
+        plan.download_path = lemon::utils::path_to_utf8(dir);
+        plan.files.push_back(DownloadFile{"source.gguf", file_url(dir / "source.gguf"),
+                                          content.size(), {}, {}, {}});
+        bool threw = false;
+        try {
+            local_only.execute(plan, {}, nullptr, {});
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        check("an invalid same-file GGUF is rejected", threw);
+        check("an invalid same-file GGUF stays intact",
+              fs::exists(dir / "source.gguf") && read_file(dir / "source.gguf") == content);
+        fs::remove_all(dir);
+    }
+
+    // --- same-file source without a digest ignores a stale partial ----------
+    {
+        const fs::path dir = make_temp_dir("local_source_same_no_digest");
+        const std::string content = "the local source bytes";
+        write_file(dir / "source.bin", content);
+        write_file(dir / "source.bin.partial", "stale partial");
+
+        std::vector<std::unique_ptr<FileTransfer>> local_transfers;
+        local_transfers.push_back(std::make_unique<LocalCopyFileTransfer>());
+        const ArtifactTransfer local_only(std::move(local_transfers));
+
+        DownloadPlan plan;
+        plan.download_path = lemon::utils::path_to_utf8(dir);
+        plan.files.push_back(DownloadFile{"source.bin", file_url(dir / "source.bin"),
+                                          content.size(), {}, {}, {}});
+        bool threw = false;
+        try {
+            local_only.execute(plan, {}, nullptr, {});
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        check("a same-file source without a digest succeeds", !threw);
+        check("a same-file source without a digest removes the stale partial",
+              !fs::exists(dir / "source.bin.partial") && read_file(dir / "source.bin") == content);
+        fs::remove_all(dir);
+    }
+
+    // --- a verification error does not delete the existing output ------------
+    {
+        const fs::path dir = make_temp_dir("local_source_unsupported_digest");
+        const std::string content = "an existing output the verifier cannot check";
+        write_file(dir / "source.bin", content);
+        write_file(dir / "model.bin", content);
+
+        std::vector<std::unique_ptr<FileTransfer>> local_transfers;
+        local_transfers.push_back(std::make_unique<LocalCopyFileTransfer>());
+        const ArtifactTransfer local_only(std::move(local_transfers));
+
+        DownloadPlan plan;
+        plan.download_path = lemon::utils::path_to_utf8(dir);
+        plan.files.push_back(DownloadFile{"model.bin", file_url(dir / "source.bin"),
+                                          content.size(), "md5", "0123456789abcdef", {}});
+        bool threw = false;
+        try {
+            local_only.execute(plan, {}, nullptr, {});
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        check("an unsupported digest algorithm fails the transfer", threw);
+        check("an unsupported digest algorithm keeps the existing output",
+              fs::exists(dir / "model.bin") && read_file(dir / "model.bin") == content);
+        fs::remove_all(dir);
+    }
+
     // --- a planned name stays inside its directory ---------------------------
     {
         const fs::path dir = make_temp_dir("placement");
