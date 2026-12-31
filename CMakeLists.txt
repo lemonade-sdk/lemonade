@@ -245,6 +245,7 @@ set(LEMON_BACKENDS
     "trellis|trellis"
     "openmoss|openmoss"
     "sglang|sglang"
+    "adapter|adapter"
 )
 
 # ============================================================
@@ -2888,6 +2889,37 @@ if(BUILD_TESTING AND EXISTS "${_BACKEND_MODE_CONTRACT_TEST_SRC}")
 
     include(CTest)
     add_cpp_ci_test(BackendModeContractTest CI ON COMMAND test_backend_mode_contract)
+endif()
+
+# The adapter backend's spec rules: pure functions, so each test links only them.
+set(_ADAPTER_SPEC_TEST_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/adapter_spec"
+)
+if(BUILD_TESTING AND EXISTS "${_ADAPTER_SPEC_TEST_DIR}")
+    include(CTest)
+    foreach(_case
+        argv
+        budget
+        check_spec
+        choose_device
+        device_values
+        env
+        memory_report
+        memory_telemetry
+        ready_state
+    )
+        add_executable(test_adapter_spec_${_case}
+            test/cpp/adapter_spec/test_${_case}.cpp
+            src/cpp/server/backends/adapter/adapter_spec.cpp
+        )
+        target_include_directories(test_adapter_spec_${_case} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/adapter
+        )
+        target_link_libraries(test_adapter_spec_${_case} PRIVATE
+            nlohmann_json::nlohmann_json
+        )
+        add_cpp_ci_test(AdapterSpecTest_${_case} CI ON COMMAND test_adapter_spec_${_case})
+    endforeach()
 endif()
 
 # The container backends spec's Command Contract and setup checks, against a fake
