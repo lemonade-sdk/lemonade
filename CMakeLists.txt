@@ -4421,6 +4421,13 @@ if(BUILD_TESTING AND EXISTS "${_OLLAMA_OUTPUT_TEST_SRC}")
     add_cpp_ci_test(OllamaOutputTest CI ON COMMAND test_ollama_output)
 endif()
 
+set(_OLLAMA_OPTIONS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_ollama_options.cpp")
+if(BUILD_TESTING AND EXISTS "${_OLLAMA_OPTIONS_TEST_SRC}")
+    add_executable(test_ollama_options test/cpp/test_ollama_options.cpp)
+    target_link_libraries(test_ollama_options PRIVATE lemonade-server-core)
+    add_cpp_ci_test(OllamaOptionsTest CI ON COMMAND test_ollama_options)
+endif()
+
 set(_OLLAMA_GENERATE_CHUNK_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_ollama_generate_chunk.cpp")
 if(BUILD_TESTING AND EXISTS "${_OLLAMA_GENERATE_CHUNK_TEST_SRC}")
     add_executable(test_ollama_generate_chunk test/cpp/test_ollama_generate_chunk.cpp)

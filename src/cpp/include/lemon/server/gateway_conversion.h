@@ -50,9 +50,13 @@ nlohmann::ordered_json ollama_details_schema();
 nlohmann::json ollama_generate_chunk(const nlohmann::json& openai_chunk, const std::string& model);
 
 // Copies Ollama sampling options, from the request's options argument or its top level, to
-// OpenAI names.
+// OpenAI names. repeat_penalty is left out for cloud models: it is not an OpenAI parameter, and
+// strict providers reject the whole request over an unknown one.
 void map_ollama_options(const nlohmann::json& options, const nlohmann::json& ollama_request,
-                        nlohmann::json& openai_request);
+                        bool cloud_model, nlohmann::json& openai_request);
+
+// False when name is not in the registry.
+bool is_cloud_model(ModelManager& model_manager, const std::string& name);
 
 // OpenAI response_format for Ollama's format: "json" or a JSON schema. Null when format
 // constrains nothing.
