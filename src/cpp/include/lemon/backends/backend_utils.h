@@ -382,6 +382,8 @@ namespace lemon::backends {
          */
         static std::string get_bin_config_value(const std::string& recipe, const std::string& backend);
 
+        static bool may_use_unpinned_build(const std::string& recipe);
+
         /**
          * Build the (config_section, bin_key) pair used to look up a *_bin value
          * for a (recipe, backend). Handles the rocm channel collapse and the

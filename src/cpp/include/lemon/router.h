@@ -249,6 +249,7 @@ public:
     bool is_model_loaded(const std::string& model_name) const;
 
     RecipeOptions get_model_recipe_options(const std::string& model_name) const;
+    std::string get_model_main_path(const std::string& model_name) const;
 
     struct RunningAutoContext {
         int64_t tokens = 0;

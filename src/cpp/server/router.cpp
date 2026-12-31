@@ -1297,7 +1297,8 @@ void Router::load_model(const std::string& model_name,
         std::unique_ptr<WrappedServer> new_server = create_backend_server(model_info);
 
         // Set model metadata
-        new_server->set_model_metadata(canonical_model_name, model_info.checkpoint(), model_type, device_type, effective_options);
+        new_server->set_model_metadata(canonical_model_name, model_info.checkpoint(), model_type,
+                                       device_type, effective_options, model_info.resolved_path());
         new_server->set_ctx_size_auto(ctx_size_auto);
         new_server->set_residency_class(requested_residency_class);
         new_server->set_pinned(final_pinned);
@@ -1445,7 +1446,8 @@ void Router::load_model(const std::string& model_name,
 
             // Create new server for retry
             std::unique_ptr<WrappedServer> retry_server = create_backend_server(model_info);
-            retry_server->set_model_metadata(canonical_model_name, model_info.checkpoint(), model_type, device_type, effective_options);
+            retry_server->set_model_metadata(canonical_model_name, model_info.checkpoint(), model_type,
+                                             device_type, effective_options, model_info.resolved_path());
             retry_server->set_ctx_size_auto(ctx_size_auto);
             retry_server->set_residency_class(requested_residency_class);
             retry_server->set_pinned(final_pinned);
@@ -1900,6 +1902,12 @@ RecipeOptions Router::get_model_recipe_options(const std::string& model_name) co
     auto* server = find_server_by_model_name(resolve_model_name(model_name));
     if (server && server->is_backend_alive()) return server->get_recipe_options();
     return RecipeOptions();
+}
+
+std::string Router::get_model_main_path(const std::string& model_name) const {
+    std::lock_guard<std::mutex> lock(load_mutex_);
+    auto* server = find_server_by_model_name(resolve_model_name(model_name));
+    return server ? server->get_main_path() : "";
 }
 
 ModelType Router::get_model_type(const std::string& model_name) const {

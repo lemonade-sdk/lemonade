@@ -4,6 +4,7 @@
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "../system_info_utils.h"
+#include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/backend_registry.h"  // spec_for() — descriptor->install spec, no server includes
 #include "lemon/backends/backend_source.h"
 #include "lemon/models/download_progress.h"
@@ -29,6 +30,7 @@
 #include <mutex>
 #include <optional>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <lemon/utils/aixlog.hpp>
@@ -652,6 +654,29 @@ namespace lemon::backends {
         auto* cfg = lemon::RuntimeConfig::global();
         if (!cfg) return "";
         return cfg->backend_string(section, bin_key);
+    }
+
+    bool BackendUtils::may_use_unpinned_build(const std::string& recipe) {
+        const auto* desc = descriptor_for(recipe);
+        if (!desc) return false;
+        std::set<std::string> variants(desc->bin_variants.begin(), desc->bin_variants.end());
+        for (const auto& row : desc->support) variants.insert(row.backend);
+        for (const auto& variant : variants) {
+            const std::string value = get_bin_config_value(recipe, variant);
+            if (!value.empty() && value != "builtin") return true;
+        }
+
+        auto* cfg = lemon::RuntimeConfig::global();
+        if (cfg && cfg->backend_string(RuntimeConfig::recipe_to_config_section(recipe),
+                                       "backend") == "system") {
+            return true;
+        }
+#ifdef __linux__
+        return variants.count("system") > 0 &&
+               !utils::find_executable_in_path(desc->binary).empty();
+#else
+        return false;
+#endif
     }
 
     std::string BackendUtils::find_executable_in_install_dir(const std::string& install_dir, const std::string& binary_name) {

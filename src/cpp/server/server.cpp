@@ -218,6 +218,9 @@ Server::Server(std::shared_ptr<RuntimeConfig> config,
     };
     manager_config.default_pull_source = [this]() { return wait_for_default_model_source(); };
     manager_config.model_catalogs = [this]() { return config_->model_catalogs(); };
+    manager_config.llamacpp_is_local_build = []() {
+        return backends::BackendUtils::may_use_unpinned_build("llamacpp");
+    };
     model_manager_ = std::make_unique<ModelManager>(std::move(manager_config));
 
     backend_manager_ = std::make_unique<BackendManager>();

@@ -70,6 +70,13 @@ def architectures_from_sources(sources: dict[str, str]) -> list[str]:
     return sorted(names_from_sources(ARCHITECTURE_RE, sources) - EXCLUDED_ARCHITECTURES)
 
 
+def architectures_from_any_source(sources: dict[str, str]) -> list[str]:
+    names = {
+        name for source in sources.values() for name in ARCHITECTURE_RE.findall(source)
+    }
+    return sorted(names - EXCLUDED_ARCHITECTURES)
+
+
 def decision_types_from_sources(sources: dict[str, str]) -> list[str]:
     return sorted(names_from_sources(DECISION_TYPE_RE, sources))
 
@@ -161,6 +168,11 @@ def render(configured_refs: list[str], sources: dict[str, str]) -> str:
         "architecture",
         architectures,
     )
+    any_architecture_check = render_allowlist(
+        "llamacpp_architecture_is_supported_by_any_backend",
+        "architecture",
+        architectures_from_any_source(sources),
+    )
     decision_check = render_allowlist(
         "llamacpp_decision_type_is_supported_by_all_backends",
         "decision_type",
@@ -183,6 +195,8 @@ def render(configured_refs: list[str], sources: dict[str, str]) -> str:
 namespace lemon {{
 
 {architecture_check}
+
+{any_architecture_check}
 
 {decision_check}
 

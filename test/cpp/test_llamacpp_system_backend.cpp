@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include <lemon/backends/backend_utils.h>
 #include <lemon/config_file.h>
 #include <lemon/runtime_config.h>
 #include <lemon/system_info.h>
@@ -227,6 +228,43 @@ int main() {
     path_env.set(empty_bin.string());
     check(lemon::utils::find_executable_in_path("llama-server").empty(),
           "reports llama-server absent when PATH has no executable");
+
+    {
+        ScopedEnvVar vulkan_env("LEMONADE_LLAMACPP_VULKAN_BIN");
+        ScopedEnvVar rocm_env("LEMONADE_LLAMACPP_ROCM_BIN");
+        ScopedEnvVar cuda_env("LEMONADE_LLAMACPP_CUDA_BIN");
+        ScopedEnvVar cpu_env("LEMONADE_LLAMACPP_CPU_BIN");
+        ScopedEnvVar metal_env("LEMONADE_LLAMACPP_METAL_BIN");
+        for (const auto* env : {&vulkan_env, &rocm_env, &cuda_env, &cpu_env, &metal_env}) {
+            env->clear();
+        }
+        const auto unpinned = [](const json& overrides) {
+            json llamacpp = {{"backend", "auto"},      {"prefer_system", false},
+                             {"vulkan_bin", "builtin"}, {"rocm_bin", "builtin"},
+                             {"cuda_bin", "builtin"},   {"cpu_bin", "builtin"}};
+            llamacpp.update(overrides);
+            lemon::RuntimeConfig config(json{{"llamacpp", llamacpp}});
+            ScopedRuntimeConfig scoped(&config);
+            return lemon::backends::BackendUtils::may_use_unpinned_build("llamacpp");
+        };
+        check(!unpinned(json::object()), "builtin binaries are pinned builds");
+        check(unpinned({{"backend", "system"}}), "system backend is an unpinned build");
+        check(unpinned({{"rocm_bin", "/opt/llama.cpp/bin"}}), "custom binary path is an unpinned build");
+        check(unpinned({{"cpu_bin", "latest"}}), "latest release is an unpinned build");
+        check(unpinned({{"metal_bin", "/opt/llama.cpp/bin"}}),
+              "custom binary of a backend without a default setting is an unpinned build");
+        check(!unpinned({{"prefer_system", true}}),
+              "prefer_system without a llama-server on PATH stays pinned");
+        path_env.set(system_bin.string());
+        check(unpinned({{"backend", "vulkan"}}),
+              "llama-server on PATH counts, since one model can select the system backend");
+        path_env.set(empty_bin.string());
+        for (const auto* env : {&vulkan_env, &metal_env}) {
+            env->set("/opt/llama.cpp/bin");
+            check(unpinned(json::object()), "binary set in the environment is an unpinned build");
+            env->clear();
+        }
+    }
 
     // Validate the user-provided HIP override without requiring /sys/class/kfd
     // or relying on whichever libraries happen to be installed on the CI host.

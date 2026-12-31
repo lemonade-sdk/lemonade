@@ -7101,8 +7101,8 @@ class EndpointTests(ServerTestBase):
             self.assertNotIn("unsafe", self._catalog_sources())
             print("[OK] a plaintext catalog url costs the setting")
 
-    def _write_stub_gguf_file(self, path):
-        """Write a tiny valid-enough GGUF file at an exact path."""
+    def _write_stub_gguf_file(self, path, architecture="llama"):
+        """Write a tiny GGUF file declaring `architecture` at an exact path."""
         import struct
 
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -7110,15 +7110,31 @@ class EndpointTests(ServerTestBase):
             f.write(b"GGUF")
             f.write(struct.pack("<I", 3))  # version
             f.write(struct.pack("<Q", 0))  # tensor_count
-            f.write(struct.pack("<Q", 0))  # kv_count
+            f.write(struct.pack("<Q", 1))  # kv_count
+            key = b"general.architecture"
+            f.write(struct.pack("<Q", len(key)))
+            f.write(key)
+            f.write(struct.pack("<I", 8))  # value type: string
+            value = architecture.encode()
+            f.write(struct.pack("<Q", len(value)))
+            f.write(value)
 
     @contextlib.contextmanager
-    def _extra_models_dir(self, ggufs=(), gguf_sizes=None, refs=None, other_files=()):
+    def _extra_models_dir(
+        self,
+        ggufs=(),
+        gguf_sizes=None,
+        refs=None,
+        other_files=(),
+        architecture="llama",
+    ):
         """Serve a fresh extra_models_dir holding stub GGUFs, optional other
         files, and refs/main entries. Then restore the previous setting."""
         extra_dir = tempfile.mkdtemp(prefix=f"lemon_{self._testMethodName}_")
         for relative in ggufs:
-            self._write_stub_gguf_file(os.path.join(extra_dir, *relative.split("/")))
+            self._write_stub_gguf_file(
+                os.path.join(extra_dir, *relative.split("/")), architecture
+            )
         for relative in other_files:
             path = os.path.join(extra_dir, *relative.split("/"))
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -7895,7 +7911,8 @@ class EndpointTests(ServerTestBase):
             self.assertEqual(response.status_code, 200, response.text)
 
     def test_021ylc_incomplete_flux_gguf_stays_visible(self):
-        """A FLUX image registration without its encoder must not claim its GGUF."""
+        """A FLUX image registration without its encoder must not claim its GGUF.
+        With a real FLUX header llama.cpp cannot run it, so it is not listed."""
         name = "Flux-2-Klein-9B-GGUF"
         catalog = self._listed_models()
         if name not in catalog or catalog[name]["downloaded"]:
@@ -7913,6 +7930,40 @@ class EndpointTests(ServerTestBase):
             self.assertExtraModelsListed(
                 extra_dir, {"FLUX.2-klein-9B-GGUF": f"{snap}/"}
             )
+
+        with self._extra_models_dir(
+            ggufs=[f"{snap}/{main_file}"], refs={repo: "active"}, architecture="flux"
+        ) as extra_dir:
+            self.assertFalse(self._get_model(name)["downloaded"])
+            self.assertExtraModelsListed(extra_dir, {})
+
+    def test_021yla_llamacpp_backend_change_announces_the_model_list(self):
+        """The backend decides which imported GGUFs are listed, so changing it
+        raises models_generation before any client asks for the list."""
+
+        def generation():
+            response = requests.get(f"{self.base_url}/health", timeout=TIMEOUT_DEFAULT)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["models_generation"]
+
+        config = requests.get(
+            f"http://localhost:{PORT}/internal/config",
+            headers=_auth_headers(),
+            timeout=TIMEOUT_DEFAULT,
+        ).json()
+        current = config["llamacpp"]["backend"]
+        other = "metal" if platform.system() == "Darwin" else "cpu"
+        if current == other:
+            other = "auto"
+
+        with self._extra_models_dir(ggufs=["Announced.gguf"]):
+            self._listed_models()
+            before = generation()
+            self._set_config_key("llamacpp", {"backend": other})
+            try:
+                self.assertGreater(generation(), before)
+            finally:
+                self._set_config_key("llamacpp", {"backend": current})
 
     def test_021ym_registered_shards_and_unrelated_quantization(self):
         """Every registered shard stays out of extra.*, other variants remain."""

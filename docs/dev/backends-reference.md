@@ -295,6 +295,20 @@ visible to that HIP runtime.
 
 ## Implementation notes
 
+### Imported models (`extra_models_dir`)
+
+`ScanCatalog` leaves out GGUFs whose `general.architecture` no shipped llama.cpp build knows. It uses `llamacpp_architecture_is_supported_by_any_backend`, the union over the pinned builds, because a model can be loaded on any of them; model search keeps using the intersection. When the operator's own llama.cpp build may be in use, files under `chat/`, `embeddings/` and `reranking/` are not checked and stay listed; see [Imported models](../guide/configuration/custom-models.md#imported-models-extra_models_dir). Container backends are pinned by image digest, so their architectures are not in either list.
+
+Names are assigned before anything is left out: a skipped model still reserves the id it would have had, so the ids of the other models do not change. A folder or category alias goes to the first model that is listed, and only if nothing else has taken the name: a root-level `embeddings.gguf` takes `embeddings` before the `embeddings/` category can.
+
+`read_gguf_architecture()` reads only the architecture key. The scan runs over files nobody has vetted, so the function refuses an architecture longer than 128 bytes, allocates nothing else from a length stored in the file, and gives up after 32 MiB of keys and strings. A file it gives up on stays in the list, because the load error says more than a missing entry.
+
+`BackendUtils::may_use_unpinned_build()` decides whether the operator's own llama.cpp build may be in use. A `llama-server` on the `PATH` is enough, whatever the global backend is, because a model can select `system` for itself and has to be listed first. Changing `llamacpp.backend` or a `llamacpp.*_bin` key scans again and raises `models_generation`, so clients with an open model list fetch it again.
+
+A folder that cannot be split into variants is one model, which runs the first file that is not left out. A new scan can therefore put another file behind the same id. When a `*_bin` change reloads models, `ConfigEffects` compares the file each imported model was loaded from with the one its id stands for now, and leaves the model unloaded if they differ.
+
+An `mmproj` file directly in a category folder is attached only when a single model sits directly in that folder. Models left out of the list count, because the `mmproj` may belong to one of them; models in subfolders do not.
+
 ### ACE-Step (`acestep`)
 
 `ace-server` exposes an asynchronous job API: `POST /lm` or `POST /synth` returns a job id immediately, `GET /job?id=N` polls the status, and `GET /job?id=N&result=1` fetches the finished result. `AceStepServer::run_job` wraps this submit/poll/fetch cycle with a ceiling of roughly 20 minutes per stage at a 1-second poll cadence. Synth results arrive as `multipart/mixed` (an audio part plus a latent part); Lemonade extracts the first audio part.

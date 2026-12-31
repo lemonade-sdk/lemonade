@@ -93,6 +93,19 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
         // Recipe defaults (e.g. default_backend) are derived from these settings, so
         // drop the memoized recipes so the next /system-info recomputes them.
         SystemInfoCache::invalidate_recipes();
+        bool scan_rule_changed = false;
+        if (key == "llamacpp") {
+            for (const auto& [sub_key, sub_value] : value.items()) {
+                (void)sub_value;
+                if (sub_key == "backend" ||
+                    (sub_key.size() >= 4 &&
+                     sub_key.compare(sub_key.size() - 4, 4, "_bin") == 0)) {
+                    ctx_.model_manager->invalidate_models_cache();
+                    scan_rule_changed = true;
+                    break;
+                }
+            }
+        }
         if (key == "flm" && value.contains("runtime")) {
             for (const auto& model : ctx_.router->get_all_loaded_models()) {
                 if (model.value("recipe", "") != "flm") continue;
@@ -115,6 +128,7 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
                                  sub_value.is_string() ? sub_value.get<std::string>() : "");
             }
         }
+        if (scan_rule_changed) ctx_.model_manager->notify_models_changed();
     }
 }
 
@@ -148,6 +162,7 @@ void ConfigEffects::apply_bin_change(const std::string& section,
     struct Saved {
         std::string name;
         RecipeOptions opts;
+        std::string main_path;
     };
     std::vector<Saved> previously_loaded;
     auto loaded = router.get_all_loaded_models();
@@ -161,7 +176,8 @@ void ConfigEffects::apply_bin_change(const std::string& section,
         if (!mb.empty() && mb != backend) continue;
         std::string name = m.value("model_name", "");
         if (name.empty()) continue;
-        previously_loaded.push_back({name, router.get_model_recipe_options(name)});
+        previously_loaded.push_back({name, router.get_model_recipe_options(name),
+                                     router.get_model_main_path(name)});
     }
 
     for (const auto& s : previously_loaded) {
@@ -190,6 +206,13 @@ void ConfigEffects::apply_bin_change(const std::string& section,
     for (const auto& s : previously_loaded) {
         try {
             auto info = ctx_.model_manager->get_model_info(s.name);
+            if (info.source == "extra_models_dir" &&
+                info.resolved_path() != s.main_path) {
+                LOG(WARNING, "Server") << "Not reloading " << s.name << ": its name now stands for "
+                                       << info.resolved_path() << " instead of " << s.main_path
+                                       << std::endl;
+                continue;
+            }
             router.load_model(s.name, info, s.opts, true);
             LOG(INFO, "Server") << "Reloaded " << s.name << " on new "
                                 << recipe << ":" << backend << " binary" << std::endl;
