@@ -198,10 +198,38 @@ std::string ContainerProcess::start(const ServerCommand& command) {
     throw std::runtime_error(name_ + " got no address on its network");
 }
 
+ServerPresence container_presence(const std::string& name, const utils::ContainerStatus& status) {
+    using State = utils::ContainerStatus::State;
+    switch (status.state) {
+        case State::Running:
+            return {ServerPresence::State::Present, "container " + name + " is running"};
+        case State::Stopped:
+            return {ServerPresence::State::Gone, "container " + name + " is " + status.detail};
+        case State::Missing:
+            return {ServerPresence::State::Gone, "container " + name + " no longer exists"};
+        case State::Unknown:
+        default:
+            return {ServerPresence::State::Unknown,
+                    "the container tool cannot report on " + name + ": " + status.detail};
+    }
+}
+
+std::function<ServerPresence()> ContainerProcess::presence_probe() const {
+    if (name_.empty()) return {};
+    return [name = name_]() { return container_presence(name, ContainerManager::global().status(name)); };
+}
+
 void ContainerProcess::stop() {
     if (!name_.empty()) {
         const bool client_running = running();
-        ContainerManager::global().stop(name_);
+        try {
+            ContainerManager::global().stop(name_);
+        } catch (const std::exception& e) {
+            LOG(WARNING, "ContainerProcess") << "Failed to clean up " << name_ << ": "
+                                             << e.what() << std::endl;
+        } catch (...) {
+            LOG(WARNING, "ContainerProcess") << "Failed to clean up " << name_ << std::endl;
+        }
         name_.clear();
         if (client_running && ProcessManager::wait_for_exit(handle_, kClientExitSeconds) != -1) {
             handle_ = {nullptr, 0};
