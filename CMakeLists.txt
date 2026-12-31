@@ -4102,6 +4102,34 @@ if(BUILD_TESTING AND EXISTS "${_CONFIG_DEFAULT_SOURCE_TEST_SRC}")
     add_cpp_ci_test(ConfigDefaultSourceTest CI ON COMMAND test_config_default_source)
 endif()
 
+set(_RUNTIME_CONFIG_MISSING_KEYS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_runtime_config_missing_keys.cpp")
+if(BUILD_TESTING AND EXISTS "${_RUNTIME_CONFIG_MISSING_KEYS_TEST_SRC}")
+    add_executable(test_runtime_config_missing_keys test/cpp/test_runtime_config_missing_keys.cpp)
+    target_link_libraries(test_runtime_config_missing_keys PRIVATE lemonade-server-core)
+    add_dependencies(test_runtime_config_missing_keys copy_resources)
+    get_property(_runtime_config_test_is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(_runtime_config_test_is_multi_config)
+        set(_runtime_config_test_resource_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/resources")
+        set(_runtime_config_test_resource_stamp
+            "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/test_runtime_config_missing_keys_resources.stamp")
+        add_custom_command(
+            OUTPUT "${_runtime_config_test_resource_stamp}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_BINARY_DIR}/resources"
+                "${_runtime_config_test_resource_dir}"
+            COMMAND ${CMAKE_COMMAND} -E touch "${_runtime_config_test_resource_stamp}"
+            DEPENDS copy_resources ${RESOURCE_FILES} ${TOOL_DEFINITIONS_SRC} ${API_DOC_FILES}
+            COMMENT "Copying resources to test_runtime_config_missing_keys output directory"
+        )
+        add_custom_target(test_runtime_config_missing_keys_resources
+            DEPENDS "${_runtime_config_test_resource_stamp}"
+        )
+        add_dependencies(test_runtime_config_missing_keys test_runtime_config_missing_keys_resources)
+    endif()
+    add_cpp_ci_test(RuntimeConfigMissingKeysTest CI ON COMMAND test_runtime_config_missing_keys)
+endif()
+
 set(_BACKEND_SOURCE_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_backend_source.cpp")
 if(BUILD_TESTING AND EXISTS "${_BACKEND_SOURCE_TEST_SRC}")
     add_executable(test_backend_source test/cpp/test_backend_source.cpp)

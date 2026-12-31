@@ -354,7 +354,7 @@ int RuntimeConfig::port() const {
     if (port_override_.has_value()) {
         return *port_override_;
     }
-    return config_["port"].get<int>();
+    return config_.value("port", 13305);
 }
 
 void RuntimeConfig::set_port_override(std::optional<int> override_val) {
@@ -367,7 +367,7 @@ std::string RuntimeConfig::host() const {
     if (host_override_.has_value()) {
         return *host_override_;
     }
-    return config_["host"].get<std::string>();
+    return config_.value("host", std::string("localhost"));
 }
 
 void RuntimeConfig::set_host_override(std::optional<std::string> override_val) {
@@ -377,7 +377,7 @@ void RuntimeConfig::set_host_override(std::optional<std::string> override_val) {
 
 int RuntimeConfig::websocket_port() const {
     std::shared_lock lock(mutex_);
-    const auto& val = config_["websocket_port"];
+    const json val = config_.value("websocket_port", json("auto"));
     if (val.is_string() && val.get<std::string>() == "auto") {
         return 0;  // OS auto-assign
     }
@@ -386,7 +386,7 @@ int RuntimeConfig::websocket_port() const {
 
 std::string RuntimeConfig::log_level() const {
     std::shared_lock lock(mutex_);
-    return config_["log_level"].get<std::string>();
+    return config_.value("log_level", std::string("info"));
 }
 
 std::string RuntimeConfig::log_file() const {
@@ -436,7 +436,7 @@ void RuntimeConfig::set_log_max_files_override(std::optional<int> override_val) 
 
 std::string RuntimeConfig::extra_models_dir() const {
     std::shared_lock lock(mutex_);
-    return config_["extra_models_dir"].get<std::string>();
+    return config_.value("extra_models_dir", std::string());
 }
 
 json RuntimeConfig::model_catalogs() const {
@@ -489,7 +489,7 @@ long RuntimeConfig::inference_io_idle_timeout_seconds() const {
 
 int RuntimeConfig::max_loaded_models() const {
     std::shared_lock lock(mutex_);
-    return config_["max_loaded_models"].get<int>();
+    return config_.value("max_loaded_models", 1);
 }
 
 int64_t RuntimeConfig::download_rate_limit_bytes_per_second() const {
@@ -525,12 +525,12 @@ std::string RuntimeConfig::allowed_origins() const {
 
 std::string RuntimeConfig::models_dir() const {
     std::shared_lock lock(mutex_);
-    return config_["models_dir"].get<std::string>();
+    return config_.value("models_dir", std::string("auto"));
 }
 
 int RuntimeConfig::ctx_size() const {
     std::shared_lock lock(mutex_);
-    return config_["ctx_size"].get<int>();
+    return config_.value("ctx_size", -1);
 }
 
 bool RuntimeConfig::auto_evict() const {
@@ -561,7 +561,7 @@ double RuntimeConfig::auto_evict_threshold_pct() const {
 
 bool RuntimeConfig::offline() const {
     std::shared_lock lock(mutex_);
-    return config_["offline"].get<bool>();
+    return config_.value("offline", false);
 }
 
 bool RuntimeConfig::auto_check_model_updates() const {
@@ -582,7 +582,7 @@ bool RuntimeConfig::auto_update_models() const {
 
 bool RuntimeConfig::no_fetch_executables() const {
     std::shared_lock lock(mutex_);
-    return config_["no_fetch_executables"].get<bool>();
+    return config_.value("no_fetch_executables", false);
 }
 
 bool RuntimeConfig::disable_model_filtering() const {
@@ -612,7 +612,7 @@ std::string RuntimeConfig::backend_source() const {
 
 std::string RuntimeConfig::rocm_channel() const {
     std::shared_lock lock(mutex_);
-    return config_["rocm_channel"].get<std::string>();
+    return config_.value("rocm_channel", std::string("stable"));
 }
 
 std::string RuntimeConfig::rocm_channel_for_recipe(const std::string& recipe) const {
