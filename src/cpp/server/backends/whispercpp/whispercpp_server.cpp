@@ -281,6 +281,16 @@ void WhisperServer::load(const std::string& model_name,
     }
 #endif
 
+    // whisper-server takes the first GPU, integrated or not. An explicit device
+    // counts the unfiltered list, so it must not be renumbered.
+    const bool device_requested = std::getenv("WHISPER_ARG_DEVICE") ||
+        std::any_of(requested_args.begin(), requested_args.end(),
+                    [](const std::string& a) { return a == "-dev" || a == "--device"; });
+    if (whispercpp_backend == "vulkan" && !no_gpu && !device_requested) {
+        BackendUtils::apply_accelerator_device_env_vars(env_vars, "WhisperServer",
+                                                        whispercpp_backend, "");
+    }
+
     ServerCommand command;
     command.program = exe_path;
     command.args = std::move(args);

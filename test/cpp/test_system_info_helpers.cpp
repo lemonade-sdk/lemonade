@@ -371,6 +371,20 @@ int main() {
     const bool rocm_runtime_import_ok = test_windows_rocm_runtime_import_resolution();
     int failures = (rocm_pci_binding_ok && rocm_runtime_dll_ok && rocm_runtime_import_ok) ? 0 : 1;
 
+    const std::vector<std::pair<uint32_t, bool>> intel_device_ids = {
+        {0x56a0, true},   // Arc A770
+        {0xe20b, true},   // Arc B580
+        {0x4680, false},  // UHD Graphics 770
+        {0x7d55, false},  // Meteor Lake "Arc Graphics" iGPU
+        {0x64a0, false},  // Lunar Lake "Arc 140V" iGPU
+    };
+    for (const auto& [device_id, expected] : intel_device_ids) {
+        const bool ok = lemon::system_info_detail::is_intel_arc_dgpu(device_id) == expected;
+        std::printf("[%s] is_intel_arc_dgpu(0x%04x) == %s\n", ok ? "PASS" : "FAIL",
+                    static_cast<unsigned>(device_id), expected ? "true" : "false");
+        if (!ok) ++failures;
+    }
+
     const std::vector<std::pair<std::string, std::string>> compute_cap_cases = {
         {"7.5", "sm_75"},
         {"8.0", "sm_80"},

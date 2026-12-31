@@ -1113,8 +1113,7 @@ json SystemInfo::get_device_dict() {
         std::ifstream device_file(entry.path() / "device" / "device");
         unsigned vendor = 0, device = 0;
         if (!(vendor_file >> std::hex >> vendor) || !(device_file >> std::hex >> device) || vendor != 0x8086) continue;
-        // Intel integrated GPUs share the vendor id but are not supported by Strata's SYCL engine.
-        if ((device >= 0x5690 && device <= 0x56c1) || (device >= 0xe200 && device <= 0xe2ff)) {
+        if (system_info_detail::is_intel_arc_dgpu(device)) {
             bool render_accessible = false;
             std::error_code render_error;
             for (fs::directory_iterator node(entry.path() / "device" / "drm", render_error), end;
@@ -1131,6 +1130,23 @@ json SystemInfo::get_device_dict() {
         }
     }
     if (drm_error) devices["intel_gpu_error"] = drm_error.message();
+#elif defined(_WIN32)
+    devices["intel_gpu"] = json::array();
+    Microsoft::WRL::ComPtr<IDXGIFactory1> dxgi;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&dxgi)))) {
+        const windows_adapter_detail::D3dkmtLibrary d3dkmt;
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        for (UINT i = 0; dxgi->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.VendorId == 0x8086 &&
+                system_info_detail::is_intel_arc_dgpu(desc.DeviceId) &&
+                (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0 &&
+                d3dkmt.runs_gpu_work(desc.AdapterLuid)) {
+                devices["intel_gpu"].push_back({{"name", wmi::wstring_to_string(desc.Description)},
+                                                {"family", "arc"}, {"available", true}});
+            }
+        }
+    }
 #endif
 
     // Get NPU info - with fault tolerance

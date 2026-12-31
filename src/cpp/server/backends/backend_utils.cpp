@@ -17,6 +17,7 @@
 #include "lemon/utils/process_manager.h"
 #include "lemon/utils/safe_fs.h"
 #include "lemon/utils/version_utils.h"
+#include "lemon/vulkan_devices.h"
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
@@ -3379,6 +3380,14 @@ namespace lemon::backends {
                 env_vars.emplace_back("GGML_VK_VISIBLE_DEVICES", std::to_string(index));
                 LOG(INFO, log_tag) << "Selecting Vulkan device index " << index
                                    << " via GGML_VK_VISIBLE_DEVICES" << std::endl;
+            } else if (!std::getenv("GGML_VK_VISIBLE_DEVICES")) {
+                const std::string mask =
+                    vulkan_mask_without_igpus(query_intel_dgpu_host_vulkan_devices());
+                if (!mask.empty()) {
+                    env_vars.emplace_back("GGML_VK_VISIBLE_DEVICES", mask);
+                    LOG(INFO, log_tag) << "Hiding integrated GPUs next to an Intel dGPU via "
+                                       << "GGML_VK_VISIBLE_DEVICES=" << mask << std::endl;
+                }
             }
             return;
         }

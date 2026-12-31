@@ -1105,6 +1105,7 @@ set(SOURCES_CORE
     src/cpp/server/chat_context.cpp
     src/cpp/server/parallel_requests.cpp
     src/cpp/server/system_info.cpp
+    src/cpp/server/vulkan_devices.cpp
     src/cpp/server/recipe_options.cpp
     src/cpp/server/routing_classifier_services.cpp
     src/cpp/server/routing_classifier_services_router.cpp

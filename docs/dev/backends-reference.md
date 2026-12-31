@@ -53,7 +53,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `llamacpp` | system | core | native | linux | cpu (arm64, x86_64) |
 | `llamacpp` | metal | core | native | macos | metal |
 | `llamacpp` | cuda | core | native | linux, windows | nvidia_gpu (sm_100, sm_120, sm_121, sm_75, sm_80, sm_86, sm_89, sm_90) |
-| `llamacpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (arm64, x86_64) |
+| `llamacpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (arm64, x86_64); intel_gpu (arc) |
 | `llamacpp` | rocm | core | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X, gfx908, gfx90a, gfx942, gfx950) |
 | `llamacpp` | cpu | core | native | linux, windows | cpu (arm64, x86_64) |
 | `llamacpp` | nathanw | guest | container | linux | amd_gpu (gfx1151) |
