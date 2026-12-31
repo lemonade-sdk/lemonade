@@ -25,7 +25,7 @@ public:
 
     double decode_tps(int completion_tokens) const {
         if (!first_ || last_ - *first_ < std::chrono::milliseconds(1) ||
-            output_bytes_ <= first_read_bytes_ || completion_tokens <= 0)
+            output_bytes_ <= first_read_bytes_ || completion_tokens <= 1)
             return 0.0;
         const auto decode_ms = std::chrono::duration<double, std::milli>(last_ - *first_).count();
         const auto later_fraction = static_cast<double>(output_bytes_ - first_read_bytes_) / output_bytes_;
