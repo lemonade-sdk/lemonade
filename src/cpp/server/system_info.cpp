@@ -902,7 +902,7 @@ static std::string get_expected_backend_version(const std::string& recipe, const
     static json backend_versions = []() -> json {
         try {
             std::string config_path = utils::get_resource_path("resources/backend_versions.json");
-            std::ifstream file(config_path);
+            std::ifstream file(utils::path_from_utf8(config_path));
             if (!file.is_open()) {
                 return json::object();
             }
@@ -2421,7 +2421,7 @@ std::string SystemInfo::rocm_asset_family(const std::string& arch) {
     static const json families = []() -> json {
         try {
             std::string config_path = utils::get_resource_path("resources/backend_versions.json");
-            std::ifstream file(config_path);
+            std::ifstream file(utils::path_from_utf8(config_path));
             if (!file.is_open()) {
                 return json::object();
             }

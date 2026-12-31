@@ -198,6 +198,27 @@ jobs:
           if ($failures.Count -gt 0) { exit 1 }
           Write-Host "Build and packaging successful!" -ForegroundColor Green
 
+      - name: Run UTF-8 path regression test
+        shell: PowerShell
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          cmake --build build --config Release --target test_path_utf8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Run from a non-ASCII path so directory resolution is exercised on Unicode paths.
+          $runDir = Join-Path $env:RUNNER_TEMP "lemonade-Кириллица-ümlaut"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $runDir
+          New-Item -ItemType Directory -Path $runDir -Force | Out-Null
+          Copy-Item "build\Release\test_path_utf8.exe" $runDir
+          Copy-Item "build\Release\resources" (Join-Path $runDir "resources") -Recurse
+
+          Push-Location $runDir
+          & ".\test_path_utf8.exe"
+          $testExitCode = $LASTEXITCODE
+          Pop-Location
+          if ($testExitCode -ne 0) { exit $testExitCode }
+
       - name: Upload Lemonade Server Installers
         uses: actions/upload-artifact@v7
         with:

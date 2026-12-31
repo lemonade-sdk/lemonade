@@ -690,7 +690,7 @@ void TrayUI::open_web_app(const std::string& route) {
 // ---------------------------------------------------------------------------
 
 std::string TrayUI::find_icon_path() {
-    fs::path exe_dir = lemon::utils::get_executable_dir();
+    fs::path exe_dir = lemon::utils::path_from_utf8(lemon::utils::get_executable_dir());
 
 #ifdef __APPLE__
     std::string path = "/Library/Application Support/lemonade/resources/static/favicon.ico";
@@ -734,7 +734,7 @@ std::string TrayUI::find_icon_path() {
             exe_dir / "resources" / "favicon.ico",
         };
         for (const auto& p : paths) {
-            if (fs::exists(p)) return p.string();
+            if (fs::exists(p)) return lemon::utils::path_to_utf8(p);
         }
     }
 

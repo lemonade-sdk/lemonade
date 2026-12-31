@@ -1,4 +1,5 @@
 #include "lemon/api_docs.h"
+#include "lemon/utils/path_utils.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -51,7 +52,7 @@ int main() {
         write_file(dir / "api" / "untitled.md", "no heading here\n");
         write_file(dir / "api" / "notes.txt", "ignored");
 
-        auto docs = lemon::list_api_docs(dir.string());
+        auto docs = lemon::list_api_docs(lemon::utils::path_to_utf8(dir));
 
         check(docs.size() == 3, "only .md files are indexed");
 
@@ -78,7 +79,7 @@ int main() {
         fs::path dir = fs::temp_directory_path() / "lemon_docs_test_absent";
         std::error_code ec;
         fs::remove_all(dir, ec);
-        check(lemon::list_api_docs(dir.string()).empty(), "missing docs directory yields an empty index");
+        check(lemon::list_api_docs(lemon::utils::path_to_utf8(dir)).empty(), "missing docs directory yields an empty index");
     }
 
     {
@@ -87,22 +88,22 @@ int main() {
         write_file(dir.parent_path() / "lemon_docs_test_read_outside.md", "SECRET");
 
         std::string content;
-        check(lemon::read_api_doc(dir.string(), "api/lemonade", content) &&
+        check(lemon::read_api_doc(lemon::utils::path_to_utf8(dir), "api/lemonade", content) &&
                   content.find("content") != std::string::npos,
               "document is readable by id");
 
         content.clear();
-        check(lemon::read_api_doc(dir.string(), "api/lemonade.md", content) &&
+        check(lemon::read_api_doc(lemon::utils::path_to_utf8(dir), "api/lemonade.md", content) &&
                   content.find("content") != std::string::npos,
               "the .md suffix is accepted too");
 
-        check(!lemon::read_api_doc(dir.string(), "api/missing", content),
+        check(!lemon::read_api_doc(lemon::utils::path_to_utf8(dir), "api/missing", content),
               "unknown id is rejected");
-        check(!lemon::read_api_doc(dir.string(), "../lemon_docs_test_read_outside", content),
+        check(!lemon::read_api_doc(lemon::utils::path_to_utf8(dir), "../lemon_docs_test_read_outside", content),
               "traversal outside the docs directory is rejected");
-        check(!lemon::read_api_doc(dir.string(), "api/../../lemon_docs_test_read_outside", content),
+        check(!lemon::read_api_doc(lemon::utils::path_to_utf8(dir), "api/../../lemon_docs_test_read_outside", content),
               "embedded traversal is rejected");
-        check(!lemon::read_api_doc(dir.string(), "", content), "empty id is rejected");
+        check(!lemon::read_api_doc(lemon::utils::path_to_utf8(dir), "", content), "empty id is rejected");
     }
 
     std::printf("%s\n", failures == 0 ? "All docs endpoint tests passed" : "Docs endpoint tests FAILED");

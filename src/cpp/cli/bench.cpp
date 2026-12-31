@@ -227,8 +227,8 @@ static std::filesystem::path resolve_image_path(const BenchScenario& scenario) {
         throw std::runtime_error("Vision scenario '" + scenario.name + "' is missing image_path");
     }
     std::filesystem::path source_dir =
-        std::filesystem::absolute(std::filesystem::path(scenario.source_file).parent_path());
-    std::filesystem::path image_file(scenario.image_path);
+        std::filesystem::absolute(lemon::utils::path_from_utf8(scenario.source_file).parent_path());
+    std::filesystem::path image_file = lemon::utils::path_from_utf8(scenario.image_path);
     std::filesystem::path resolved = image_file.is_absolute() ? image_file : source_dir / image_file;
 
     std::filesystem::path canon_dir = std::filesystem::weakly_canonical(source_dir);
@@ -328,20 +328,21 @@ std::string expand_context(const json& context_block, const std::vector<json>& m
     return expanded + "\n\n" + question;
 }
 
-static std::vector<BenchScenario> parse_scenario_file(const std::string& path) {
+static std::vector<BenchScenario> parse_scenario_file(const std::filesystem::path& path) {
+    const std::string path_utf8 = lemon::utils::path_to_utf8(path);
     std::ifstream file(path);
     if (!file.is_open()) {
-        std::cerr << "Warning: Could not open scenario file: " << path << std::endl;
+        std::cerr << "Warning: Could not open scenario file: " << path_utf8 << std::endl;
         return {};
     }
     json data;
     try { data = json::parse(file); }
     catch (const json::exception& e) {
-        std::cerr << "Warning: Failed to parse scenario file " << path << ": " << e.what() << std::endl;
+        std::cerr << "Warning: Failed to parse scenario file " << path_utf8 << ": " << e.what() << std::endl;
         return {};
     }
     if (!data.contains("scenarios") || !data["scenarios"].is_array()) {
-        std::cerr << "Warning: No 'scenarios' array in " << path << std::endl;
+        std::cerr << "Warning: No 'scenarios' array in " << path_utf8 << std::endl;
         return {};
     }
 
@@ -349,7 +350,7 @@ static std::vector<BenchScenario> parse_scenario_file(const std::string& path) {
     for (const auto& item : data["scenarios"]) {
         BenchScenario scenario;
         if (!item.contains("name") || !item["name"].is_string()) continue;
-        scenario.source_file = path;
+        scenario.source_file = path_utf8;
         scenario.name = item["name"].get<std::string>();
         scenario.category = item.value("category", "general");
         scenario.measurement_runs = item.value("measurement_runs", 3);
@@ -397,18 +398,19 @@ static std::vector<BenchScenario> parse_scenario_file(const std::string& path) {
 }
 
 std::vector<BenchScenario> load_scenarios_from_file(const std::string& path) {
-    return parse_scenario_file(path);
+    return parse_scenario_file(std::filesystem::path(path));
 }
 
 std::vector<BenchScenario> load_scenarios_from_dir(const std::string& path) {
     std::vector<BenchScenario> all;
     std::unordered_set<std::string> seen_names;
 
-    std::vector<std::string> entries;
+    const std::filesystem::path scenario_dir(path);
+    std::vector<std::filesystem::path> entries;
     try {
-        for (const auto& entry : std::filesystem::directory_iterator(path)) {
+        for (const auto& entry : std::filesystem::directory_iterator(scenario_dir)) {
             if (entry.is_regular_file())
-                entries.push_back(entry.path().filename().string());
+                entries.push_back(entry.path().filename());
         }
     } catch (const std::exception& e) {
         std::cerr << "Warning: Could not read scenario directory " << path << ": " << e.what() << std::endl;
@@ -417,12 +419,12 @@ std::vector<BenchScenario> load_scenarios_from_dir(const std::string& path) {
     std::sort(entries.begin(), entries.end());
 
     for (const auto& entry : entries) {
-        if (entry.size() < 5 || entry.substr(entry.size() - 5) != ".json") continue;
-        auto scenarios = parse_scenario_file(path + "/" + entry);
+        if (entry.extension() != ".json") continue;
+        auto scenarios = parse_scenario_file(scenario_dir / entry);
         for (auto& s : scenarios) {
             if (seen_names.count(s.name)) {
                 std::cerr << "Warning: Duplicate scenario name '" << s.name
-                          << "' (from " << entry << "), skipping." << std::endl;
+                          << "' (from " << lemon::utils::path_to_utf8(entry) << "), skipping." << std::endl;
                 continue;
             }
             seen_names.insert(s.name);
@@ -434,7 +436,7 @@ std::vector<BenchScenario> load_scenarios_from_dir(const std::string& path) {
 
 std::string resolve_default_scenario_file() {
     std::string path = lemon::utils::get_resource_path("resources/bench_scenarios.json");
-    std::ifstream test(path);
+    std::ifstream test(lemon::utils::path_from_utf8(path));
     if (test.good()) return path;
     return "bench_scenarios.json";
 }
@@ -1390,7 +1392,8 @@ int handle_bench_command(lemonade::LemonadeClient& client, const BenchConfig& co
     } else if (!config.scenario_dir.empty()) {
         scenarios = load_scenarios_from_dir(config.scenario_dir);
     } else {
-        scenarios = load_scenarios_from_file(resolve_default_scenario_file());
+        scenarios = parse_scenario_file(
+            lemon::utils::path_from_utf8(resolve_default_scenario_file()));
     }
     if (scenarios.empty()) {
         std::cerr << "Error: No scenarios loaded." << std::endl;
