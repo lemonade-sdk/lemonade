@@ -158,6 +158,11 @@ public:
     // Whether the container exists and runs, from `inspect`. Bounded to a few
     // seconds, since the watchdog and request threads ask it.
     ContainerStatus status(const std::string& name) const;
+    // For log lines, these say why inspect failed rather than answering as if
+    // the container had no address: its address, or "none" while it has none,
+    // and its state and networks as the tool prints them.
+    std::string describe_address(const std::string& name, int timeout_seconds) const;
+    std::string describe(const std::string& name, int timeout_seconds) const;
 
     // lemonade-<instance>-<recipe>-<backend>-<model>, reduced to the
     // characters a container name accepts. `instance` is the port the owning

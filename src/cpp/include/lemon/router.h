@@ -147,9 +147,9 @@ public:
     };
 
     friend class EvictionEngine;
-    // Test-only access to routing-helper reconciliation internals (inject stub
-    // servers, seed the needed set, drive prune). Defined in the test binary.
+    // Test-only access to router internals (inject stub servers, drive prune/unload).
     friend struct RoutingHelperTestHook;
+    friend struct LoomRouterTestHook;
     Router(RuntimeConfig* config,
 
            ModelManager* model_manager,
@@ -211,7 +211,17 @@ public:
     void reconcile_routing_helpers(const std::set<std::string>& needed_helper_models,
                                    uint64_t generation);
 
+    static bool should_reload_for_option_change(const WrappedServer& existing,
+                                                const RecipeOptions& requested_options,
+                                                const std::string& recipe);
+    static bool should_reload_for_option_change(const WrappedServer& existing,
+                                                json existing_opts,
+                                                const RecipeOptions& requested_options,
+                                                json requested_opts,
+                                                const std::string& recipe);
+
     void unload_model(const std::string& model_name = "");  // Empty = unload all
+    void unload_models_for_backend(const std::string& recipe, const std::string& backend);
 
     std::string get_loaded_model() const;
     std::string get_loaded_recipe() const;
@@ -239,6 +249,14 @@ public:
     bool is_model_loaded(const std::string& model_name) const;
 
     RecipeOptions get_model_recipe_options(const std::string& model_name) const;
+
+    struct RunningAutoContext {
+        int64_t tokens = 0;
+        bool kept = false;  // a load with the requested options keeps the process
+    };
+    // nullopt when the model is not running or has a fixed ctx_size.
+    std::optional<RunningAutoContext> running_auto_context(
+        const std::string& model_name, const RecipeOptions& requested_options) const;
 
     ModelType get_model_type(const std::string& model_name = "") const;
 

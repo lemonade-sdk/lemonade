@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <ios>
 #include <map>
 #include <string>
@@ -190,7 +191,10 @@ inline bool has_gguf_magic(const std::string& path) {
 ///
 /// Returns true on success (out is populated).  Returns false if the file
 /// cannot be opened or does not have a valid GGUF header.
-inline bool parse_gguf_metadata(GgufMetadata& out, const std::string& path) {
+/// An optional visitor sees only default chat templates, without retaining
+/// their contents in every ModelInfo. Discard its results on parse failure.
+inline bool parse_gguf_metadata(GgufMetadata& out, const std::string& path,
+                                const std::function<void(const std::string&)>& visit_template = {}) {
     std::ifstream in(lemon::utils::path_from_utf8(path), std::ios::binary);
     if (!in) return false;
 
@@ -449,6 +453,12 @@ inline bool parse_gguf_metadata(GgufMetadata& out, const std::string& path) {
         // entries, and lowercasing each one cost more than the rest of the
         // header combined.
         const bool carries_hint = is_stable_vision_key(key) || is_chat_template_key(key);
+        const auto inspect_string = [&](const std::string& value) {
+            inspect_gguf_string(key, value, out.caps);
+            if (visit_template && gguf_reader_detail::to_lower(key) == "tokenizer.chat_template") {
+                visit_template(value);
+            }
+        };
         if (type == 4) {
             uint32_t val = 0;
             if (read_gguf_le(in, val)) {
@@ -459,7 +469,7 @@ inline bool parse_gguf_metadata(GgufMetadata& out, const std::string& path) {
             if (carries_hint) {
                 std::string value;
                 if (read_gguf_string(in, value)) {
-                    inspect_gguf_string(key, value, out.caps);
+                    inspect_string(value);
                 }
             } else if (!skip_gguf_string(in)) {
                 return false;
@@ -476,7 +486,7 @@ inline bool parse_gguf_metadata(GgufMetadata& out, const std::string& path) {
                         for (uint64_t j = 0; j < count; ++j) {
                             std::string value;
                             if (!read_gguf_string(in, value)) return false;
-                            inspect_gguf_string(key, value, out.caps);
+                            inspect_string(value);
                         }
                     }
                 } else if (elem_type != 9) {

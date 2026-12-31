@@ -50,6 +50,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "auto_evict_threshold_pct": 0.9,
   "auto_update_models": false,
   "backend_source": "github",
+  "backend_startup_timeout_seconds": 0,
   "broadcast": true,
   "cloud_providers": [],
   "config_version": 2,
@@ -67,7 +68,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     "prefer_system": false,
     "runtime": "xrt"
   },
-  "global_timeout": 600,
+  "global_timeout": 0,
   "gufo": {
     "args": ""
   },
@@ -76,6 +77,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     "args": "",
     "hrx_bin": "builtin"
   },
+  "inference_io_idle_timeout_seconds": -1,
   "inhibit_suspend": true,
   "kokoro": {
     "cpu_bin": "builtin"
@@ -99,7 +101,9 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "log_max_files": 5,
   "loom": {
     "args": "",
-    "hrx_bin": "builtin"
+    "backend": "auto",
+    "hrx_bin": "builtin",
+    "prefer_system": true
   },
   "max_loaded_models": 1,
   "model_catalogs": [],
@@ -146,6 +150,10 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     "vulkan_bin": "builtin",
     "width": 512
   },
+  "sglang": {
+    "args": "",
+    "backend": "auto"
+  },
   "strata": {
     "args": "",
     "backend": "auto",
@@ -190,9 +198,12 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     }
   },
   "thenoise": {
+    "args": "",
     "backend": "auto",
+    "cuda_args": "",
     "cuda_bin": "builtin",
     "lora_dir": "",
+    "rocm_args": "",
     "rocm_bin": "builtin",
     "upscaler_dir": ""
   },
@@ -239,8 +250,10 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `log_file` | string | "auto" | File logging mode: "auto" (console-only for direct server runs, lemonade-server.log for embedded tray app), "disabled", "enabled", or custom target file path |
 | `log_max_file_size_mb` | int | 10 | Max active log file size in MB before triggering rotation (steady-state footprint bounded to ~`log_max_file_size_mb * (log_max_files + 1)`) |
 | `log_max_files` | int | 5 | Max number of rotated log backup files to retain (.1 through .N); legacy oversized files are rotated into .1 and pruned over cycles |
-| `global_timeout` | int | 600 | Timeout in seconds for HTTP, inference, and readiness checks. sd-cpp image generation, edit, and variation requests are exempt; connection timeouts and client disconnections can still stop them. |
 | `max_loaded_models` | int | 1 | Max models per type slot. Use -1 for unlimited |
+| `global_timeout` | int | 0 | **Deprecated.** Positive legacy values override automatic HTTP/download timeouts and extend, but never lower, automatic inference inactivity and backend startup timeouts. `0` restores automatic defaults. No total inference deadline is restored. Reads and writes remain supported; writes return a deprecation message. |
+| `backend_startup_timeout_seconds` | int | 0 | Backend readiness deadline: `0` uses backend-specific defaults (600s generally, 1800s for vLLM and Halogen), extended by a larger legacy `global_timeout`; 1–86400 explicitly overrides all backends on subsequent starts. Set via `lemonade config set backend_startup_timeout_seconds=3600`. Not an inference time limit. |
+| `inference_io_idle_timeout_seconds` | int | -1 | Per-inference idle threshold: `-1` is automatic (1800s, extended by a larger legacy `global_timeout`), `0` disables the guard, and 1–86400 explicitly overrides it. No total inference deadline. Transferred request/response bytes reset the timer. Pure backend computation without network activity cannot be detected. Remote SSE heartbeats also count as received bytes. Takes effect on new requests. Set via `lemonade config set inference_io_idle_timeout_seconds=3600`. |
 | `auto_evict` | bool | false | Enable dynamic VRAM management based on idle time and global GPU memory pressure. Can be overridden per model. |
 | `auto_evict_threshold_pct` | number | 0.90 | Global VRAM fraction at which pressure eviction is evaluated. Must be greater than 0 and at most 1.0; `0.90` means 90%. |
 | `broadcast` | bool | true | Enable or disable UDP broadcasting for server discovery |
@@ -279,6 +292,7 @@ lemonade config set default_model_source=modelscope
 - Only pinned versions are mirrored. With a `*_bin` of `latest`, the installed version is reused; with none installed, the install fails.
 - `thinksound`, `acestep`, `trellis`, `openmoss` and datacenter GPU builds are not mirrored; install them with `--source github`. Container backends pull from their own registries.
 - `vllm` is published by AMD rather than on GitHub, so on either ROCm channel it always downloads from AMD's servers, still checked against its pinned SHA-256.
+- `sglang` always downloads from the URLs its [profile](sglang.md#publish-a-build) pins: uv from GitHub, its own wheels from the `lemonade-sdk/sglang-build` release, the rest from PyPI and AMD. Each file is checked against its pinned SHA-256. uv then downloads the profile's CPython from GitHub, checked against the hashes built into that uv release.
 - `rocm_install_method=auto` installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.
 - `MODELSCOPE_ENDPOINT` moves the API, as for model pulls. No token is sent: the dataset is public.
 

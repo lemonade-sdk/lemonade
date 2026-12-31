@@ -48,6 +48,18 @@ std::string trim(const std::string& value) {
     return value.substr(first, last - first + 1);
 }
 
+// The process runner answers -1 for a command it killed at the timeout and,
+// on Linux, for one a signal ended.
+std::string inspect_failure(const CommandResult& result, int timeout_seconds) {
+    if (result.exit_code == -1) {
+        return "inspect did not finish within " + std::to_string(timeout_seconds) +
+               " s or was killed";
+    }
+    const std::string output = trim(result.output);
+    return "inspect exited with " + std::to_string(result.exit_code) +
+           (output.empty() ? "" : ": " + output);
+}
+
 std::vector<std::string> lines_of(const std::string& text) {
     std::vector<std::string> lines;
     std::istringstream stream(text);
@@ -752,6 +764,28 @@ ContainerStatus ContainerManager::status(const std::string& name) const {
     }
     return {State::Unknown,
             error.empty() ? "inspect exited with code " + std::to_string(result.exit_code) : error};
+}
+
+std::string ContainerManager::describe_address(const std::string& name,
+                                               int timeout_seconds) const {
+    if (!tool()) return "neither podman nor docker is on PATH";
+    const CommandResult result = invoke(
+        {"inspect", "--type", "container", "--format",
+         "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name},
+        timeout_seconds, /*capture_stderr=*/false);
+    if (result.exit_code != 0) return inspect_failure(result, timeout_seconds);
+    const std::string address = trim(result.output);
+    return address.empty() ? "none" : address;
+}
+
+std::string ContainerManager::describe(const std::string& name, int timeout_seconds) const {
+    if (!tool()) return "neither podman nor docker is on PATH";
+    const CommandResult result = invoke(
+        {"inspect", "--type", "container", "--format",
+         "State={{json .State}} Networks={{json .NetworkSettings.Networks}}", name},
+        timeout_seconds);
+    if (result.exit_code != 0) return inspect_failure(result, timeout_seconds);
+    return trim(result.output);
 }
 
 std::string ContainerManager::container_name(int instance, const std::string& recipe,

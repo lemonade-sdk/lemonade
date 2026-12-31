@@ -320,6 +320,93 @@ int main() {
               rf::active_local_snapshot("", base_dir / "models--vendor--empty").empty());
     }
 
+    // --- an update that adds one file reuses the unchanged ones (#4478) ---
+    {
+        const fs::path repo = base_dir / "partial_reuse";
+        const fs::path old_snapshot = repo / "snapshots" / "aaaa1111";
+        const fs::path new_snapshot = repo / "snapshots" / "bbbb2222";
+        make_file(old_snapshot / "model.hgn", "weights");
+        make_file(old_snapshot / "sub" / "table.hgn", "tbl");
+        make_file(old_snapshot / "changed.json", "old");
+        fs::create_directories(new_snapshot);
+
+        auto key = [](const std::string& f) { return rf::hf_file_metadata_key("vendor/repo", f); };
+        std::map<std::string, rf::HfFileMetadata> current, previous;
+        current[key("model.hgn")] = previous[key("model.hgn")] = metadata(7, "lfs:w");
+        current[key("sub/table.hgn")] = previous[key("sub/table.hgn")] = metadata(3, "lfs:t");
+        current[key("changed.json")] = metadata(3, "git:new");
+        previous[key("changed.json")] = metadata(3, "git:old");
+        current[key("drafter.hgn")] = metadata(5, "lfs:d");  // added upstream
+
+        const std::vector<std::string> planned = {"model.hgn", "sub/table.hgn", "changed.json",
+                                                  "drafter.hgn"};
+        check("one added file blocks whole-snapshot reuse",
+              !rf::can_reuse_previous_hf_snapshot("vendor/repo", planned, old_snapshot, current,
+                                                  previous));
+        const auto unchanged =
+            rf::unchanged_previous_hf_files("vendor/repo", planned, old_snapshot, current, previous);
+        check("only unchanged files are reusable one by one",
+              unchanged == std::vector<std::string>({"model.hgn", "sub/table.hgn"}));
+
+        std::vector<fs::path> created;
+        check("unchanged files are linked into the new snapshot",
+              rf::link_previous_hf_files(old_snapshot, new_snapshot, unchanged, &created) == 2);
+        check("the links made are reported for a failed download to undo",
+              created == std::vector<fs::path>({new_snapshot / "model.hgn",
+                                                new_snapshot / "sub" / "table.hgn"}));
+        std::error_code ec;
+        check("a linked file shares the old file's content",
+              fs::equivalent(old_snapshot / "model.hgn", new_snapshot / "model.hgn", ec) &&
+                  fs::equivalent(old_snapshot / "sub" / "table.hgn",
+                                 new_snapshot / "sub" / "table.hgn", ec));
+        check("changed and added files are left for the download",
+              !fs::exists(new_snapshot / "changed.json") &&
+                  !fs::exists(new_snapshot / "drafter.hgn"));
+        created.clear();
+        check("a file an earlier run linked still counts as reused",
+              rf::link_previous_hf_files(old_snapshot, new_snapshot, unchanged, &created) == 2 &&
+                  created.empty());
+        make_file(new_snapshot / "changed.json", "new");
+        check("a different file already in the new snapshot is not counted",
+              rf::link_previous_hf_files(old_snapshot, new_snapshot, {"changed.json"}) == 0);
+
+        // A link a killed run made is not this run's to undo: another model of the
+        // repository may already read it from the new snapshot.
+        const fs::path leftover = new_snapshot / "sub" / "table.hgn";
+        created.clear();
+        rf::link_previous_hf_files(old_snapshot, new_snapshot, {"sub/table.hgn"}, &created);
+        for (const auto& link : created) fs::remove(link);
+        check("a failed run leaves a link an earlier run made", fs::exists(leftover));
+    }
+
+    // --- an hf download cache: snapshot files are symlinks into blobs/ ---
+    {
+        const fs::path repo = base_dir / "linked_reuse";
+        const fs::path blob = repo / "blobs" / "9f3c";
+        const fs::path old_snapshot = repo / "snapshots" / "aaaa1111";
+        const fs::path new_snapshot = repo / "snapshots" / "bbbb2222";
+        make_file(blob, "weights");
+        fs::create_directories(old_snapshot);
+        fs::create_directories(new_snapshot);
+        std::error_code link_ec;
+        fs::create_symlink(fs::path("..") / ".." / "blobs" / "9f3c", old_snapshot / "model.hgn",
+                           link_ec);
+        if (link_ec) {
+            std::printf("[SKIP] symlinks are not available here: %s\n",
+                        link_ec.message().c_str());
+        } else {
+            std::vector<fs::path> created;
+            check("a snapshot symlink is linked through to its blob",
+                  rf::link_previous_hf_files(old_snapshot, new_snapshot, {"model.hgn"},
+                                             &created) == 1);
+            std::error_code ec;
+            check("the new snapshot holds a hard link to the blob, not a symlink",
+                  !fs::is_symlink(fs::symlink_status(new_snapshot / "model.hgn", ec)) &&
+                      fs::equivalent(blob, new_snapshot / "model.hgn", ec) &&
+                      fs::hard_link_count(blob, ec) == 2);
+        }
+    }
+
     // --- can_reuse_previous_hf_snapshot: identical content at both revisions ---
     {
         const fs::path snapshot = base_dir / "reuse" / "snapshots" / "aaaa1111";

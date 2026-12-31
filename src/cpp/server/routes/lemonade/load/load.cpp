@@ -266,10 +266,8 @@ public:
                 info = model_manager.get_model_info(model_name);
             }
 
-            if (!model_manager.is_model_downloaded(model_name) && !is_model_collection_recipe(info.recipe)) {
-                LOG(INFO, "Server") << "Model not downloaded, downloading..." << std::endl;
-                model_manager.download_registered_model(info);
-                info = model_manager.get_model_info(model_name);
+            if (!is_model_collection_recipe(info.recipe)) {
+                model_manager.ensure_downloaded_for_load(model_name, info);
             }
 
             // The nulled keys leave this load's options, not recipe_options.json.

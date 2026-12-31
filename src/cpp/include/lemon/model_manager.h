@@ -195,10 +195,17 @@ public:
                        const utils::CancelToken& cancel, bool allow_backend_args);
 
     // Download a model
+    void ensure_downloaded_for_load(const std::string& name, ModelInfo& info, bool do_not_upgrade = false,
+                                    const utils::CancelToken& cancel = utils::CancelToken());
     void download_registered_model(const ModelInfo& info,
                                 bool do_not_upgrade = false,
                                 DownloadProgressCallback progress_callback = nullptr,
                                 const utils::CancelToken& cancel = utils::CancelToken());
+
+    void fetch_for_load(const ModelInfo& info, models::RegistryPlanProvider& provider,
+                        const utils::CancelToken& cancel) {
+        ingest_->fetch_model(info, false, nullptr, cancel, &provider);
+    }
 
     // Search a remote catalog. Throws std::runtime_error for a source that has
     // no search to give.

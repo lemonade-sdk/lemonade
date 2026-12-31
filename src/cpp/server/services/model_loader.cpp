@@ -60,18 +60,10 @@ void ModelLoader::ensure_loaded(const std::string& requested_model, const json& 
     }
 
     // Passes do_not_upgrade: only /pull checks the registry for a newer revision.
-    if (model_manager_->download_policy(info) != lemon::backends::DownloadPolicy::SelfManaged &&
-        !model_manager_->is_model_downloaded(requested_model)) {
-        LOG(INFO, "Server") << "Model not cached, downloading..." << std::endl;
-        LOG(INFO, "Server") << "This may take several minutes for large models." << std::endl;
+    if (model_manager_->download_policy(info) != lemon::backends::DownloadPolicy::SelfManaged) {
         utils::CancelToken download_cancel;
         download_cancel.flag = cancel;
-        model_manager_->download_registered_model(info, true, nullptr, download_cancel);
-        LOG(INFO, "Server") << "Model download complete: " << requested_model << std::endl;
-
-        // resolved_path is computed from the filesystem, so refresh it now that the
-        // files exist.
-        info = model_manager_->get_model_info(requested_model);
+        model_manager_->ensure_downloaded_for_load(requested_model, info, true, download_cancel);
     }
 
     router_->load_model(requested_model, info,

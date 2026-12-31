@@ -878,6 +878,11 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         throw std::runtime_error("[BackendManager] Unknown recipe: " + recipe);
     }
 
+    if (spec->custom_install_fn) {
+        spec->custom_install_fn(resolved_backend, force, progress_cb);
+        return;
+    }
+
     const std::string existing_backend_binary =
         installed_backend_binary_path(*spec, resolved_backend);
     const bool has_existing_backend = !existing_backend_binary.empty();
@@ -938,24 +943,35 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         return;
     }
 
-    InstallParams params;
-    try {
-        params = get_install_params(recipe, resolved_backend);
-    } catch (const NetworkException& e) {
-        if (force || !has_existing_backend) throw;
+    auto try_reuse_pinned_on_metadata_failure = [&](const NetworkException& e,
+                                                    bool committed) -> bool {
+        if (committed || force || !has_existing_backend) return false;
         const auto pinned = get_version_from_config(recipe, resolved_backend);
         if (!can_reuse_pinned_backend(
                 backends::BackendUtils::get_bin_config_value(recipe, resolved_backend), pinned,
                 read_version_file(backends::BackendUtils::get_installed_version_file(*spec, resolved_backend))) ||
             !backends::ops_for(recipe)->check_install(resolved_backend, true).installed) {
-            throw;
+            return false;
         }
         LOG(WARNING, "BackendManager")
             << "Release metadata for " << recipe << ":" << resolved_backend
             << " is unavailable (" << e.what() << "); using complete installed version "
             << pinned << std::endl;
         report_backend_ready(recipe, resolved_backend, progress_cb);
-        return;
+        return true;
+    };
+
+    InstallParams params;
+    try {
+        params = get_install_params(recipe, resolved_backend);
+        if (params.url.empty() && spec->resolve_asset_fn &&
+            params.filename.find('*') != std::string::npos) {
+            params.filename = spec->resolve_asset_fn(
+                resolved_backend, params.version, params.filename);
+        }
+    } catch (const NetworkException& e) {
+        if (try_reuse_pinned_on_metadata_failure(e, /*committed=*/false)) return;
+        throw;
     }
 
     // Check if we need to download additional runtime components after the main backend.
@@ -1162,6 +1178,13 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             complete_progress.complete = true;
             progress_cb(complete_progress);
         }
+    } catch (const NetworkException& e) {
+        if (try_reuse_pinned_on_metadata_failure(e, backend_committed)) return;
+        if (!backend_install_dir_existed_before) {
+            std::error_code cleanup_ec;
+            fs::remove_all(backend_install_dir, cleanup_ec);
+        }
+        throw;
     } catch (const std::exception& e) {
         if (handle_install_failure(e.what())) return;
         // Only a plain failure gets the hint: a derived type may be matched by a
@@ -1186,6 +1209,11 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
     std::string resolved_backend = normalize_backend_name(recipe, backend);
     LOG(DEBUG, "BackendManager") << "Uninstalling " << recipe << ":" << resolved_backend << std::endl;
 
+    if (resolved_backend == "system") {
+        throw std::invalid_argument("Cannot uninstall system backend '" + recipe + ":" +
+                                    resolved_backend + "'; it is managed outside Lemonade");
+    }
+
     if (backends::BackendUtils::get_container_policy(recipe, resolved_backend)) {
         uninstall_container_backend(recipe, resolved_backend);
         return;
@@ -1197,6 +1225,10 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
     }
 
     std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
+    if (spec->custom_uninstall_fn) {
+        spec->custom_uninstall_fn(resolved_backend);
+        return;
+    }
     const auto install_dir = backends::BackendUtils::get_install_directory(
         spec->recipe, recipe == "loom" && resolved_backend == "hrx" ? "" : resolved_backend);
 
@@ -1271,6 +1303,7 @@ std::string BackendManager::get_release_url(const std::string& recipe, const std
         std::string resolved_backend = normalize_backend_name(recipe, backend);
         auto params = get_install_params(recipe, resolved_backend);
         if (!params.url.empty()) return params.url;
+        if (params.repo.empty()) return "";
         return "https://github.com/" + params.repo + "/releases/tag/" + params.version;
     } catch (...) {
         return "";
@@ -1281,6 +1314,9 @@ std::string BackendManager::get_download_filename(const std::string& recipe, con
     try {
         std::string resolved_backend = normalize_backend_name(recipe, backend);
         auto params = get_install_params(recipe, resolved_backend);
+        if (params.filename.find('*') != std::string::npos) {
+            return "";
+        }
         return params.filename;
     } catch (...) {
         return "";
@@ -1301,10 +1337,14 @@ BackendManager::BackendEnrichment BackendManager::get_backend_enrichment(const s
         }
         // All standard recipes (including ryzenai-llm): one get_install_params() call gives us everything
         auto params = get_install_params(recipe, resolved_backend);
-        result.release_url = params.url.empty()
-            ? "https://github.com/" + params.repo + "/releases/tag/" + params.version
-            : params.url;
-        result.download_filename = params.filename;
+        if (!params.url.empty()) {
+            result.release_url = params.url;
+        } else if (!params.repo.empty()) {
+            result.release_url = "https://github.com/" + params.repo + "/releases/tag/" + params.version;
+        }
+        if (params.filename.find('*') == std::string::npos) {
+            result.download_filename = params.filename;
+        }
         result.version = params.version;
     } catch (...) {}
     return result;

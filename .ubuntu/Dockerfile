@@ -19,7 +19,9 @@ RUN if [ -n "$UBUNTU_PPA" ]; then \
 # The .deb of every package installed from the PPA is kept in
 # /opt/lemonade-ppa-debs, so a job can install those packages on another
 # machine without reaching Launchpad. Selected by origin rather than by name so
-# a new or renamed PPA package is picked up without a change here.
+# a new or renamed PPA package is picked up without a change here. The saved
+# set is checked here rather than in the workflow so an empty or partial set
+# fails the build on every architecture before anything is pushed.
 COPY contrib /contrib
 RUN apt update && apt install -y \
     build-essential \
@@ -40,8 +42,15 @@ RUN apt update && apt install -y \
         cut -d= -f1 /tmp/installed | xargs apt-cache madison > /tmp/madison && \
         awk -F' *[|] *' -v ppa="ppa.launchpadcontent.net/${UBUNTU_PPA#ppa:}/" \
             'index($3, ppa) { sub(/^ +/, "", $1); print $1 "=" $2 }' /tmp/madison | \
-            sort -u | grep -Fxf - /tmp/installed | xargs -r apt-get download && \
-        rm -f /tmp/installed /tmp/madison; \
+            sort -u | grep -Fxf - /tmp/installed | sort -u > /tmp/from-ppa && \
+        xargs -r apt-get download < /tmp/from-ppa && \
+        cut -d= -f1 /tmp/from-ppa | xargs -r dpkg-query -W -f='${Package}:${Architecture}=${Version}\n' | sort -u > /tmp/expected && \
+        for deb in *.deb; do dpkg-deb --show --showformat='${Package}:${Architecture}=${Version}\n' "$deb"; done | sort -u > /tmp/saved && \
+        if [ ! -s /tmp/expected ] || ! diff /tmp/expected /tmp/saved; then \
+            echo "ERROR: /opt/lemonade-ppa-debs does not hold exactly the package versions and architectures installed from $UBUNTU_PPA on $(dpkg --print-architecture) (< installed from the PPA, > saved)" >&2; \
+            exit 1; \
+        fi && \
+        rm -f /tmp/installed /tmp/madison /tmp/from-ppa /tmp/expected /tmp/saved; \
     fi && \
     rm -rf /var/lib/apt/lists/*
 

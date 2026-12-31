@@ -82,6 +82,7 @@ nav:
       - Running Many Models: guide/configuration/multi-model.md
       - llama.cpp: guide/configuration/llamacpp.md
       - vLLM: guide/configuration/vllm.md
+      - SGLang: guide/configuration/sglang.md
       - Moonshine: guide/configuration/moonshine.md
       - Cloud Offload: guide/configuration/cloud.md
       - Container Backends: guide/configuration/container-backends.md

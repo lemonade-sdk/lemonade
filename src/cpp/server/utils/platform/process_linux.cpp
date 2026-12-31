@@ -1,9 +1,15 @@
+#include <lemon/utils/linux_processes.h>
 #include <lemon/utils/process_platform.h>
 #include <lemon/utils/aixlog.hpp>
 
-#include <stdexcept>
-#include <iostream>
+#include <filesystem>
 #include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
 
 #include <unistd.h>
 #include <sys/types.h>
@@ -117,19 +123,95 @@ static void preserve_capabilities_for_exec() {
 }
 #endif
 
-static bool is_zombie_by_proc(pid_t pid) {
-    std::ifstream stat_file("/proc/" + std::to_string(pid) + "/stat");
-    std::string stat_line;
-    if (!std::getline(stat_file, stat_line)) {
-        return false;
-    }
+namespace {
 
-    // Process state is the first field after the final ')' of comm.
-    const auto close_paren = stat_line.rfind(')');
-    return close_paren != std::string::npos &&
-           close_paren + 2 < stat_line.size() &&
-           stat_line[close_paren + 2] == 'Z';
+struct ProcStat {
+    char state = '?';
+    int ppid = 0;
+    unsigned long long start_time = 0;
+};
+
+std::optional<ProcStat> read_proc_stat(int pid) {
+    std::ifstream file("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (!std::getline(file, line)) return std::nullopt;
+    // comm may hold spaces and parentheses; the fields start after its last ')'.
+    const size_t comm_end = line.rfind(')');
+    if (comm_end == std::string::npos || comm_end + 2 >= line.size()) return std::nullopt;
+    std::istringstream fields(line.substr(comm_end + 2));
+    std::string state;
+    ProcStat stat;
+    fields >> state >> stat.ppid;
+    std::string skipped;
+    for (int field = 5; field < 22; ++field) fields >> skipped;
+    fields >> stat.start_time;
+    if (!fields || state.empty()) return std::nullopt;
+    stat.state = state[0];
+    return stat;
 }
+
+template <typename Visit>
+void for_each_pid(Visit visit) {
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (!name.empty() && std::all_of(name.begin(), name.end(), ::isdigit)) {
+            visit(std::stoi(name));
+        }
+    }
+}
+
+}  // namespace
+
+static bool is_zombie_by_proc(pid_t pid) {
+    const auto stat = read_proc_stat(pid);
+    return stat && stat->state == 'Z';
+}
+
+namespace linux_processes {
+
+std::vector<ProcessId> descendants(int root) {
+    std::multimap<int, ProcessId> children;
+    for_each_pid([&](int pid) {
+        if (auto stat = read_proc_stat(pid)) children.insert({stat->ppid, {pid, stat->start_time}});
+    });
+    std::vector<ProcessId> found;
+    std::vector<int> pending = {root};
+    while (!pending.empty()) {
+        const int parent = pending.back();
+        pending.pop_back();
+        auto range = children.equal_range(parent);
+        for (auto it = range.first; it != range.second; ++it) {
+            found.push_back(it->second);
+            pending.push_back(it->second.pid);
+        }
+    }
+    return found;
+}
+
+std::vector<ProcessId> with_env_entry(const std::string& entry) {
+    const std::string needle = entry + '\0';
+    std::vector<ProcessId> found;
+    for_each_pid([&](int pid) {
+        std::ifstream file("/proc/" + std::to_string(pid) + "/environ", std::ios::binary);
+        if (!file) return;
+        const std::string environ_block((std::istreambuf_iterator<char>(file)),
+                                        std::istreambuf_iterator<char>());
+        if (environ_block.compare(0, needle.size(), needle) != 0 &&
+            environ_block.find('\0' + needle) == std::string::npos) {
+            return;
+        }
+        if (auto stat = read_proc_stat(pid)) found.push_back({pid, stat->start_time});
+    });
+    return found;
+}
+
+bool is_running(const ProcessId& process) {
+    const auto stat = read_proc_stat(process.pid);
+    return stat && stat->start_time == process.start_time && stat->state != 'Z';
+}
+
+}  // namespace linux_processes
 
 class LinuxProcessPlatform : public ProcessPlatform {
 public:
@@ -583,21 +665,62 @@ int LinuxProcessPlatform::run_with_output(
     char buffer[4096];
     ssize_t bytes_read;
     bool killed_by_callback = false;
+    bool child_reaped = false;
+    int status = 0;
 
     auto start_time = std::chrono::steady_clock::now();
+    const auto deadline = start_time + std::chrono::seconds(timeout_seconds);
 
     int flags = fcntl(stdout_pipe[0], F_GETFL, 0);
     fcntl(stdout_pipe[0], F_SETFL, flags | O_NONBLOCK);
 
-    while (true) {
-        if (timeout_seconds > 0) {
-            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::steady_clock::now() - start_time).count();
-            if (elapsed > timeout_seconds) {
-                ::kill(pid, SIGKILL);
-                killed_by_callback = true;
+    auto dispatch_lines = [&](bool can_kill_child) -> bool {
+        size_t pos;
+        while (true) {
+            size_t newline_pos = line_buffer.find('\n');
+            size_t cr_pos = line_buffer.find('\r');
+
+            if (newline_pos == std::string::npos && cr_pos == std::string::npos) {
                 break;
             }
+
+            if (newline_pos == std::string::npos) {
+                pos = cr_pos;
+            } else if (cr_pos == std::string::npos) {
+                pos = newline_pos;
+            } else {
+                pos = std::min(newline_pos, cr_pos);
+            }
+
+            std::string line = line_buffer.substr(0, pos);
+
+            size_t skip = 1;
+            if (pos + 1 < line_buffer.size() &&
+                line_buffer[pos] == '\r' && line_buffer[pos + 1] == '\n') {
+                skip = 2;
+            }
+            line_buffer = line_buffer.substr(pos + skip);
+
+            if (line.empty()) {
+                continue;
+            }
+
+            if (on_line && !on_line(line)) {
+                if (can_kill_child) {
+                    ::kill(pid, SIGKILL);
+                }
+                killed_by_callback = true;
+                return false;
+            }
+        }
+        return true;
+    };
+
+    while (true) {
+        if (timeout_seconds > 0 && std::chrono::steady_clock::now() >= deadline) {
+            ::kill(pid, SIGKILL);
+            killed_by_callback = true;
+            break;
         }
 
         bytes_read = read(stdout_pipe[0], buffer, sizeof(buffer) - 1);
@@ -606,55 +729,39 @@ int LinuxProcessPlatform::run_with_output(
             buffer[bytes_read] = '\0';
             line_buffer += buffer;
 
-            size_t pos;
-            while (true) {
-                size_t newline_pos = line_buffer.find('\n');
-                size_t cr_pos = line_buffer.find('\r');
-
-                if (newline_pos == std::string::npos && cr_pos == std::string::npos) {
-                    break;
-                }
-
-                if (newline_pos == std::string::npos) {
-                    pos = cr_pos;
-                } else if (cr_pos == std::string::npos) {
-                    pos = newline_pos;
-                } else {
-                    pos = std::min(newline_pos, cr_pos);
-                }
-
-                std::string line = line_buffer.substr(0, pos);
-
-                size_t skip = 1;
-                if (pos + 1 < line_buffer.size() &&
-                    line_buffer[pos] == '\r' && line_buffer[pos + 1] == '\n') {
-                    skip = 2;
-                }
-                line_buffer = line_buffer.substr(pos + skip);
-
-                if (line.empty()) {
-                    continue;
-                }
-
-                if (on_line && !on_line(line)) {
-                    ::kill(pid, SIGKILL);
-                    killed_by_callback = true;
-                    break;
-                }
+            if (!dispatch_lines(/*can_kill_child=*/true)) {
+                break;
             }
-
-            if (killed_by_callback) break;
         } else if (bytes_read == 0) {
             break;
         } else {
+            if (errno == EINTR) {
+                continue;
+            }
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                int status = 0;
                 pid_t result = waitpid(pid, &status, WNOHANG);
                 if (result > 0) {
-                    fcntl(stdout_pipe[0], F_SETFL, flags);
-                    while ((bytes_read = read(stdout_pipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-                        buffer[bytes_read] = '\0';
-                        line_buffer += buffer;
+                    child_reaped = true;
+                    // Keep draining in non-blocking mode so a descendant holding
+                    // the write end open cannot block past the deadline.
+                    while (true) {
+                        if (timeout_seconds > 0 && std::chrono::steady_clock::now() >= deadline) {
+                            killed_by_callback = true;
+                            break;
+                        }
+                        bytes_read = read(stdout_pipe[0], buffer, sizeof(buffer) - 1);
+                        if (bytes_read > 0) {
+                            buffer[bytes_read] = '\0';
+                            line_buffer += buffer;
+                            if (!dispatch_lines(/*can_kill_child=*/false)) {
+                                break;
+                            }
+                            continue;
+                        }
+                        if (bytes_read < 0 && errno == EINTR) {
+                            continue;
+                        }
+                        break;
                     }
                     break;
                 }
@@ -672,8 +779,31 @@ int LinuxProcessPlatform::run_with_output(
 
     close(stdout_pipe[0]);
 
-    int status = 0;
-    waitpid(pid, &status, 0);
+    if (!child_reaped) {
+        if (timeout_seconds > 0 && !killed_by_callback) {
+            while (true) {
+                pid_t result = waitpid(pid, &status, WNOHANG);
+                if (result > 0) {
+                    child_reaped = true;
+                    break;
+                }
+                if (result < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    ::kill(pid, SIGKILL);
+                    killed_by_callback = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
+        if (!child_reaped) {
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+            }
+        }
+    }
 
     if (killed_by_callback) {
         return -1;

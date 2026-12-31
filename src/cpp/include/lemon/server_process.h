@@ -59,6 +59,7 @@ public:
     // it after releasing its locks: it may run a command for seconds. Empty
     // when running() already answers for the server, as for a native one.
     virtual std::function<ServerPresence()> presence_probe() const { return {}; }
+    virtual bool in_container() const { return false; }
 
     utils::ProcessHandle handle() const { return handle_; }
     const std::vector<std::string>& command_line() const { return command_line_; }
@@ -108,6 +109,9 @@ public:
     // The client can outlive its container, for instance when the tool's own
     // state is lost, so the probe asks the tool about the container by name.
     std::function<ServerPresence()> presence_probe() const override;
+    bool in_container() const override { return true; }
+
+    const std::string& name() const { return name_; }
 
 private:
     std::string recipe_;

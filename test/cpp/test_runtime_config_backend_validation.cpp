@@ -120,6 +120,23 @@ int main() {
 #endif
     }
 
+    try {
+        RuntimeConfig::validate_backend_choice("loom", "system");
+#if defined(__linux__) || defined(__APPLE__)
+        std::puts("[PASS] loom system backend is accepted on Linux and macOS");
+#else
+        std::puts("[FAIL] loom system backend was accepted on an unsupported platform");
+        ++failures;
+#endif
+    } catch (const std::invalid_argument& error) {
+#if defined(__linux__) || defined(__APPLE__)
+        std::printf("[FAIL] loom system backend was rejected on Linux/macOS: %s\n", error.what());
+        ++failures;
+#else
+        std::puts("[PASS] loom system backend is rejected on unsupported platforms");
+#endif
+    }
+
     expect_args_variant(lemon::backends::llamacpp::descriptor, "cuda", "--threads 4");
     expect_args_variant(lemon::backends::whispercpp::descriptor, "vulkan", "--convert");
     expect_args_variant(lemon::backends::whispercpp::descriptor, "rocm", "--convert");
@@ -142,6 +159,8 @@ int main() {
     expect_accepted("flm", "args", "");
     expect_accepted("ryzenai", "server_bin", "latest");
     expect_accepted("hrx", "hrx_bin", "builtin");
+    expect_accepted("loom", "hrx_bin", "builtin");
+    expect_accepted("loom", "prefer_system", true);
     expect_accepted("thenoise", "rocm_bin", "builtin");
     expect_accepted("thenoise", "cuda_bin", "builtin");
 
