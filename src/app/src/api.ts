@@ -350,6 +350,20 @@ export interface DirectorySettings {
   canPersist: boolean;
 }
 
+/** GET /api/v1/backends/versions: the versions a backend publishes. */
+export interface BackendVersions {
+  recipe: string;
+  backend: string;
+  format: string;
+  custom_allowed: boolean;
+  selected?: string;
+  pinned: string;
+  latest: string;
+  available: boolean;
+  versions: string[];
+  error?: string;
+}
+
 export interface ChatCompletionStats {
   content: string;
   reasoning: string;
@@ -2297,6 +2311,11 @@ class LemonadeAPI {
       method: 'POST',
       body: changes,
     });
+  }
+
+  async getBackendVersions(recipe: string, backend: string): Promise<BackendVersions> {
+    const query = new URLSearchParams({ recipe, backend });
+    return this._json<BackendVersions>(`/api/v1/backends/versions?${query}`);
   }
 
   async getDefaultContextSize(): Promise<LemonadeContextDefault | undefined> {

@@ -283,6 +283,7 @@ class EndpointTests(ServerTestBase):
             "images/generations",
             "install",
             "uninstall",
+            "backends/versions",
         ]
 
         session = requests.Session()
@@ -821,6 +822,32 @@ class EndpointTests(ServerTestBase):
                     "counter works, but npu_percent is null",
                 )
         print(f"[OK] /system-stats npu_percent={npu}")
+
+    def test_002e_backends_versions_endpoint(self):
+        """The backend version list answers without the registry when custom
+        versions are off, and validates its required arguments."""
+        response = requests.get(
+            f"{self.base_url}/backends/versions",
+            params={"recipe": "gufo", "backend": "rocm"},
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["recipe"], "gufo")
+        self.assertEqual(data["backend"], "rocm")
+        self.assertIn(data["format"], ["container", "native", "python", ""])
+        self.assertIsInstance(data["custom_allowed"], bool)
+        self.assertIsInstance(data.get("versions", []), list)
+        if not data["custom_allowed"]:
+            self.assertFalse(
+                data["available"],
+                "no version list should be served while custom_backend_versions is off",
+            )
+
+        missing = requests.get(
+            f"{self.base_url}/backends/versions", timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(missing.status_code, 400)
 
     def test_003_models_list(self):
         """Test listing available models via /models endpoint."""
@@ -1518,10 +1545,7 @@ class EndpointTests(ServerTestBase):
             loaded_before["pid"],
             "Idempotent /load should keep the same wrapped backend process",
         )
-        print(
-            f"[OK] Idempotent /load with same options kept PID "
-            f"{loaded_after['pid']}"
-        )
+        print(f"[OK] Idempotent /load with same options kept PID {loaded_after['pid']}")
 
     def test_012b_load_reloads_on_option_change(self):
         """Test that /load evicts and reloads when options differ.
@@ -1628,8 +1652,7 @@ class EndpointTests(ServerTestBase):
         )
 
         print(
-            f"[OK] /load after auto-load was a no-op and kept PID "
-            f"{loaded_after['pid']}"
+            f"[OK] /load after auto-load was a no-op and kept PID {loaded_after['pid']}"
         )
 
     def _options_url(self, model=ENDPOINT_TEST_MODEL):
@@ -8918,8 +8941,7 @@ class EndpointTests(ServerTestBase):
             # --- The original server must still be healthy ---
             self.assertTrue(
                 _lemond_health_ok(port, headers),
-                "First lemond should remain healthy after the duplicate was "
-                "rejected.",
+                "First lemond should remain healthy after the duplicate was rejected.",
             )
 
             print(

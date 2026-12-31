@@ -595,6 +595,11 @@ bool RuntimeConfig::enable_dgpu_gtt() const {
     return config_.value("enable_dgpu_gtt", false);
 }
 
+bool RuntimeConfig::custom_backend_versions() const {
+    std::shared_lock lock(mutex_);
+    return config_.value("custom_backend_versions", false);
+}
+
 std::string RuntimeConfig::default_model_source() const {
     std::shared_lock lock(mutex_);
     return config_.value("default_model_source", std::string("huggingface"));
@@ -997,6 +1002,7 @@ void RuntimeConfig::validate(const std::string& key, const json& value) const {
                key == "auto_update_models" ||
                key == "no_fetch_executables" ||
                key == "disable_model_filtering" ||
+               key == "custom_backend_versions" ||
                key == "enable_dgpu_gtt") {
         if (!value.is_boolean()) {
             throw std::invalid_argument("'" + key + "' must be a boolean");

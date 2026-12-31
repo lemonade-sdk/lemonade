@@ -85,6 +85,10 @@ public:
     bool no_fetch_executables() const;
     bool disable_model_filtering() const;
     bool enable_dgpu_gtt() const;
+    // When true, a container backend's *_bin "latest"/tag selects a published
+    // image version instead of the version lemonade pins. See
+    // BackendUtils::get_effective_container_pin().
+    bool custom_backend_versions() const;
     std::string default_model_source() const;
     std::string backend_source() const;
     std::string rocm_channel() const;

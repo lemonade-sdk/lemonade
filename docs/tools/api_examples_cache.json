@@ -1001,6 +1001,37 @@
       "bytes": 884780
     }
   },
+  "fd703411de98a6623ca8951c80d024d2f57beffbba020f3378f4c35408fee705": {
+    "route": "lemonade.backend_versions",
+    "format": "Json",
+    "request": {
+      "method": "GET",
+      "path": "/v1/backends/versions",
+      "query": {
+        "recipe": "gufo",
+        "backend": "rocm"
+      },
+      "json": null,
+      "form": {},
+      "files": {}
+    },
+    "response": {
+      "status": 200,
+      "content_type": "application/json",
+      "body": {
+        "available": false,
+        "backend": "rocm",
+        "custom_allowed": false,
+        "error": "set custom_backend_versions to choose a version",
+        "format": "container",
+        "latest": "0.44.0@c8700c98daa1",
+        "pinned": "0.44.0@c8700c98daa1",
+        "recipe": "gufo",
+        "selected": "",
+        "versions": []
+      }
+    }
+  },
   "724390ece79ee8dedee6baedfb4c894d30b17bf73017ddf5a1723e0bb69e4758": {
     "route": "lemonade.classify",
     "format": "Json",

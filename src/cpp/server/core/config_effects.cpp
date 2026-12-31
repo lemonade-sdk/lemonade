@@ -77,6 +77,9 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
     } else if (key == "rocm_channel") {
         // Backends with ROCm channels report the active channel's install and pin.
         SystemInfoCache::invalidate_recipes();
+    } else if (key == "custom_backend_versions") {
+        // A container backend's expected version depends on this flag.
+        SystemInfoCache::invalidate_recipes();
     } else if (key == "telemetry") {
         if (value.is_object()) {
             if (value.contains("enabled")) {
