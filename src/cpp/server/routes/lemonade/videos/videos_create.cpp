@@ -8,6 +8,7 @@
 #include "lemon/jobs/job_manager.h"
 #include "lemon/model_manager.h"
 #include "lemon/model_types.h"
+#include "lemon/nexus_manager.h"
 #include "lemon/server/api_route.h"
 #include "lemon/server/shared_args.h"
 #include "lemon/server/video_store.h"
@@ -221,7 +222,8 @@ public:
             std::vector<lemon::jobs::StepRecord> steps;
             steps.push_back(std::move(step));
             const std::string id =
-                ctx_.job_manager->create("video", std::move(steps), lemon::jobs::json::object());
+                ctx_.job_manager->create("video", std::move(steps), lemon::jobs::json::object(),
+                                         nexus_access::request_from_mesh_peer());
 
             const auto job = ctx_.job_manager->get(id);
             json body = {{"id", id},

@@ -1,20 +1,89 @@
 #!/usr/bin/make -f
 
+include /usr/share/dpkg/architecture.mk
+include /usr/share/dpkg/pkg-info.mk
+include /usr/share/dpkg/buildflags.mk
+
 DEB_BUILD_DIR := obj-$(DEB_HOST_GNU_TYPE)
+NEXUS_CRATES := src/LemonadeNexusSDK/crates/boringtun-ffi src/LemonadeNexusSDK/crates/virtual-netstack
+
+ifneq ($(filter pkg.lemonade.nonexus,$(DEB_BUILD_PROFILES)),)
+LEMONADE_ENABLE_NEXUS := OFF
+else
+LEMONADE_ENABLE_NEXUS := ON
+include /usr/share/rustc/architecture.mk
+DH_CARGO_BUILT_USING := $(firstword $(wildcard /usr/share/cargo/bin/dh-cargo-built-using /usr/bin/dh-cargo-built-using))
+
+export CARGO_HOME = $(CURDIR)/debian/cargo_home
+export CARGO_NET_OFFLINE = true
+export DEB_CARGO_CRATE = lemonade_$(DEB_VERSION_UPSTREAM)
+export DEB_HOST_RUST_TYPE DEB_HOST_GNU_TYPE
+endif
+
+export CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 
 %:
 	dh $@ --buildsystem=cmake+ninja
 
+override_dh_auto_clean:
+	dh_auto_clean
+	rm -rf debian/cargo_home debian/cargo_registry
+	for crate in $(NEXUS_CRATES); do \
+		name=$$(basename "$$crate"); \
+		if [ -f "debian/$$name.Cargo.lock.bak" ]; then \
+			mv "debian/$$name.Cargo.lock.bak" "$$crate/Cargo.lock"; \
+		fi; \
+	done
+
 override_dh_auto_configure:
+ifeq ($(LEMONADE_ENABLE_NEXUS),ON)
+	# Configure Cargo offline via dh-cargo's wrapper.
+	# Launchpad PPA and CI builds populate debian/rust-vendor via
+	# debian/vendor-rust-crates until the missing crates (boringtun, smoltcp,
+	# etc.) are packaged in Debian/Ubuntu. Once system librust-*-dev packages
+	# are installed, dh-cargo links /usr/share/cargo/registry directly.
+	if [ -d debian/rust-vendor ]; then \
+		/usr/share/cargo/bin/cargo prepare-debian debian/rust-vendor; \
+	else \
+		/usr/share/cargo/bin/cargo prepare-debian debian/cargo_registry --link-from-system; \
+		for crate in $(NEXUS_CRATES); do \
+			name=$$(basename "$$crate"); \
+			if [ -f "$$crate/Cargo.lock" ] && [ ! -f "debian/$$name.Cargo.lock.bak" ]; then \
+				cp "$$crate/Cargo.lock" "debian/$$name.Cargo.lock.bak"; \
+			fi; \
+			rm -f "$$crate/Cargo.lock"; \
+			/usr/share/cargo/bin/cargo -Zavoid-dev-deps generate-lockfile --offline --manifest-path "$$crate/Cargo.toml"; \
+		done; \
+	fi
+	# Invoke /usr/share/cargo/bin/cargo directly whenever /usr/bin/cargo >= 1.85
+	# (Debian 13+, Ubuntu 26.04+). Ubuntu 24.04 ships /usr/bin/cargo 1.75, so
+	# CMake falls back to /usr/lib/rust-1.85/bin/cargo using CARGO_HOME above.
 	# BUILD_TESTING=OFF: override_dh_auto_test is a no-op and no test binary is
 	# packaged, so the unit-test targets would be built and discarded.
-	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF
+	CARGO_CMAKE_ARGS=""; \
+	SYS_CARGO_VER=$$(/usr/bin/cargo --version 2>/dev/null | sed -n 's/^cargo \([0-9]*\.[0-9]*\).*/\1/p'); \
+	if [ -n "$$SYS_CARGO_VER" ] && [ "$$(printf '%s\n' 1.85 "$$SYS_CARGO_VER" | sort -V | head -n1)" = 1.85 ]; then \
+		CARGO_CMAKE_ARGS="-DLEMONADE_CARGO_EXECUTABLE=/usr/share/cargo/bin/cargo -DLEMONADE_NEXUS_CARGO_TARGET=$(DEB_HOST_RUST_TYPE)"; \
+	fi; \
+	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DLEMONADE_ENABLE_NEXUS=ON $$CARGO_CMAKE_ARGS
+else
+	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DLEMONADE_ENABLE_NEXUS=OFF
+endif
 
 override_dh_auto_test:
 	# No tests configured
 
 override_dh_install:
 	dh_install
+
+override_dh_gencontrol:
+ifeq ($(LEMONADE_ENABLE_NEXUS),ON)
+	if [ -d debian/cargo_registry ] && [ -n "$(DH_CARGO_BUILT_USING)" ]; then \
+		CARGO_BUILT_USING_TARGET_DIR=$(CURDIR)/$(DEB_BUILD_DIR)/nexus-sdk/cargo/$(DEB_HOST_RUST_TYPE)/release \
+			$(DH_CARGO_BUILT_USING) lemonade-server; \
+	fi
+endif
+	dh_gencontrol
 
 # #2125: ship per-user lemond.service DISABLED to avoid port conflicts with
 # the system service in every --user session.

@@ -310,12 +310,13 @@ bool agent_needs_config_sync(const std::string& agent) {
 bool build_agent_config(const std::string& agent,
                         const std::string& host,
                         int port,
+                        bool is_ssl,
                         const std::string& model,
                         const std::string& api_key,
                         const AgentLaunchOptions& launch_options,
                         AgentConfig& config,
                         std::string& error_message) {
-    const std::string base = build_agent_server_base_url(host, port);
+    const std::string base = build_agent_server_base_url(host, port, is_ssl);
 
     if (agent == "claude") {
         configure_claude_agent(base, model, api_key, config);

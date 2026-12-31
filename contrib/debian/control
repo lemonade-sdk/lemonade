@@ -4,8 +4,10 @@ Maintainer: Mario Limonciello <superm1@debian.org>
 Section: utils
 Testsuite: autopkgtest-pkg-python
 Build-Depends:
+ cargo (>= 1.85) <!pkg.lemonade.nonexus> | cargo-1.85 <!pkg.lemonade.nonexus>,
  cmake,
  debhelper-compat (= 13),
+ dh-cargo <!pkg.lemonade.nonexus>,
  dh-cmake,
  dh-cmake-compat (= 1),
  dh-sequence-cmake,
@@ -16,6 +18,8 @@ Build-Depends:
  libcpp-httplib-dev (>> 0.26),
  libcurl4-openssl-dev,
  libjs-katex,
+ libsodium-dev (>= 1.0.18) <!pkg.lemonade.nonexus>,
+ libspdlog-dev <!pkg.lemonade.nonexus>,
  libssl-dev,
  libsystemd-dev,
  libwebsockets-dev,
@@ -40,6 +44,7 @@ Build-Depends:
  nodejs,
  pkgconf,
  python3,
+ rustc (>= 1.85) <!pkg.lemonade.nonexus> | rustc-1.85 <!pkg.lemonade.nonexus>,
 Vcs-Browser: https://salsa.debian.org/debian/lemonade
 Vcs-Git: https://salsa.debian.org/debian/lemonade.git
 Homepage: https://lemonade-server.ai/
@@ -54,7 +59,9 @@ Depends:
  unzip,
  libatomic1,
  libgomp1,
+Static-Built-Using: ${cargo:Static-Built-Using}
 Recommends:
+ libsecret-1-0,
  podman | docker.io | docker-ce,
  crun,
  libvulkan1,

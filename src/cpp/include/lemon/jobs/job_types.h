@@ -144,6 +144,7 @@ struct Job {
     std::string name;
     JobStatus status = JobStatus::Queued;
     bool deleted = false;
+    bool mesh_peer = false;
     json inputs = json::object();
     json context = json::object();
     // Media budget bookkeeping, not job data.
@@ -190,6 +191,7 @@ struct Job {
                   {"created_at", created_at}};
         if (!media_extract_bytes.empty()) j["media_extract_bytes"] = media_extract_bytes;
         if (deleted) j["deleted"] = true;
+        if (mesh_peer) j["mesh_peer"] = true;
         if (!started_at.empty()) j["started_at"] = started_at;
         if (!finished_at.empty()) j["finished_at"] = finished_at;
         if (!stopped_at.empty()) j["stopped_at"] = stopped_at;
@@ -201,6 +203,7 @@ struct Job {
     json to_api_json() const {
         json j = to_json();
         j.erase("media_extract_bytes");
+        j.erase("mesh_peer");
         return j;
     }
 
@@ -210,6 +213,7 @@ struct Job {
         job.name = j.value("name", "");
         if (j.contains("status")) job.status = job_status_from_string(j["status"].get<std::string>());
         job.deleted = j.value("deleted", false);
+        job.mesh_peer = j.value("mesh_peer", false);
         if (j.contains("inputs")) job.inputs = j["inputs"];
         if (j.contains("context")) job.context = j["context"];
         if (j.contains("media_extract_bytes") && j["media_extract_bytes"].is_object())

@@ -22,6 +22,8 @@ RUN for attempt in 1 2 3 4 5; do \
             nodejs \
             npm \
             python3 \
+            cargo-1.85 \
+            rustc-1.85 \
         && break; \
         if [ "$attempt" -eq 5 ]; then \
             echo "apt-get failed after 5 attempts" >&2; \
@@ -95,6 +97,7 @@ ENV XDG_RUNTIME_DIR=/run/lemonade
 # Copy built executables and resources from builder
 COPY --from=builder /app/build/lemond ./lemond
 COPY --from=builder /app/build/lemonade ./lemonade
+COPY --from=builder /app/build/liblemonade_nexus_sdk.so ./liblemonade_nexus_sdk.so
 COPY --from=builder /app/build/resources ./resources
 
 # Make executables executable

@@ -139,8 +139,33 @@ jobs:
           restore-keys: |
             fetchcontent-windows-vs2026-
 
+      - name: Compute Nexus SDK cache key
+        id: nexus_sdk_cache_key
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release-v') && inputs.enable_signing != true }}
+        shell: PowerShell
+        run: |
+          $image = if ($env:ImageVersion) { $env:ImageVersion } else { "unknown" }
+          $openssl = "none"
+          foreach ($candidate in @($env:OPENSSL_ROOT_DIR, "C:\Program Files\OpenSSL", "C:\Program Files\OpenSSL-Win64", "C:\OpenSSL-Win64")) {
+            if ($candidate -and (Test-Path (Join-Path $candidate "bin\openssl.exe"))) {
+              $ver = (& (Join-Path $candidate "bin\openssl.exe") version 2>$null) -replace '[^A-Za-z0-9._-]', '-'
+              if ($ver) { $openssl = $ver; break }
+            }
+          }
+          "toolchain=$image-$openssl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Cache prebuilt Nexus SDK
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release-v') && inputs.enable_signing != true }}
+        uses: actions/cache@v5
+        with:
+          path: .cache/nexus-sdk
+          # Exact key only: any change to the vendored SDK, build rules, runner image/MSVC, or OpenSSL forces a clean rebuild.
+          key: nexus-sdk-windows-${{ steps.nexus_sdk_cache_key.outputs.toolchain }}-${{ hashFiles('src/LemonadeNexusSDK/**', 'cmake/nexus/**', 'cmake/NexusSDK.cmake') }}
+
       - name: Run setup.ps1 to configure environment
         shell: PowerShell
+        env:
+          LEMONADE_NEXUS_PREBUILT_DIR: ${{ (!startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release-v') && inputs.enable_signing != true) && format('{0}\.cache\nexus-sdk', github.workspace) || '' }}
         run: |
           $ErrorActionPreference = "Stop"
           .\setup.ps1
@@ -196,6 +221,11 @@ jobs:
           }
 
           if ($failures.Count -gt 0) { exit 1 }
+          if (-not (Test-Path ".cache\nexus-sdk\lemonade_nexus_sdk.dll") -and (Test-Path "build\nexus-sdk\Release\lemonade_nexus_sdk.dll")) {
+              New-Item -ItemType Directory -Path ".cache\nexus-sdk" -Force | Out-Null
+              Copy-Item "build\nexus-sdk\Release\lemonade_nexus_sdk.dll" ".cache\nexus-sdk\" -Force
+              Copy-Item "build\nexus-sdk\Release\lemonade_nexus_sdk.lib" ".cache\nexus-sdk\" -Force
+          }
           Write-Host "Build and packaging successful!" -ForegroundColor Green
 
       - name: Upload Lemonade Server Installers
@@ -255,8 +285,32 @@ jobs:
           restore-keys: |
             fetchcontent-windows-vs2026-
 
+      - name: Compute Nexus SDK cache key
+        id: nexus_sdk_cache_key
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release-v') && inputs.enable_signing != true }}
+        shell: PowerShell
+        run: |
+          $image = if ($env:ImageVersion) { $env:ImageVersion } else { "unknown" }
+          $openssl = "none"
+          foreach ($candidate in @($env:OPENSSL_ROOT_DIR, "C:\Program Files\OpenSSL", "C:\Program Files\OpenSSL-Win64", "C:\OpenSSL-Win64")) {
+            if ($candidate -and (Test-Path (Join-Path $candidate "bin\openssl.exe"))) {
+              $ver = (& (Join-Path $candidate "bin\openssl.exe") version 2>$null) -replace '[^A-Za-z0-9._-]', '-'
+              if ($ver) { $openssl = $ver; break }
+            }
+          }
+          "toolchain=$image-$openssl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Restore prebuilt Nexus SDK
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release-v') && inputs.enable_signing != true }}
+        uses: actions/cache/restore@v5
+        with:
+          path: .cache/nexus-sdk
+          key: nexus-sdk-windows-${{ steps.nexus_sdk_cache_key.outputs.toolchain }}-${{ hashFiles('src/LemonadeNexusSDK/**', 'cmake/nexus/**', 'cmake/NexusSDK.cmake') }}
+
       - name: Run setup.ps1 to configure environment
         shell: PowerShell
+        env:
+          LEMONADE_NEXUS_PREBUILT_DIR: ${{ (!startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release-v') && inputs.enable_signing != true) && format('{0}\.cache\nexus-sdk', github.workspace) || '' }}
         run: |
           $ErrorActionPreference = "Stop"
           .\setup.ps1
@@ -340,7 +394,7 @@ jobs:
           set -euo pipefail
           bash .github/scripts/retry.sh bash -c 'sudo apt-get update && \
             sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev patchelf'
+            libayatana-appindicator3-dev librsvg2-dev libudev-dev patchelf'
 
       - name: Compile-check the Tauri host
         working-directory: src/app/src-tauri
@@ -446,13 +500,27 @@ jobs:
     needs: full-ci-gate
     if: >-
       !cancelled() && needs.full-ci-gate.result == 'success'
-    name: Build Lemonade .deb Package
+    name: Build Lemonade .deb Package (Ubuntu ${{ matrix.release }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The 24.04 package keeps the lemonade-deb artifact name that the
+          # .deb test jobs download; the newer release only adds a package.
+          - release: '24.04'
+            codename: noble
+            artifact: lemonade-deb
+          - release: '26.04'
+            codename: resolute
+            artifact: lemonade-deb-26.04
     outputs:
+      # Both legs compute the same version string (the Ubuntu release is a
+      # suffix of the Debian version, not part of this output).
       version: ${{ steps.get_version.outputs.version }}
     container:
-      image: ghcr.io/lemonade-sdk/lemonade/build-environment:ubuntu24.04
+      image: ghcr.io/lemonade-sdk/lemonade/build-environment:ubuntu${{ matrix.release }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -494,8 +562,8 @@ jobs:
         id: get_version
         uses: ./.github/actions/prepare-debian-build
         with:
-          release: '24.04'
-          codename: 'noble'
+          release: ${{ matrix.release }}
+          codename: ${{ matrix.codename }}
 
       - name: Build Debian package
         id: build_deb
@@ -523,7 +591,7 @@ jobs:
       - name: Upload .deb package
         uses: actions/upload-artifact@v7
         with:
-          name: lemonade-deb
+          name: ${{ matrix.artifact }}
           # The second pattern sits under the first one's directory, so the
           # artifact root, and where the lemonade packages land, is unchanged.
           path: |
@@ -1070,6 +1138,7 @@ jobs:
           path: |
             build/lemond
             build/lemonade
+            build/liblemonade_nexus_sdk.so
             build/resources/
           retention-days: 7
 
@@ -1127,8 +1196,30 @@ jobs:
           "OPENSSL_ROOT_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "CMAKE_LIBRARY_PATH=$root\lib\VC\x64\MT" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Compute Nexus SDK cache key
+        id: nexus_sdk_cache_key
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release-v') && inputs.enable_signing != true }}
+        shell: PowerShell
+        run: |
+          $image = if ($env:ImageVersion) { $env:ImageVersion } else { "unknown" }
+          $openssl = "none"
+          if ($env:OPENSSL_ROOT_DIR -and (Test-Path (Join-Path $env:OPENSSL_ROOT_DIR "bin\openssl.exe"))) {
+            $ver = (& (Join-Path $env:OPENSSL_ROOT_DIR "bin\openssl.exe") version 2>$null) -replace '[^A-Za-z0-9._-]', '-'
+            if ($ver) { $openssl = $ver }
+          }
+          "toolchain=$image-$openssl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Restore prebuilt Nexus SDK
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release-v') && inputs.enable_signing != true }}
+        uses: actions/cache/restore@v5
+        with:
+          path: .cache/nexus-sdk
+          key: nexus-sdk-windows-${{ steps.nexus_sdk_cache_key.outputs.toolchain }}-${{ hashFiles('src/LemonadeNexusSDK/**', 'cmake/nexus/**', 'cmake/NexusSDK.cmake') }}
+
       - name: Build embeddable archive
         shell: PowerShell
+        env:
+          LEMONADE_NEXUS_PREBUILT_DIR: ${{ (!startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release-v') && inputs.enable_signing != true) && format('{0}\.cache\nexus-sdk', github.workspace) || '' }}
         run: |
           $ErrorActionPreference = "Stop"
 

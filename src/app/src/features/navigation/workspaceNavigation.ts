@@ -57,6 +57,7 @@ export const WORKSPACE_NAVIGATION = {
     defineSection('model-storage', 'Cache and custom directories', 'hard-drive'),
     defineSection('cloud-providers', 'OpenAI-compatible services', 'cloud'),
     defineSection('mcp-gateway', 'Tools and external servers', 'tools'),
+    { ...defineSection('nexus', 'Account and devices', 'user-round'), label: 'Accounts' },
     defineSection('help-and-support', 'Docs, releases and community', 'book-open'),
   ] as const, 'Settings'),
 } as const;
@@ -69,6 +70,9 @@ export type WorkspaceRoute =
   | { workspace: 'monitor'; section: MonitorSection }
   | { workspace: 'connect'; section: ConnectSection };
 
+// Section ids that earlier releases linked to, mapped to the section that replaced them.
+const RENAMED_CONNECT_SECTIONS: Readonly<Record<string, ConnectSection>> = { 'devices-and-mesh': 'nexus' };
+
 export function isRoutedWorkspace(value: string): value is RoutedWorkspace {
   return value in WORKSPACE_NAVIGATION;
 }
@@ -79,7 +83,8 @@ export function workspaceRouteFromPath(path: string): WorkspaceRoute | null {
   if (rest.length > 0 || !isRoutedWorkspace(workspaceValue)) return null;
 
   const definition = WORKSPACE_NAVIGATION[workspaceValue];
-  const section = sectionValue || definition.defaultSection;
+  const renamed = workspaceValue === 'connect' ? RENAMED_CONNECT_SECTIONS[sectionValue] : undefined;
+  const section = renamed ?? (sectionValue || definition.defaultSection);
   if (!definition.sections.some(item => item.id === section)) return null;
   return { workspace: workspaceValue, section } as WorkspaceRoute;
 }

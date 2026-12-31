@@ -34,6 +34,11 @@ runs:
         fi
         bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" bash -c "apt-get update && $build_dep"
 
+    - name: Vendor Rust crates
+      # The package must build offline (Launchpad), so its source carries the crates.
+      shell: bash
+      run: debian/vendor-rust-crates
+
     - name: Build Debian package
       id: build
       shell: bash

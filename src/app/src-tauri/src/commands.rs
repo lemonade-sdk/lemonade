@@ -18,8 +18,10 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 // ---------- Window controls ----------
 
+pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
+
 fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
-    app.get_webview_window("main")
+    app.get_webview_window(MAIN_WINDOW_LABEL)
 }
 
 #[tauri::command]
