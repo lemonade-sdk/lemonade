@@ -457,6 +457,9 @@ if(NOT USE_SYSTEM_CURL)
         set(CMAKE_USE_SCHANNEL ON CACHE INTERNAL "")
     elseif(APPLE)
         set(CURL_USE_SECTRANSP ON CACHE INTERNAL "")
+        # A CA file would replace the certificates macOS trusts, not add to them.
+        set(CURL_CA_BUNDLE "none" CACHE INTERNAL "")
+        set(CURL_CA_PATH "none" CACHE INTERNAL "")
     else()
         set(CURL_USE_OPENSSL ON CACHE INTERNAL "")
     endif()
@@ -4282,6 +4285,13 @@ if(BUILD_TESTING AND EXISTS "${_HTTP_CLIENT_SECURITY_TEST_SRC}")
     add_executable(test_http_client_security test/cpp/test_http_client_security.cpp)
     target_link_libraries(test_http_client_security PRIVATE lemonade-server-core)
     add_cpp_ci_test(HttpClientSecurityTest CI OFF COMMAND test_http_client_security)
+endif()
+
+set(_CURL_TRUST_STORE_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_curl_trust_store.cpp")
+if(APPLE AND BUILD_TESTING AND EXISTS "${_CURL_TRUST_STORE_TEST_SRC}")
+    add_executable(test_curl_trust_store test/cpp/test_curl_trust_store.cpp)
+    target_link_libraries(test_curl_trust_store PRIVATE lemonade-server-core)
+    add_cpp_ci_test(CurlTrustStoreTest CI ON COMMAND test_curl_trust_store)
 endif()
 
 # Network-free fixtures for the built-in web search result parser.
