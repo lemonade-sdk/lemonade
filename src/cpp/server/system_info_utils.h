@@ -11,6 +11,7 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -284,6 +285,19 @@ inline std::string cuda_min_driver_version(const std::string& recipe,
         if (os == "linux") return legacy_cuda ? "525.60.13" : "580";
     }
     return "";
+}
+
+inline bool is_gfx1103_radeon_name(const std::string& name) {
+    static const std::regex model(R"((^|[^a-z0-9])7[468]0m([^a-z0-9]|$))",
+                                  std::regex::icase);
+    return std::regex_search(name, model);
+}
+
+inline bool is_gfx1103_pnp_device(const std::string& pnp_id) {
+    // Hawk Point, Phoenix 1 and Phoenix 2 share gfx1103 even when WMI omits the model.
+    static const std::regex device(R"(^PCI\\VEN_1002&DEV_(1900|15BF|15C8)(&|\\|$))",
+                                   std::regex::icase);
+    return std::regex_search(pnp_id, device);
 }
 
 // KFD publishes a GPU's ISA as packed decimal (110501 -> gfx1151), where the minor and

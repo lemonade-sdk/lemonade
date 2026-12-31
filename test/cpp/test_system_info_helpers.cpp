@@ -531,6 +531,26 @@ int main() {
         "does not match any wildcard family",
         device_matches_constraint("gfx1151", {"gfx103X", "gfx110X"}), false);
 
+    for (const auto* name : {"AMD Radeon 780M Graphics", "AMD Radeon(tm) 760m",
+                             "AMD Radeon (740M) Graphics"}) {
+        failures += !expect_bool(name, lemon::system_info_detail::is_gfx1103_radeon_name(name), true);
+    }
+    for (const auto* name : {"AMD Radeon HD 8760M", "AMD Radeon HD 6740M",
+                             "AMD Radeon HD 8780M", "AMD Radeon X780M", "AMD Radeon 780MX",
+                             "AMD Radeon 780M2", "AMD Radeon RX 7800 XT", "AMD Radeon(TM) Graphics"}) {
+        failures += !expect_bool(name, lemon::system_info_detail::is_gfx1103_radeon_name(name), false);
+    }
+    for (const auto* id : {R"(PCI\VEN_1002&DEV_1900&SUBSYS_12345678&REV_06\4&123&0&0041)",
+                           R"(pci\ven_1002&dev_15bf\4&123)", R"(PCI\VEN_1002&DEV_15C8)"}) {
+        failures += !expect_bool(id, lemon::system_info_detail::is_gfx1103_pnp_device(id), true);
+    }
+    for (const auto* id : {"", R"(PCI\VEN_1002)", R"(PCI\VEN_1002&DEV_15E7&REV_C1)",
+                           R"(PCI\VEN_1022&DEV_1900)", R"(PCI\VEN_1002&DEV_19000)",
+                           R"(PCI\VEN_1002&DEV_15C8B)", R"(USB\VEN_1002&DEV_15BF)",
+                           R"(PCI\VEN_1002&DEV_0000&SUBSYS_19001002)"}) {
+        failures += !expect_bool(id, lemon::system_info_detail::is_gfx1103_pnp_device(id), false);
+    }
+
     // KFD publishes a GPU's ISA as packed decimal, with hex minor and step nibbles.
     failures += !expect_string(
         "gfx_target_version 110501 is gfx1151",
