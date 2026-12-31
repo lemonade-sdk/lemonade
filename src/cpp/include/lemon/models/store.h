@@ -82,6 +82,17 @@ public:
     // still current.
     std::uint64_t generation() const;
 
+    // Locks the writer mutex without opening a write scope, so an operation
+    // that changes no rows can be ordered against publication without
+    // republishing a snapshot on exit (a Write would publish on destruction
+    // even when the draft is unchanged).
+    std::unique_lock<std::mutex> writer_lock();
+
+    // Bumps the invalidation epoch so a compose that started before the
+    // change refuses to commit, without publishing or marking the set
+    // stale. Must be called while holding the lock from writer_lock().
+    void bump_invalidation_epoch_locked();
+
     // Marks the published set stale: the next read composes a new one. Nothing is copied
     // and nothing is published here, so invalidating twice and rebuilding once bumps the
     // generation once -- from the rebuild that changed the set, which is what a
