@@ -183,6 +183,21 @@
             "mappings"
           ],
           "additionalProperties": false
+        },
+        "memory_path": {
+          "type": "string",
+          "minLength": 2,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)+$"
+        },
+        "budget_path": {
+          "type": "string",
+          "minLength": 2,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)+$"
+        },
+        "json_path": {
+          "type": "string",
+          "minLength": 2,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)+$"
         }
       },
       "required": [],

@@ -1931,6 +1931,7 @@
         "operations": {},
         "hooks": {},
         "unsupported_messages": {},
+        "telemetry": {},
         "rationale": {},
         "containers": {},
         "model_contract": {}
@@ -2559,6 +2560,9 @@
           "required": [],
           "additionalProperties": false
         },
+        "telemetry": {
+          "$ref": "#/$defs/Telemetry"
+        },
         "rationale": {
           "type": "array",
           "items": {
@@ -3064,6 +3068,69 @@
       "required": [
         "strategy"
       ],
+      "additionalProperties": false
+    },
+    "Telemetry": {
+      "type": "object",
+      "properties": {
+        "prometheus_metrics": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 256,
+              "pattern": "^(?:/(?:[^~/]|~[01])*)+$"
+            },
+            "mappings": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "metric": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "attribute": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "metric",
+                  "attribute"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "path",
+            "mappings"
+          ],
+          "additionalProperties": false
+        },
+        "memory_path": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 256,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)+$"
+        },
+        "budget_path": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 256,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)+$"
+        },
+        "json_path": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 256,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)+$"
+        }
+      },
+      "required": [],
       "additionalProperties": false
     }
   }

@@ -192,3 +192,14 @@ class DefinitionInputs(unittest.TestCase):
         self.assertEqual(
             [call.args[2] for call in client.register.call_args_list], [model, model]
         )
+
+    def test_reference_arg_accepts_file_or_inline_json(self):
+        payload = {"prompt": "hi", "max_tokens": 8, "sha256": "a" * 64}
+        inline = bc.parse_reference_arg(json.dumps(payload))
+        self.assertEqual(inline, payload)
+        ref_file = self.root / "reference.json"
+        ref_file.write_text(json.dumps(payload), encoding="utf-8")
+        from_file = bc.parse_reference_arg(str(ref_file))
+        self.assertEqual(from_file, payload)
+        with self.assertRaisesRegex(bc.CheckError, "JSON object"):
+            bc.parse_reference_arg("[]")

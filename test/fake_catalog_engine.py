@@ -36,6 +36,28 @@ def main():
             self.wfile.write(body)
 
         def do_GET(self):
+            if self.path == "/memory":
+                self.reply(
+                    json.dumps(
+                        {
+                            "devices": [
+                                {
+                                    "uuid": "GPU-fake-0",
+                                    "bytes": 1024,
+                                    "evictable": True,
+                                }
+                            ],
+                            "pinned_host": 512,
+                            "remote": 0,
+                            "disk": 0,
+                        }
+                    ).encode(),
+                    "application/json",
+                )
+                return
+            if self.path == "/stats":
+                self.reply(b'{"requests_running":0}', "application/json")
+                return
             self.reply(b'{"status":"ok"}', "application/json")
 
         def do_POST(self):

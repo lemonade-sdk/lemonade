@@ -8,9 +8,11 @@ The tool gets the resolved definition and selector from `GET /v1/backends/schema
 | --- | --- |
 | Lifecycle | The daemon lists the requested engine, unload removes it from health, and its Linux process or container exits. |
 | Inference | A buffered chat operation returns a nonempty answer. Definitions without buffered chat can still run the other checks. |
+| Reference | A greedy (`temperature: 0`) chat completion matches the expected SHA-256 digest byte for byte. Supply `--reference` with a JSON object or file containing `prompt`, `max_tokens`, and `sha256`. |
 | Eviction | Two distinct models in the same one-slot residency pool displace one another and the first engine exits. Supply `--other`. |
 | Device | The daemon reports the requested device option and the native Linux engine has attributable GPU activity or resident VRAM on the requested PCI device. The tool reads DRM client usage or the NVIDIA compute-process list. Supply `--device` and `--gpu-pci`. |
-| Telemetry | Lemonade forwards at least one engine sample with the loaded model's exact name. |
+| Telemetry | Lemonade forwards at least one engine sample for the loaded model through `/metrics` (Prometheus) or `/v1/stats` (`engine_telemetry`). |
+| Memory | Lemonade reports a valid parsed memory report under `/v1/stats` `engine_telemetry.<model>.memory` for definitions that declare `telemetry.memory_path`. |
 
 A missing observation reports `not tested`. An unsupported capability reports `not applicable`. Results are independent. `--require CHECK` makes a check mandatory and may be repeated. The command exits 1 for a failed check or unmet requirement, and 2 if it cannot set up the run.
 

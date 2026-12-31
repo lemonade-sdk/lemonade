@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,7 +27,15 @@ PASS = "pass"
 FAIL = "fail"
 NOT_TESTED = "not tested"
 NOT_APPLICABLE = "not applicable"
-CHECKS = ("lifecycle", "inference", "eviction", "device", "telemetry")
+CHECKS = (
+    "lifecycle",
+    "inference",
+    "reference",
+    "eviction",
+    "device",
+    "telemetry",
+    "memory",
+)
 IDENTITY_FIELDS = ("definition_id", "definition_hash", "execution_id")
 PCI_ADDRESS = re.compile(r"([0-9a-f]{4,8}):([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])")
 
@@ -374,6 +383,81 @@ def metrics_for(text, model):
     )
 
 
+def _is_nonneg_int(value):
+    return type(value) is int and value >= 0
+
+
+def validate_reference(ref):
+    if not isinstance(ref, dict):
+        return "reference: must be a JSON object"
+    if not isinstance(ref.get("prompt"), str) or not ref["prompt"]:
+        return "reference: prompt must be a non-empty string"
+    max_tokens = ref.get("max_tokens")
+    if type(max_tokens) is not int or max_tokens < 1:
+        return "reference: max_tokens must be an int >= 1"
+    sha = ref.get("sha256", "")
+    if (
+        not isinstance(sha, str)
+        or len(sha) != 64
+        or not all(c in "0123456789abcdefABCDEF" for c in sha)
+    ):
+        return "reference: sha256 must be exactly 64 hex characters"
+    return None
+
+
+def parse_reference_arg(raw):
+    path = Path(raw)
+    text = path.read_text(encoding="utf-8") if path.is_file() else raw
+    parsed = json.loads(text)
+    if not isinstance(parsed, dict):
+        raise CheckError("--reference must name a JSON object or file")
+    return parsed
+
+
+def validate_memory_payload(memory):
+    if not isinstance(memory, dict):
+        return False, "Memory report is not a JSON object"
+    if "error" in memory:
+        return False, f"Memory report failed: {memory['error']}"
+    devices = memory.get("devices")
+    if not isinstance(devices, list):
+        return False, "Memory report missing devices array"
+    device_sum = 0
+    for item in devices:
+        if not isinstance(item, dict):
+            return False, "Memory report device entry is not an object"
+        uuid = item.get("uuid")
+        if not isinstance(uuid, str) or not uuid:
+            return False, "Memory report device missing uuid"
+        if not _is_nonneg_int(item.get("bytes")):
+            return False, f"Memory report device {uuid} has invalid bytes"
+        if type(item.get("evictable")) is not bool:
+            return False, f"Memory report device {uuid} has invalid evictable flag"
+        device_sum += item["bytes"]
+    for field in ("pinned_host", "remote", "disk", "local_bytes"):
+        if not _is_nonneg_int(memory.get(field)):
+            return False, f"Memory report has invalid {field}"
+    expected_local = memory["pinned_host"] + device_sum
+    if memory["local_bytes"] != expected_local:
+        return (
+            False,
+            f"Memory report local_bytes ({memory['local_bytes']}) != devices + pinned_host ({expected_local})",
+        )
+    return (
+        True,
+        f"Reported {memory['local_bytes']} local bytes across {len(devices)} device(s)",
+    )
+
+
+def engine_telemetry_ok(entry):
+    if not isinstance(entry, dict) or not entry or "error" in entry:
+        return False
+    return any(
+        value is not None and not (isinstance(value, dict) and "error" in value)
+        for value in entry.values()
+    )
+
+
 def selected_backend(facts, requested):
     selector = facts.get("backend_selector")
     fixed = facts.get("fixed_backend")
@@ -390,7 +474,16 @@ def selected_backend(facts, requested):
     return backend, {option: backend} if backend and option else {}
 
 
-def run(client, facts, model, other=None, backend=None, device=None, address=None):
+def run(
+    client,
+    facts,
+    model,
+    other=None,
+    backend=None,
+    device=None,
+    address=None,
+    reference=None,
+):
     expected_backend, options = selected_backend(facts, backend)
     timeout = facts.get("readiness_timeout")
     if isinstance(timeout, dict):
@@ -469,6 +562,35 @@ def run(client, facts, model, other=None, backend=None, device=None, address=Non
             return FAIL, "Chat returned no answer"
         return PASS, "Received a chat answer"
 
+    def reference_check():
+        problem = validate_reference(reference)
+        if problem:
+            return FAIL, problem
+        loaded(model)
+        response = client.call(
+            "/v1/chat/completions",
+            {
+                "model": model,
+                "max_tokens": reference["max_tokens"],
+                "temperature": 0,
+                "messages": [{"role": "user", "content": reference["prompt"]}],
+            },
+            timeout,
+        )
+        checked_model(model)
+        try:
+            text = response["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            return FAIL, "reference: no answer text"
+        if not isinstance(text, str):
+            return FAIL, "reference: no answer text"
+        got = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        want = reference["sha256"].lower()
+        return (
+            PASS if got == want else FAIL,
+            f"reference: expected {want[:12]} got {got[:12]}",
+        )
+
     def eviction():
         first = loaded(model)
         pool = first.get("slot_pool")
@@ -508,11 +630,40 @@ def run(client, facts, model, other=None, backend=None, device=None, address=Non
 
     def telemetry():
         loaded(model)
-        metrics = client.call("/metrics")
-        checked_model(model)
-        if metrics_for(metrics, model):
-            return PASS, "Found forwarded engine samples for the loaded model"
+        if facts.get("exposes_prometheus_metrics"):
+            metrics = client.call("/metrics")
+            checked_model(model)
+            if metrics_for(metrics, model):
+                return PASS, "Found forwarded engine samples for the loaded model"
+        if facts.get("has_engine_telemetry"):
+            stats = client.call("/v1/stats")
+            checked_model(model)
+            entry = (stats.get("engine_telemetry") or {}).get(model)
+            if engine_telemetry_ok(entry):
+                return (
+                    PASS,
+                    "Found engine_telemetry samples in /v1/stats for the loaded model",
+                )
+            if isinstance(entry, dict) and "error" in entry:
+                return FAIL, f"engine_telemetry error: {entry['error']}"
+            return (
+                FAIL,
+                "No valid engine_telemetry entry in /v1/stats for the loaded model",
+            )
         return FAIL, "No forwarded engine samples for the loaded model"
+
+    def memory():
+        loaded(model)
+        stats = client.call("/v1/stats")
+        checked_model(model)
+        entry = (stats.get("engine_telemetry") or {}).get(model)
+        if not isinstance(entry, dict) or "memory" not in entry:
+            return (
+                FAIL,
+                "No engine_telemetry memory report in /v1/stats for the loaded model",
+            )
+        ok, detail = validate_memory_payload(entry["memory"])
+        return PASS if ok else FAIL, detail
 
     chat = any(
         op.get("operation") == "chat_completion"
@@ -527,6 +678,22 @@ def run(client, facts, model, other=None, backend=None, device=None, address=Non
             "inference",
             inference,
             None if chat else (NOT_APPLICABLE, "No buffered chat operation"),
+        ),
+        (
+            "reference",
+            reference_check,
+            (
+                (NOT_APPLICABLE, "No buffered chat operation")
+                if not chat
+                else (
+                    None
+                    if reference is not None
+                    else (
+                        NOT_TESTED,
+                        "Supply --reference with prompt, max_tokens, and sha256",
+                    )
+                )
+            ),
         ),
         (
             "eviction",
@@ -552,9 +719,22 @@ def run(client, facts, model, other=None, backend=None, device=None, address=Non
             (
                 None
                 if facts.get("exposes_prometheus_metrics")
+                or facts.get("has_engine_telemetry")
                 else (
                     NOT_APPLICABLE,
-                    "The definition does not declare Prometheus metrics",
+                    "The definition does not declare Prometheus or engine telemetry",
+                )
+            ),
+        ),
+        (
+            "memory",
+            memory,
+            (
+                None
+                if facts.get("has_memory_telemetry")
+                else (
+                    NOT_APPLICABLE,
+                    "The definition does not declare telemetry.memory_path",
                 )
             ),
         ),
@@ -695,6 +875,10 @@ def main(argv=None):
     parser.add_argument("--device", help="requested device option value")
     parser.add_argument("--gpu-pci", help="expected GPU PCI address for --device")
     parser.add_argument(
+        "--reference",
+        help="JSON file or inline JSON object with prompt, max_tokens, and sha256",
+    )
+    parser.add_argument(
         "--work-dir",
         type=Path,
         default=Path(tempfile.gettempdir()) / "lemonade-conformance",
@@ -726,6 +910,7 @@ def main(argv=None):
             if not args.gpu_pci or args.device is None:
                 raise CheckError("A valid --gpu-pci and --device are required together")
         definition, sources = configured_sources(args.definition, args.backends_d)
+        reference = parse_reference_arg(args.reference) if args.reference else None
         checkpoint = args.model.resolve(strict=True)
         other = args.other.resolve(strict=True) if args.other else None
         if other == checkpoint and not adapter:
@@ -761,6 +946,7 @@ def main(argv=None):
                 args.backend,
                 args.device,
                 args.gpu_pci,
+                reference=reference,
             )
         report["log"] = str(root / "lemond.log")
         if adapter:

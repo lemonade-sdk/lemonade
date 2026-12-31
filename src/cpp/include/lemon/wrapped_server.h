@@ -208,6 +208,19 @@ public:
         return true;
     }
 
+    // Non-blocking pin for side queries such as telemetry: never waits out loads,
+    // restores downsized models, or rescues evictions. Callers must match true with release_inference().
+    bool try_pin_ready() {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (maintenance_in_progress_ || (state_ != ModelState::READY && state_ != ModelState::IN_USE)) {
+            return false;
+        }
+        active_request_count_++;
+        state_ = ModelState::IN_USE;
+        state_cv_.notify_all();
+        return true;
+    }
+
     // Called by the eviction engine (under the router lock) to atomically decide
     // whether a model marked EVICTING may actually be unloaded. Returns true only
     // if the model is still idle and EVICTING (commit -> transition to UNLOADED so

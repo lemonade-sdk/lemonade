@@ -244,7 +244,7 @@ void apply_layer(LayerState& state, const Json& envelope, const DefinitionKey& k
         const auto fail = [&](const std::string& code, const std::string& member) { throw EditFailure{code, pointer + "/" + member, target}; };
         try {
             const auto tokens = pointer_tokens(target.path, budget.limits);
-            static const std::set<std::string> allowed = {"artifacts", "hooks", "install", "kind", "launch", "metadata", "operations", "rationale", "unsupported_messages"};
+            static const std::set<std::string> allowed = {"artifacts", "hooks", "install", "kind", "launch", "metadata", "operations", "rationale", "telemetry", "unsupported_messages"};
             if (tokens.empty() || !allowed.count(tokens.front())) fail("identity_protected", "path");
             auto path = locate(state.root, target, budget.limits, kind == DefinitionEditKind::Add);
             auto old = state.root;

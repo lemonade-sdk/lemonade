@@ -151,6 +151,7 @@ public:
     friend struct RoutingHelperTestHook;
     friend struct LoomRouterTestHook;
     friend struct HostExclusivityTestAccess;
+    friend struct EngineTelemetryTestHook;
     Router(RuntimeConfig* config,
 
            ModelManager* model_manager,
@@ -305,6 +306,7 @@ public:
     void responses_stream(const std::string& request_body, httplib::DataSink& sink);
 
     json get_stats() const;
+    json collect_engine_telemetry(std::chrono::milliseconds budget = std::chrono::milliseconds(3000)) const;
 
     // Get loaded backend metadata and per-model telemetry for metrics rendering.
     json get_metrics_snapshot() const;

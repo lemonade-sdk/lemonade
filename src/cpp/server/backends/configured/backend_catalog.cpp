@@ -268,12 +268,21 @@ json BackendCatalog::export_definition(const std::string& id) const {
         const auto& executable = entry->executable_definition;
         const auto& digest = executable ? executable->compiled().authorized().definition().definition_hash
                                         : entry->definition->digest;
+        const bool has_telemetry = records.contains("telemetry") && records["telemetry"].is_object();
+        const bool has_memory_telemetry = has_telemetry && records["telemetry"].contains("memory_path") &&
+            records["telemetry"]["memory_path"].is_string() &&
+            !records["telemetry"]["memory_path"].get<std::string>().empty();
+        const bool has_json_telemetry = has_telemetry && records["telemetry"].contains("json_path") &&
+            records["telemetry"]["json_path"].is_string() &&
+            !records["telemetry"]["json_path"].get<std::string>().empty();
         json result = {{"definition_id", id}, {"definition_hash", digest},
             {"execution_id", executable ? executable->execution_id() : digest},
             {"recipe", registration.descriptor->recipe}, {"backend_selector", registration.backend_selector},
             {"fixed_backend", launch.contains("backend") ? launch["backend"].value("fixed", json()) : json()},
             {"readiness_timeout", launch.contains("readiness") && launch["readiness"].contains("timeout") ? launch["readiness"]["timeout"] : json(0)},
             {"exposes_prometheus_metrics", registration.descriptor->exposes_prometheus_metrics},
+            {"has_memory_telemetry", has_memory_telemetry},
+            {"has_engine_telemetry", has_memory_telemetry || has_json_telemetry},
             {"operations", json::array()}};
         for (const auto& binding : entry->bindings) {
             result["operations"].push_back(operation_row(binding.description));

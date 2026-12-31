@@ -556,7 +556,7 @@
       "probe",
       "offset"
     ],
-    "schema": "sha256:dc666b4313118a0aca72be1a02c4fc6101bbe1d6267e9209765e05b9a396da7c",
+    "schema": "sha256:9d8e924af048bc318e239118d26f80ecc5184d789e3acb0d5e9d03f3fe9ac732",
     "transports": [
       "http_json:json.v1",
       "http_json:json.v1:get",

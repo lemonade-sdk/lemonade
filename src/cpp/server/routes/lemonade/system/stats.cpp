@@ -48,7 +48,8 @@ public:
                 "live": {"type": "object", "description": "Streams generating output right now. The rate is estimated from streamed text, not counted, so use the last-request fields above for exact numbers. Status and keepalive events are ignored, and both values drop to zero about 3 seconds after output stops or as soon as a request ends.", "properties": {
                     "active_requests": {"type": "integer", "description": "Streams that produced output in the last few seconds."},
                     "estimated_tokens_per_second": {"type": "number", "description": "Their combined generation rate, estimated."}
-                }}
+                }},
+                "engine_telemetry": {"type": "object", "description": "Per-model telemetry collected from loaded backends that report additional telemetry (such as parsed `memory` reports, `stats` JSON payloads, or Prometheus-mapped attributes). Omitted when no loaded backend reports additional telemetry."}
             }
         })json");
         s.responses = {response};
@@ -71,6 +72,10 @@ public:
 
         try {
             auto stats = ctx_.router->get_stats();
+            auto engines = ctx_.router->collect_engine_telemetry();
+            if (!engines.empty()) {
+                stats["engine_telemetry"] = std::move(engines);
+            }
             res.set_content(stats.dump(), "application/json");
         } catch (const std::exception& e) {
             LOG(ERROR, "Server") << "ERROR in handle_stats: " << e.what() << std::endl;

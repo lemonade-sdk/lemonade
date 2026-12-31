@@ -6,6 +6,7 @@
 #include "lemon/backends/configured/backend_hook_registry.h"
 #include "lemon/backends/configured/configured_artifact_bridge.h"
 #include "lemon/backends/configured/configured_server.h"
+#include "lemon/backends/configured/memory_report.h"
 #include "lemon/backends/configured/multipart_audio_fields.h"
 #include "lemon/backends/gufo/reasoning_efforts.h"
 #include "lemon/backends/llamacpp/llamacpp_decision.h"
@@ -1258,27 +1259,81 @@ json ConfiguredServer::run_thenoise_job(const std::string& kind, const json& bod
     return runtime::thenoise_run_job(bridge, kind, body, cancel, status, content, content_timeout, render_timeout, poll_interval);
 }
 std::map<std::string, nlohmann::json> ConfiguredServer::get_additional_telemetry() {
+    std::map<std::string, nlohmann::json> out;
     const std::string url = get_additional_telemetry_url();
     const auto parser = get_additional_telemetry_parser();
-    if (url.empty() || !parser) return {};
-    try {
-        const auto response = utils::HttpClient::get(url, {}, 1, utils::HttpSecurityPolicy::TrustedLoopback);
-        if (response.status_code == 200) return parser(response.body);
-    } catch (const std::exception&) {
+    if (!url.empty() && parser) {
+        try {
+            const auto response = utils::HttpClient::get(url, {}, 1, utils::HttpSecurityPolicy::TrustedLoopback);
+            if (response.status_code == 200) {
+                out = parser(response.body);
+            }
+        } catch (const std::exception&) {
+        }
     }
-    return {};
+    const int port = get_backend_port();
+    if (port <= 0) return out;
+    const auto& records = entry_->records();
+    if (!records.contains("telemetry") || !records["telemetry"].is_object()) return out;
+    const auto& telemetry = records["telemetry"];
+    const std::string base = "http://127.0.0.1:" + std::to_string(port);
+
+    if (telemetry.contains("memory_path") && telemetry["memory_path"].is_string()) {
+        const std::string path = telemetry["memory_path"].get<std::string>();
+        if (!path.empty() && path[0] == '/') {
+            try {
+                const auto response = utils::HttpClient::get(base + path, {}, 2, utils::HttpSecurityPolicy::TrustedLoopback);
+                if (response.status_code == 200) {
+                    const auto parsed = json::parse(response.body, nullptr, false);
+                    if (parsed.is_discarded()) {
+                        out["memory"] = json{{"error", "invalid JSON from memory_path"}};
+                    } else {
+                        out["memory"] = memory_telemetry(parsed);
+                    }
+                } else {
+                    out["memory"] = json{{"error", "memory_path returned HTTP " + std::to_string(response.status_code)}};
+                }
+            } catch (const std::exception& e) {
+                out["memory"] = json{{"error", e.what()}};
+            }
+        }
+    }
+
+    if (telemetry.contains("json_path") && telemetry["json_path"].is_string()) {
+        const std::string path = telemetry["json_path"].get<std::string>();
+        if (!path.empty() && path[0] == '/') {
+            try {
+                const auto response = utils::HttpClient::get(base + path, {}, 2, utils::HttpSecurityPolicy::TrustedLoopback);
+                if (response.status_code == 200) {
+                    const auto parsed = json::parse(response.body, nullptr, false);
+                    if (parsed.is_discarded()) {
+                        out["stats"] = json{{"error", "invalid JSON from json_path"}};
+                    } else {
+                        out["stats"] = parsed;
+                    }
+                } else {
+                    out["stats"] = json{{"error", "json_path returned HTTP " + std::to_string(response.status_code)}};
+                }
+            } catch (const std::exception& e) {
+                out["stats"] = json{{"error", e.what()}};
+            }
+        }
+    }
+
+    return out;
 }
 std::string ConfiguredServer::get_additional_telemetry_url() const {
-    if (!entry_->definition || get_backend_port() <= 0) return "";
-    const auto& records = entry_->definition->records;
-    if (!records.contains("telemetry") || !records["telemetry"].contains("prometheus_metrics")) return "";
+    if (get_backend_port() <= 0) return "";
+    const auto& records = entry_->records();
+    if (!records.contains("telemetry") || !records["telemetry"].is_object() ||
+        !records["telemetry"].contains("prometheus_metrics")) return "";
     return "http://127.0.0.1:" + std::to_string(get_backend_port()) +
            records["telemetry"]["prometheus_metrics"].at("path").get<std::string>();
 }
 std::function<std::map<std::string, nlohmann::json>(const std::string&)> ConfiguredServer::get_additional_telemetry_parser() const {
-    if (!entry_->definition) return {};
-    const auto& records = entry_->definition->records;
-    if (!records.contains("telemetry") || !records["telemetry"].contains("prometheus_metrics")) return {};
+    const auto& records = entry_->records();
+    if (!records.contains("telemetry") || !records["telemetry"].is_object() ||
+        !records["telemetry"].contains("prometheus_metrics")) return {};
     std::vector<std::pair<std::string, std::string>> mappings;
     for (const auto& item : records["telemetry"]["prometheus_metrics"].at("mappings")) {
         mappings.emplace_back(item.at("metric").get<std::string>(), item.at("attribute").get<std::string>());

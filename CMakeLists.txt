@@ -1273,6 +1273,7 @@ set(LEMON_BACKEND_FACTORY_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/backend_artifact_services.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/configured_v2_backend_ops.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/configured_server.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/memory_report.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/configured_vllm_sdcpp_thenoise_runtime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/configured_cloud_flm_loom_runtime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/container_execution.cpp
@@ -4926,6 +4927,12 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_backend_d
         LEMON_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
     target_link_libraries(test_backend_definition_v1_compat PRIVATE lemonade-server-core)
     add_cpp_ci_test(BackendDefinitionV1CompatTest CI ON COMMAND test_backend_definition_v1_compat)
+endif()
+
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_memory_report.cpp")
+    add_executable(test_memory_report test/cpp/test_memory_report.cpp)
+    target_link_libraries(test_memory_report PRIVATE lemonade-server-core lemonade-httplib)
+    add_cpp_ci_test(MemoryReportTest CI ON COMMAND test_memory_report)
 endif()
 
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_backend_definition_resolver_bounds.cpp")
