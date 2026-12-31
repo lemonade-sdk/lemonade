@@ -331,7 +331,7 @@ When the container tool is Docker, the checks are:
 
 ### `lemond` as a System Service
 
-The Debian (`.deb`/PPA) and Fedora (`.rpm`) packages install `lemond` as `lemond.service`, a systemd system service under the `lemonade` account. The Debian packages build from `contrib/debian`, the Fedora `.rpm`s for Fedora 43 and 44 from `src/cpp/CPackRPM.cmake`.
+The Debian (`.deb`/PPA) and Fedora (`.rpm`) packages install `lemond` as `lemond.service`, a systemd system service under the `lemonade` account. The Debian packages build from `contrib/debian`, the Fedora `.rpm` for Fedora 44 from `src/cpp/CPackRPM.cmake`.
 
 What the user does:
 

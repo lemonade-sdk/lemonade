@@ -1,26 +1,26 @@
 ## Fedora Installation
 
-Lemonade is built for Fedora 43 and 44.
+Lemonade is packaged for Fedora 44 and newer.
 
-=== "Fedora 43"
+Install from [Copr](https://copr.fedorainfracloud.org/coprs/g/lemonade-server/lemonade):
 
-    Get the RPM from the [latest release](https://github.com/lemonade-sdk/lemonade/releases):
-    `lemonade-server-<version>-fc43.x86_64.rpm`
+```bash
+sudo dnf copr enable @lemonade-server/lemonade
+sudo dnf install lemonade
+```
 
-    ```bash
-    sudo dnf install ./lemonade-server-*-fc43.x86_64.rpm
-    ```
+Install individual packages instead:
 
-=== "Fedora 44"
+```bash
+sudo dnf install lemonade-cli              # Command-line client
+sudo dnf install lemonade-web              # Browser launcher
+sudo dnf install lemonade-tray             # Tray application
+sudo dnf install lemonade-server           # Lemonade server
+sudo dnf install lemonade-desktop          # Desktop application
+sudo dnf install lemonade-server-embedded  # Standalone server
+```
 
-    Get the RPM from the [latest release](https://github.com/lemonade-sdk/lemonade/releases):
-    `lemonade-server-<version>-fc44.x86_64.rpm`
-
-    ```bash
-    sudo dnf install ./lemonade-server-*-fc44.x86_64.rpm
-    ```
-
-Enable and start the service:
+Enable and start the service when using `lemonade-server` (installed by `lemonade` by default):
 
 ```bash
 sudo systemctl enable --now lemond
@@ -32,4 +32,6 @@ Check that it's running:
 sudo systemctl --no-pager status lemond
 ```
 
-Once the service is running, open [http://localhost:13305](http://localhost:13305) in your browser.
+`lemonade-server-embedded` is a standalone server started manually and does not install a systemd service.
+
+Once the server is running, open [http://localhost:13305](http://localhost:13305) in your browser.
