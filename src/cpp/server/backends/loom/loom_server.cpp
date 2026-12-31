@@ -6,7 +6,11 @@
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/hf_cache_util.h"
-#include "lemon/backends/loom/loom.h"
+#include "backend_definition_resources.h"
+#include "../configured/configured_cloud_flm_loom_runtime_internal.h"
+#include "lemon/backends/configured/backend_definition_store.h"
+#include "lemon/backends/configured/configured_backend_entry.h"
+#include "lemon/backends/configured/configured_backend_ops.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/model_manager.h"
 #include "lemon/reasoning_efforts.h"
@@ -572,41 +576,126 @@ std::string system_loom_version(const std::string& program = loom::spec()->binar
 
 }  // namespace
 
-LoomServer::LoomServer(const std::string& log_level, ModelManager* model_manager,
-                       BackendManager* backend_manager)
-    : WrappedServer("loom-serve", log_level, model_manager, backend_manager) {}
 
-InstallParams LoomServer::get_install_params(const std::string& backend, const std::string& version) {
-    if (backend == "system") {
-        return {};
+namespace loom {
+namespace bundle_ops {
+
+std::string resolve_checkpoint_path(const ModelInfo& info, const CheckpointResolveContext& ctx) {
+    (void)info;
+    try {
+        return utils::path_to_utf8(bundle_dir(ctx.checkpoint));
+    } catch (const std::invalid_argument&) {
+        return "";
     }
-    if (backend != kBackend) {
-        throw std::runtime_error("Loom has no '" + backend + "' backend");
-    }
-    const std::string wheel_version = version.rfind('v', 0) == 0 ? version.substr(1) : version;
-    InstallParams params;
-#if defined(__APPLE__) && defined(__aarch64__)
-    params.repo = "lemonade-sdk/loom-serve-mac";
-    params.filename = "loom-serve-" + wheel_version + "-darwin_arm64.zip";
-#elif defined(_WIN32)
-    params.repo = "ROCm/hrx-system";
-    params.filename = "hrx_loom-" + wheel_version + "-py3-none-win_amd64.whl";
-    params.archive_subdir = "hrx_loom-" + wheel_version + ".data/scripts";
-#elif defined(__linux__) && (defined(__x86_64__) || defined(__amd64__))
-    params.repo = "ROCm/hrx-system";
-    params.filename = "hrx_loom-" + wheel_version + "-py3-none-manylinux_2_39_x86_64.whl";
-    params.archive_subdir = "hrx_loom-" + wheel_version + ".data/scripts";
-#else
-    throw std::runtime_error("Loom is available on Windows, Linux x86-64, and macOS Apple Silicon only");
-#endif
-    return params;
 }
 
-void LoomServer::load(const std::string& model_name, const ModelInfo& model_info,
-                      const RecipeOptions& options, bool do_not_upgrade) {
-    chat_context_capacity_ = 0;
-    set_active_backend("");
-    (void)do_not_upgrade;
+bool is_downloaded(const ModelInfo& info, const BackendOpsContext&) {
+    try {
+        return bundle_complete(info.checkpoint());
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
+}
+
+void download_model(const ModelInfo& info, bool do_not_upgrade, DownloadProgressCallback progress,
+                    const BackendOpsContext& ctx) {
+    if (do_not_upgrade && is_downloaded(info, ctx)) return;
+    if (ctx.fetch == nullptr) {
+        throw std::runtime_error("No fetch service while resolving the download source for: " +
+                                 info.checkpoint());
+    }
+    require_huggingface(ctx.fetch->download_source_for(info));
+    BundlePlans plans(false);
+    ctx.fetch->fetch_registry_artifacts(info, std::move(progress), ctx.cancel, &plans);
+}
+
+models::RepoListing latest_listing(const models::FetchableRepository& repository, const std::string& repo_id) {
+    return supported_listing(repository, repo_id);
+}
+
+void remove_self_managed_model(const ModelInfo& info) {
+    const std::vector<fs::path> caches = bundle_caches(bundle_repo_id(info.checkpoint()));
+    const fs::path dir = bundle_dir(info.checkpoint());
+    if (caches.size() > 1 && !dir.empty() && utils::path_inside_lexically(dir, caches[1])) {
+        throw std::runtime_error(
+            "Cannot delete the Loom bundle for " + info.checkpoint() +
+            ": it is stored in extra_models_dir, whose files are user-managed. Delete " +
+            utils::path_to_utf8(dir) + " manually.");
+    }
+    std::error_code ec;
+    fs::remove_all(bundle_cache(info.checkpoint()), ec);
+    if (ec) {
+        throw std::runtime_error("Failed to remove the Loom bundle for " + info.checkpoint() +
+                                 ": " + ec.message());
+    }
+}
+
+std::string validate_registration_checkpoint(const std::string& checkpoint) {
+    if (checkpoint.find(':') != std::string::npos) {
+        return "Loom checkpoints name a whole bundle repository (org/name), without a variant";
+    }
+    try {
+        validate_repo_id(checkpoint);
+    } catch (const std::invalid_argument& error) {
+        return error.what();
+    }
+    return "";
+}
+
+std::string system_version() {
+    return system_loom_version();
+}
+
+void populate_metadata(ModelInfo& info, const BackendOpsContext&) {
+    try {
+        const fs::path dir = bundle_dir(info.checkpoint());
+        std::error_code ec;
+        if (dir.empty() || !fs::is_regular_file(dir / kCardFile, ec)) return;
+        const json card = read_json_file(dir / kCardFile);
+        const json bundle_info = read_info_file(dir);
+        const TargetSelection selection = select_bundle_target(detect_amd_gpus(), bundle_info);
+        const QuickStart start = resolve_quick_start(card, bundle_info, selection.target);
+        const PresetLimits limits = preset_limits(card, start.preset);
+        if (limits.context_capacity > 0) info.max_context_window = limits.context_capacity;
+        if (limits.max_tokens > 0) info.max_output_tokens = limits.max_tokens;
+    } catch (const std::exception& error) {
+        LOG(WARNING, "Loom") << "Cannot read the card for " << info.checkpoint() << ": "
+                             << error.what() << std::endl;
+    }
+}
+
+namespace {
+fs::path write_deployment(const json& document, int port) {
+    fs::path directory;
+    for (int attempt = 0; attempt < 32 && directory.empty(); ++attempt) {
+        const fs::path candidate =
+            fs::temp_directory_path() /
+            ("lemonade-loom-" + std::to_string(port) + "-" +
+             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+             std::to_string(attempt));
+        std::error_code ec;
+        if (fs::create_directory(candidate, ec)) directory = candidate;
+    }
+    if (directory.empty()) throw std::runtime_error("Cannot create a Loom deployment directory");
+    const fs::path path = directory / "deployment.json";
+    std::ofstream out(path, std::ios::binary);
+    out << document.dump(2);
+    out.close();
+    if (!out) {
+        std::error_code ec;
+        fs::remove_all(directory, ec);
+        throw std::runtime_error("Cannot write the Loom deployment " + utils::path_to_utf8(path));
+    }
+    return directory;
+}
+}
+
+void prepare_bundle_for_load(const std::string& model_name, const ModelInfo& model_info,
+                             const RecipeOptions& options, ModelManager* model_manager,
+                             BackendManager* backend_manager, std::atomic<bool>* cancel_flag,
+                             const std::function<int()>& choose_port,
+                             LoomLaunch& launch, ServerCommand& command) {
+    launch = LoomLaunch{};
     const bool explicit_backend = options.has_option("loom_backend");
     const std::string loom_backend = options.get_option("loom_backend").get<std::string>();
     RuntimeConfig::validate_backend_choice("loom", loom_backend);
@@ -614,7 +703,6 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
 
     const std::string checkpoint = model_info.checkpoint();
     const loom::CandidateList candidates = require_amd_gpus();
-    device_type_ = DEVICE_GPU;
 
     std::string external_hrx_program;
     try {
@@ -686,7 +774,6 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
             }
             return resolved;
         }
-
         resolved.release = loom::sdk_release(read_optional_config(), info_json);
         resolved.has_release = true;
         if (loom_backend == "system" && !system_program.empty()) {
@@ -706,10 +793,11 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         return resolved;
     };
 
-    const utils::CancelToken cancel{load_cancel_flag()};
+    const utils::CancelToken cancel{cancel_flag};
+    const auto load_cancelled = [&] { return cancel_flag && cancel_flag->load(); };
     const std::string loom_args = options.get_option("loom_args").get<std::string>();
     const auto fetch = [&] {
-        require_huggingface(model_manager_->download_source_for(model_info));
+        require_huggingface(model_manager->download_source_for(model_info));
         FetchPreflight preflight;
         preflight.candidates = candidates;
         preflight.custom_args = loom_args;
@@ -718,15 +806,12 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
             return loom::runtime_supports_gpu_assignment(
                 resolve_runtime(config_path, info_json).runtime_version);
         };
-        BundlePlans plans(/*for_load=*/true, std::move(preflight));
-        model_manager_->fetch_for_load(model_info, plans, cancel);
+        BundlePlans plans(true, std::move(preflight));
+        model_manager->fetch_for_load(model_info, plans, cancel);
     };
     const bool fetched = !bundle_complete(checkpoint);
     if (fetched) fetch();
     fs::path dir = bundle_dir(checkpoint);
-    // A bundle downloaded before its card recorded a Quick start for this GPU:
-    // fetch the card's current revision once per cached snapshot; resolve_quick_start()
-    // below falls back to default launch settings if it still records none (or offline).
     if (!fetched && !dir.empty()) {
         const json cached = read_info_file(dir);
         const loom::TargetSelection cached_selection = loom::select_bundle_target(candidates, cached);
@@ -757,7 +842,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
             throw std::runtime_error(file.path + " is missing from the Loom bundle for " + model_name);
         }
     }
-    served_model_id_ = plan.model_id;
+    launch.served_model_id = plan.model_id;
 
     const json info = read_info_file(dir);
     const loom::TargetSelection selection = loom::select_bundle_target(candidates, info);
@@ -770,14 +855,11 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         mark_quick_start_refresh_checked(dir, selection.target);
     }
 
-    const loom::QuickStart quick_start =
-        loom::resolve_quick_start(card, info, selection.target);
-
-    port_ = choose_port();
-    ServerCommand command;
+    const loom::QuickStart qs = loom::resolve_quick_start(card, info, selection.target);
+    const int port = choose_port();
     const ResolvedRuntime resolved = resolve_runtime(dir / loom::kConfigFile, info);
-    const std::vector<std::string> serve_args = loom::serve_args(
-        quick_start, loom::runtime_supports_preload(resolved.runtime_version), loom_args);
+    const std::vector<std::string> sa = loom::serve_args(
+        qs, loom::runtime_supports_preload(resolved.runtime_version), loom_args);
     const loom::GpuAssignmentPlan gpu_assignment = loom::resolve_gpu_assignment(
         candidates.size(), selection, loom_args,
         loom::runtime_supports_gpu_assignment(resolved.runtime_version),
@@ -795,21 +877,19 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
                 << "); continuing because loom:system was explicitly selected" << std::endl;
         }
         command.program = system_program;
-        set_active_backend("system");
+        launch.backend = "system";
     } else {
         if (loom_backend == "system" && has_external_hrx_override) {
             LOG(INFO, "Loom") << "Using explicit loom.hrx_bin override instead of auto-selected "
-                                 "loom:system backend"
-                              << std::endl;
+                                 "loom:system backend" << std::endl;
         } else if (loom_backend == "system" && !system_program.empty()) {
             LOG(INFO, "Loom") << "System loom-serve version (" << resolved.system_version
                               << ") does not match " << model_name << "'s required Loom SDK ("
                               << resolved.release.tag
                               << "); falling back to managed loom:hrx backend" << std::endl;
         }
-        command.program =
-            backend_manager_->ensure_loom_release(resolved.release, load_cancel_flag());
-        set_active_backend(kBackend);
+        command.program = backend_manager->ensure_loom_release(resolved.release, cancel_flag);
+        launch.backend = kBackend;
     }
     if (!gpu_assignment.assignment.empty()) {
         command.env.push_back({"HAL_AMD_GPU_ASSIGNMENT", gpu_assignment.assignment});
@@ -826,235 +906,49 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         command.env.push_back({"DYLD_FALLBACK_LIBRARY_PATH", std::move(fallback_path)});
     }
 #endif
-    command.args = loom::build_server_argv(utils::path_to_utf8(dir), port_, quick_start.preset,
-                                           serve_args, loom_args, quick_start.device_query);
-    // parallel_requests runs a deployment that references the bundle's card
-    // (Loom SDK >= 0.2) with that many rows, instead of changing the
-    // digest-locked bundle. loom-serve reads it at startup.
-    const int parallel_requests = parallel::requested(options.get_option(parallel::kOption));
-    struct Deployment {
-        fs::path directory;
-        ~Deployment() {
-            if (!directory.empty()) {
-                std::error_code ec;
-                fs::remove_all(directory, ec);
-            }
-        }
-    } deployment;
-    if (parallel_requests > 1) {
+    command.args = loom::build_server_argv(utils::path_to_utf8(dir), port, qs.preset, sa, loom_args, qs.device_query);
+    launch.parallel_requests = parallel::requested(options.get_option(parallel::kOption));
+    if (launch.parallel_requests > 1) {
         const json document = parallel::loom_deployment(
-            served_model_id_, utils::path_to_utf8(fs::absolute(dir / loom::kCardFile)),
-            quick_start.preset, parallel_requests, utils::parse_custom_args(loom_args));
-        for (int attempt = 0; attempt < 32 && deployment.directory.empty(); ++attempt) {
-            const fs::path candidate =
-                fs::temp_directory_path() /
-                ("lemonade-loom-" + std::to_string(port_) + "-" +
-                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
-                 std::to_string(attempt));
-            std::error_code ec;
-            if (fs::create_directory(candidate, ec)) deployment.directory = candidate;
-        }
-        if (deployment.directory.empty()) {
-            throw std::runtime_error("Cannot create a Loom deployment directory");
-        }
-        const fs::path path = deployment.directory / "deployment.json";
-        std::ofstream out(path, std::ios::binary);
-        out << document.dump(2);
-        out.close();
-        if (!out) throw std::runtime_error("Cannot write the Loom deployment " + utils::path_to_utf8(path));
-        command.args = parallel::loom_deployment_args(command.args, utils::path_to_utf8(path));
+            launch.served_model_id, utils::path_to_utf8(fs::absolute(dir / loom::kCardFile)),
+            qs.preset, launch.parallel_requests, utils::parse_custom_args(loom_args));
+        launch.deployment_dir = write_deployment(document, port);
+        command.args = parallel::loom_deployment_args(
+            command.args, utils::path_to_utf8(launch.deployment_dir / "deployment.json"));
     }
-    command.port = port_;
+    command.port = port;
     command.ready_endpoint = "/readyz";
-
-    LOG(INFO, "Loom") << "Starting loom-serve for " << model_name << " (" << served_model_id_
-                      << ") on port " << port_ << std::endl;
-    const bool inherit_output = (log_level_ == "info") || is_debug();
-    try {
-        start_server(std::make_unique<NativeProcess>(ProcessOutput{inherit_output, false}), command);
-    } catch (const std::runtime_error&) {
-        if (load_cancelled()) throw;
-        const std::string detail = diagnose_startup_failure(command);
-        if (detail.empty()) throw;
-        throw std::runtime_error("loom-serve failed to start: " + detail);
-    }
-    // Older bundle releases may omit context_length from the catalog. The
-    // selected compiled preset fixes this limit; prefer the deployed value.
-    chat_context_capacity_ = loom::preset_limits(card, quick_start.preset).context_capacity;
-    wait_for_bundle(model_name);
-    parallel_report_ = parallel::loom_report(parallel_requests, chat_context_capacity_).to_json();
+    launch.context_capacity = loom::preset_limits(card, qs.preset).context_capacity;
+    LOG(INFO, "Loom") << "Starting loom-serve for " << model_name << " (" << launch.served_model_id
+                      << ") on port " << port << std::endl;
 }
 
-void LoomServer::wait_for_bundle(const std::string& model_name) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kBundleTimeoutSeconds);
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (load_cancelled()) {
-            stop_server();
-            throw std::runtime_error("Load of " + model_name + " was cancelled");
-        }
-        if (!is_backend_alive()) {
-            stop_server();
-            throw std::runtime_error("loom-serve exited while preparing " + model_name);
-        }
-        const json models = get_loopback_json(port_, "/v1/models");
-        const loom::ReadinessState state = loom::parse_readiness(
-            models, get_loopback_json(port_, "/v1/status"), served_model_id_);
-        if (state.state == loom::Readiness::Ready) {
-            const auto deployed = chat_context::model_capacity(models, served_model_id_, "context_length");
-            if (deployed > 0) chat_context_capacity_ = deployed;
-            set_reasoning_effort_levels(reasoning::from_models(models, served_model_id_)
-                                            .value_or(std::vector<std::string>{}));
-            LOG(INFO, "Loom") << model_name << " is ready" << std::endl;
-            return;
-        }
-        if (state.state == loom::Readiness::Failed) {
-            stop_server();
-            throw std::runtime_error("loom-serve could not prepare " + model_name + ": " + state.error);
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    }
-    stop_server();
-    throw std::runtime_error("loom-serve did not prepare " + model_name + " in time");
 }
 
-json LoomServer::chat_completion(const json& request) {
-    return loom::normalize_chat_response(
-        forward_request("/v1/chat/completions", loom::prepare_chat_request(request, served_model_id_)),
-        request, get_model_name());
+std::shared_ptr<const ConfiguredBackendEntry> configured_entry() {
+    static const auto entry = [] {
+        auto result = BackendDefinitionStore().validate({"embedded:loom.json", k_loom_definition, DefinitionOrigin::Builtin});
+        if (!result.definition) throw DefinitionValidationError(std::move(result.diagnostics));
+        return ConfiguredBackendEntry::make(result.definition, TrustedCompatibility::LegacyCompletionAndResponsesSse);
+    }();
+    return entry;
 }
 
-void LoomServer::forward_streaming_request(const std::string& endpoint,
-                                           const std::string& request_body,
-                                           httplib::DataSink& sink, bool sse,
-                                           long timeout_seconds,
-                                           TelemetryCallback telemetry_callback) {
-    std::string body = request_body;
-    if (endpoint.find("chat/completions") != std::string::npos) {
-        const json parsed = json::parse(request_body, nullptr, false);
-        if (!parsed.is_discarded()) body = loom::prepare_chat_request(parsed, served_model_id_).dump();
-    }
-    WrappedServer::forward_streaming_request(endpoint, body, sink, sse, timeout_seconds,
-                                             std::move(telemetry_callback));
+std::unique_ptr<WrappedServer> create(const BackendContext& ctx) { return configured_entry()->factory(ctx); }
+const BackendSpec* spec() { return &configured_entry()->spec; }
+const BackendOps* ops() { return configured_entry()->ops.get(); }
+
 }
 
-namespace loom {
-
-namespace {
-
-class LoomOps : public BackendOps {
-public:
-    std::string resolve_checkpoint_path(const ModelInfo& info,
-                                        const CheckpointResolveContext& ctx) const override {
-        (void)info;
-        try {
-            return utils::path_to_utf8(bundle_dir(ctx.checkpoint));
-        } catch (const std::invalid_argument&) {
-            return "";
-        }
-    }
-
-    bool is_downloaded(const ModelInfo& info, const BackendOpsContext&) const override {
-        try {
-            return bundle_complete(info.checkpoint());
-        } catch (const std::invalid_argument&) {
-            return false;
-        }
-    }
-
-    void download_model(const ModelInfo& info, bool do_not_upgrade,
-                        DownloadProgressCallback progress,
-                        const BackendOpsContext& ctx) const override {
-        if (do_not_upgrade && is_downloaded(info, ctx)) return;
-        if (ctx.fetch == nullptr) {
-            throw std::runtime_error("No fetch service while resolving the download source for: " +
-                                     info.checkpoint());
-        }
-        require_huggingface(ctx.fetch->download_source_for(info));
-        BundlePlans plans(/*for_load=*/false);
-        ctx.fetch->fetch_registry_artifacts(info, std::move(progress), ctx.cancel, &plans);
-    }
-
-    models::RepoListing latest_listing(const models::FetchableRepository& repository,
-                                       const std::string& repo_id) const override {
-        return supported_listing(repository, repo_id);
-    }
-
-    void remove_self_managed_model(const ModelInfo& info) const override {
-        // A bundle read from extra_models_dir is the operator's, as an imported
-        // model is, so the delete names it instead of removing it.
-        const std::vector<fs::path> caches =
-            bundle_caches(bundle_repo_id(info.checkpoint()));
-        const fs::path dir = bundle_dir(info.checkpoint());
-        if (caches.size() > 1 && !dir.empty() && utils::path_inside_lexically(dir, caches[1])) {
-            throw std::runtime_error(
-                "Cannot delete the Loom bundle for " + info.checkpoint() +
-                ": it is stored in extra_models_dir, whose files are user-managed. Delete " +
-                utils::path_to_utf8(dir) + " manually.");
-        }
-        std::error_code ec;
-        fs::remove_all(bundle_cache(info.checkpoint()), ec);
-        if (ec) {
-            throw std::runtime_error("Failed to remove the Loom bundle for " + info.checkpoint() +
-                                     ": " + ec.message());
-        }
-    }
-
-    bool invalidates_cache_after_download() const override { return true; }
-
-    std::string validate_registration_checkpoint(const std::string& checkpoint) const override {
-        if (checkpoint.find(':') != std::string::npos) {
-            return "Loom checkpoints name a whole bundle repository (org/name), without a variant";
-        }
-        try {
-            validate_repo_id(checkpoint);
-        } catch (const std::invalid_argument& error) {
-            return error.what();
-        }
-        return "";
-    }
-
-    std::string resolve_version(const std::string& backend,
-                                const std::string& file_version) const override {
-        if (backend == "system") {
-            return system_loom_version();
-        }
-        return file_version;
-    }
-
-    void populate_metadata(ModelInfo& info, const BackendOpsContext&) const override {
-        try {
-            const fs::path dir = bundle_dir(info.checkpoint());
-            std::error_code ec;
-            if (dir.empty() || !fs::is_regular_file(dir / kCardFile, ec)) return;
-            const json card = read_json_file(dir / kCardFile);
-            const json bundle_info = read_info_file(dir);
-            const TargetSelection selection = select_bundle_target(detect_amd_gpus(), bundle_info);
-            const QuickStart start = resolve_quick_start(card, bundle_info, selection.target);
-            const PresetLimits limits = preset_limits(card, start.preset);
-            if (limits.context_capacity > 0) {
-                info.max_context_window = limits.context_capacity;
-            }
-            if (limits.max_tokens > 0) {
-                info.max_output_tokens = limits.max_tokens;
-            }
-        } catch (const std::exception& error) {
-            LOG(WARNING, "Loom") << "Cannot read the card for " << info.checkpoint() << ": "
-                                 << error.what() << std::endl;
-        }
-    }
-};
-
-}  // namespace
-
-std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
-    return make_server<LoomServer>(ctx);
+}
 }
 
-const BackendSpec* spec() { return make_spec<LoomServer>(descriptor); }
+namespace lemon::backends {
 
-const BackendOps* ops() { return single_ops<LoomOps>(); }
+models::RepoListing ConfiguredBackendOps::latest_listing(const models::FetchableRepository& repository,
+                                                         const std::string& repo_id) const {
+    if (model_management_kind() == "loom_bundle") return loom::bundle_ops::latest_listing(repository, repo_id);
+    return BackendOps::latest_listing(repository, repo_id);
+}
 
-}  // namespace loom
-
-}  // namespace backends
-}  // namespace lemon
+}

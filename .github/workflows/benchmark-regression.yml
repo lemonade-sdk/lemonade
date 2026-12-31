@@ -381,7 +381,7 @@ jobs:
           # binary (missing shared libs, bad HIP init, wrong arch) surfaces its
           # REAL error here instead of as an opaque "/load 500" later. lemond
           # launches this same binary from its own dir with that dir on
-          # LD_LIBRARY_PATH (llamacpp_server.cpp), so replicate that here.
+          # LD_LIBRARY_PATH (llamacpp.environment hook), so replicate that here.
           # ---------------------------------------------------------------
           FORK_EXE="$BENCH_BIN_FILE"
           echo "=== fork binary smoke test: $FORK_EXE ==="

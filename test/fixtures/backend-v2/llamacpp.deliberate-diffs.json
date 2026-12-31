@@ -1,0 +1,485 @@
+{
+  "schema_version": 1,
+  "fixtures": {
+    "cases.json": "sha256:ed7d3795937283057afbc6ea3b14c335ca3ea7f46e4d0516510a64f5c678898f",
+    "pins.json": "sha256:8404ea4f0a0f2d4ea49be10ec8d551c4ae8022fccf3e89c3824a5ffabffb945d",
+    "linux_x64.json": "sha256:1a1ac190141d6822bfc9f47ae38f42daf2bb7f3c2700e334e557fc7b7b0eebfc",
+    "linux_arm64.json": "sha256:29e53140acca3b539a83682e12c359d5d798575154f5542b4a2ed2720322fa1b",
+    "windows_x64.json": "sha256:f287a78ac59e283c572a5239543822bbee6285b8232e54795116bfeb4fa15821",
+    "macos_arm64.json": "sha256:5cc28c5b2bc6f8a24fe1fef2974606f304b301c1ef6441b470c22f007890953d"
+  },
+  "families": [
+    {
+      "id": "bounded-probe",
+      "records": [
+        {
+          "view": "linux_x64",
+          "case": "version-408",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_x64",
+          "case": "version-409",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_x64",
+          "case": "version-410",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_x64",
+          "case": "version-411",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_x64",
+          "case": "version-412",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_x64",
+          "case": "version-413",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_x64",
+          "case": "version-414",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_x64",
+          "case": "version-open-failure",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_x64",
+          "case": "version-line-limit",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_x64",
+          "case": "version-nonzero-status",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_arm64",
+          "case": "version-408",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_arm64",
+          "case": "version-409",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_arm64",
+          "case": "version-410",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_arm64",
+          "case": "version-411",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_arm64",
+          "case": "version-412",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_arm64",
+          "case": "version-413",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_arm64",
+          "case": "version-414",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_arm64",
+          "case": "version-open-failure",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_arm64",
+          "case": "version-line-limit",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "linux_arm64",
+          "case": "version-nonzero-status",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "windows_x64",
+          "case": "version-408",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>NUL"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "windows_x64",
+          "case": "version-409",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>NUL"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "windows_x64",
+          "case": "version-410",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>NUL"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "windows_x64",
+          "case": "version-411",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>NUL"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "windows_x64",
+          "case": "version-412",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>NUL"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "windows_x64",
+          "case": "version-413",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>NUL"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "windows_x64",
+          "case": "version-414",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>NUL"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "windows_x64",
+          "case": "version-open-failure",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>NUL"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "windows_x64",
+          "case": "version-line-limit",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>NUL"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "windows_x64",
+          "case": "version-nonzero-status",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>NUL"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "macos_arm64",
+          "case": "version-408",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "macos_arm64",
+          "case": "version-409",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "macos_arm64",
+          "case": "version-410",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "macos_arm64",
+          "case": "version-411",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "macos_arm64",
+          "case": "version-412",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "macos_arm64",
+          "case": "version-413",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "macos_arm64",
+          "case": "version-414",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "macos_arm64",
+          "case": "version-open-failure",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "macos_arm64",
+          "case": "version-line-limit",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        },
+        {
+          "view": "macos_arm64",
+          "case": "version-nonzero-status",
+          "pointer": "/events",
+          "old": [
+            "probe:llama-server --version 2>/dev/null",
+            "close-version-pipe"
+          ],
+          "new": [
+            "bounded-probe:llama-server argv=[--version] stdout max_bytes=65536 timeout_ms=5000"
+          ]
+        }
+      ]
+    }
+  ]
+}

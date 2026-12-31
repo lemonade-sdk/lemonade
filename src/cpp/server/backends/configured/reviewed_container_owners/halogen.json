@@ -1,0 +1,358 @@
+{
+  "id": "halogen",
+  "digest": "sha256:68811f7e0f019178e69306240e4446d1b7d7e91a249b416671201959dd051e58",
+  "semantics": {
+    "address": {
+      "source": "process_start"
+    },
+    "artifacts": {
+      "draft": {
+        "missing_error": "Missing draft",
+        "required_when": false,
+        "role": "draft",
+        "strategy": "resolved_path"
+      },
+      "main": {
+        "missing_error": "Missing main",
+        "required_when": true,
+        "role": "main",
+        "strategy": "resolved_path"
+      },
+      "table": {
+        "missing_error": "Missing lookup_table",
+        "required_when": false,
+        "role": "lookup_table",
+        "strategy": "resolved_path"
+      },
+      "tokenizer": {
+        "missing_error": "Missing tokenizer",
+        "required_when": false,
+        "role": "tokenizer",
+        "strategy": "resolved_path"
+      },
+      "vision": {
+        "missing_error": "Missing vision_tower",
+        "required_when": false,
+        "role": "vision_tower",
+        "strategy": "resolved_path"
+      }
+    },
+    "backend": {
+      "fixed": "rocm"
+    },
+    "confinement": "lemonade-isolated-v1",
+    "containers": {
+      "rocm": {
+        "cap_add": [],
+        "devices": [
+          "/dev/dri",
+          "/dev/kfd"
+        ],
+        "network": "private_internal",
+        "pin": {
+          "backend": "rocm",
+          "recipe": "halogen",
+          "source": "backend_versions"
+        },
+        "policy": "lemonade-isolated-v1",
+        "repository": "ghcr.io/peonist-ai/halogen-flash-server",
+        "stop_grace_seconds": 10,
+        "teardown": "stop_remove_reap"
+      }
+    },
+    "diagnostics": {
+      "category": "Halogen",
+      "custom_args": null,
+      "load_log_policy": "none",
+      "options": [],
+      "ports": [
+        {
+          "error": "No HTTP port available",
+          "name": "http",
+          "reject_zero": true
+        }
+      ],
+      "prepare_order": [
+        "backend",
+        "install",
+        "artifacts",
+        "program",
+        "ports"
+      ],
+      "readiness": {
+        "path": "/health",
+        "port": "http",
+        "timeout": 1800
+      },
+      "records": [
+        {
+          "category": "Halogen",
+          "format": "Starting {model:string} on port {port:integer}",
+          "id": "starting",
+          "level": "info",
+          "phase": "starting",
+          "when": "always"
+        }
+      ]
+    },
+    "direct_stream": {
+      "operations": [
+        {
+          "delivery": "buffered",
+          "id": "chat.buffered",
+          "model_modes": [
+            "chat"
+          ],
+          "operation": "chat_completion",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_json",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "port": "http",
+            "response_codec": "json.v1",
+            "timeout": "global"
+          }
+        },
+        {
+          "delivery": "streaming",
+          "id": "chat.streaming",
+          "model_modes": [
+            "chat"
+          ],
+          "operation": "chat_completion",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "port": "http",
+            "stream_codec": "openai_sse.v1",
+            "timeout": "global"
+          }
+        },
+        {
+          "delivery": "streaming",
+          "id": "completion.streaming",
+          "model_modes": [
+            "*"
+          ],
+          "operation": "completion",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/completions",
+            "port": "http",
+            "stream_codec": "openai_sse.v1",
+            "timeout": "global"
+          }
+        },
+        {
+          "delivery": "streaming",
+          "id": "responses.streaming",
+          "model_modes": [
+            "*"
+          ],
+          "operation": "responses",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/responses",
+            "port": "http",
+            "stream_codec": "openai_sse.v1",
+            "timeout": "global"
+          }
+        }
+      ],
+      "policy": "builtin_container_legacy"
+    },
+    "environment": {
+      "order": "preset_first",
+      "preset": "inherit",
+      "set": [
+        {
+          "name": "HALOGEN_CHECKPOINT",
+          "value": {
+            "ref": "/artifacts/main"
+          }
+        },
+        {
+          "name": "HALOGEN_NGRAM_TABLE",
+          "value": {
+            "ref": "/artifacts/table"
+          }
+        },
+        {
+          "name": "HALOGEN_TOKENIZER",
+          "value": {
+            "ref": "/artifacts/tokenizer"
+          }
+        },
+        {
+          "name": "HALOGEN_VISION_TOWER",
+          "value": {
+            "ref": "/artifacts/vision"
+          },
+          "when": {
+            "not": {
+              "eq": [
+                {
+                  "ref": "/artifacts/vision"
+                },
+                ""
+              ]
+            }
+          }
+        },
+        {
+          "name": "HALOGEN_API_PORT",
+          "value": {
+            "string": {
+              "ref": "/launch/ports/http"
+            }
+          }
+        },
+        {
+          "name": "HALOGEN_CTX",
+          "value": {
+            "string": {
+              "ref": "/options/ctx_size"
+            }
+          }
+        }
+      ]
+    },
+    "execution": {
+      "cases": [
+        {
+          "backends": [
+            "rocm"
+          ],
+          "container": "rocm",
+          "id": "rocm-container",
+          "kind": "container",
+          "program": {
+            "source": "image_entrypoint"
+          }
+        }
+      ]
+    },
+    "install": {
+      "cases": [],
+      "strategy": "oci"
+    },
+    "kind": "container",
+    "model_contract": "halogen_hgn_v1",
+    "mounts": [
+      {
+        "artifact": "main",
+        "destination": "/mnt/models",
+        "expand": "file",
+        "id": "main",
+        "layout": "basename_numbered"
+      },
+      {
+        "artifact": "table",
+        "destination": "/mnt/models",
+        "expand": "file",
+        "id": "table",
+        "layout": "basename_numbered",
+        "when": {
+          "not": {
+            "eq": [
+              {
+                "ref": "/artifacts/table"
+              },
+              ""
+            ]
+          }
+        }
+      },
+      {
+        "artifact": "draft",
+        "destination": "/mnt/models",
+        "expand": "file",
+        "id": "draft",
+        "layout": "basename_numbered",
+        "when": {
+          "not": {
+            "eq": [
+              {
+                "ref": "/artifacts/draft"
+              },
+              ""
+            ]
+          }
+        }
+      },
+      {
+        "artifact": "tokenizer",
+        "destination": "/mnt/models",
+        "expand": "directory_files",
+        "id": "tokenizer",
+        "layout": "basename_numbered",
+        "when": {
+          "not": {
+            "eq": [
+              {
+                "ref": "/artifacts/tokenizer"
+              },
+              ""
+            ]
+          }
+        }
+      },
+      {
+        "artifact": "vision",
+        "destination": "/mnt/models",
+        "expand": "file",
+        "id": "vision",
+        "layout": "basename_numbered",
+        "when": {
+          "not": {
+            "eq": [
+              {
+                "ref": "/artifacts/vision"
+              },
+              ""
+            ]
+          }
+        }
+      }
+    ],
+    "protected_environment": [
+      "HOME",
+      "LD_PRELOAD",
+      "LD_LIBRARY_PATH",
+      "PATH",
+      "HIP_VISIBLE_DEVICES",
+      "ROCR_VISIBLE_DEVICES",
+      "CUDA_VISIBLE_DEVICES"
+    ],
+    "recipe": "halogen",
+    "slot_policy": "exclusive_host",
+    "working_directory": "inherit"
+  }
+}

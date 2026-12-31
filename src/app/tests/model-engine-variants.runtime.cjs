@@ -174,7 +174,9 @@ const images = imageIds.map(id => ({
   ...catalog[id], id, source: 'huggingface', registry_source: 'huggingface',
 }));
 const imageGroups = engineVariantGroups(images);
-const presentation = load('modelPresentation.ts');
+const presentation = load('modelPresentation.ts', {
+  './features/backends/catalogState': { serverRecipeDisplayName: () => undefined },
+});
 assert.equal(imageGroups.size, 0);
 assert.deepEqual(ids(groupEngineVariantRows(images.map(m => row(m)), imageGroups)), imageIds.map(id => [id]));
 for (const id of ['Z-Image-Turbo', 'Flux-2-Klein-4B']) {

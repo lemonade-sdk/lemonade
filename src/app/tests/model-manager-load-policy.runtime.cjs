@@ -49,8 +49,9 @@ require.extensions['.ts'] = (module, file) => {
     };
     const modelName = model => model.model_name;
     const noop = () => {};
+    const loadThroughCatalog = async () => false;
     const loadModelRuntime = instantiate('loadModelRuntime', {
-      api, modelName, customLoadOptions,
+      api, modelName, customLoadOptions, loadThroughCatalog,
       findCurrentModel: name => name === collection.model_name ? collection : custom,
       isRouterModelInfo: () => false,
       ensureServerRouterReady: async () => {},
@@ -89,6 +90,7 @@ require.extensions['.ts'] = (module, file) => {
 
     const handleReloadModel = instantiate('handleReloadModel', {
       api, modelName, allModels: [custom], markBusy: noop, clearBusy: noop, refresh: async () => {},
+      catalogRecipes: () => [], loadThroughCatalog, customLoadOptions,
     });
     await handleReloadModel(custom, { ctx_size: 4096 });
     assert.deepEqual(reloadCalls.at(-1), [custom.model_name, { ctx_size: 4096 }, custom, 'server-config'],

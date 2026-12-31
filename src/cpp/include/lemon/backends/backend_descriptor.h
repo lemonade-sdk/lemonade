@@ -1,14 +1,14 @@
 #pragma once
 
+#include "lemon/backends/container_policy.h"
+
 #include <map>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "lemon/model_types.h"
 #include "lemon/recipe_backend_def.h"
-#include "lemon/utils/container_manager.h"
 
 namespace lemon {
 
@@ -40,18 +40,6 @@ enum class VersionPolicy {
     AtLeast   // installed >= expected is acceptable (system-managed packages, e.g. flm)
 };
 
-// A container backend's image, and the device nodes and Linux permissions its
-// container gets.
-struct ContainerPolicy {
-    std::string image;
-    std::vector<std::string> devices;   // device nodes the container can open, e.g. "/dev/dri"
-    std::vector<std::string> cap_add;   // capabilities given back after --cap-drop=all
-    std::optional<utils::ContainerUser> user;  // nullopt when the image runs as root
-    // Repositories the image was published under before, whose images an
-    // older install may still hold.
-    std::vector<std::string> former_images;
-};
-
 // What one backend is and where it comes from, shown to people choosing among
 // backends. The author wrote the engine or fork; the publisher builds the
 // artifact Lemonade installs, which is often someone else (llamacpp:rocm is
@@ -69,23 +57,23 @@ inline const char* slot_policy_to_string(SlotPolicy p) {
         case SlotPolicy::Standard:      return "standard";
         case SlotPolicy::ExclusiveNpu:  return "exclusive_npu";
         case SlotPolicy::CoexistByType: return "coexist_by_type";
-        case SlotPolicy::ExclusiveHost: return "exclusive_host";
         case SlotPolicy::Unmetered:     return "unmetered";
+        case SlotPolicy::ExclusiveHost: return "exclusive_host";
     }
     return "standard";
 }
 
 // Plain data declaring *what a backend is*. This is the single object the
-// registry, the CLI, /system-info, and the docs all read. Behavior lives in the
-// paired WrappedServer subclass (see backend_registry.h for how they bind).
+// registry, the CLI, /system-info, and the docs all read. Behavior comes from the
+// backend's definition, which ConfiguredServer runs.
 struct BackendDescriptor {
     std::string recipe;             // "vllm"
     std::string display_name;       // "vLLM ROCm"
     std::string binary;             // subprocess to launch/install ("" = none, e.g. cloud)
     std::string config_section;     // config.json section; defaults to recipe (sd-cpp -> "sdcpp")
 
-    DeviceType default_device = DEVICE_GPU;           // default; override effective_device() if variant-dependent
-    SlotPolicy slot_policy    = SlotPolicy::Standard; // default; override effective_slot_policy() if variant-dependent
+    DeviceType default_device = DEVICE_GPU;
+    SlotPolicy slot_policy    = SlotPolicy::Standard;
     bool selectable_backend   = false;  // auto-creates "<recipe>_backend" option + "--<recipe>" flag
     bool uses_ctx_size        = false;  // opt in to the shared ctx_size option
     bool dynamic_models       = false;  // true = ops supply models at runtime (cloud, flm), not server_models.json
@@ -102,11 +90,11 @@ struct BackendDescriptor {
     // labels name a mode absent from this list is refused at registration,
     // because the backend would fail the request at inference time.
     //
-    // BackendModeContractTest asserts this list matches the capability
-    // interfaces the paired server class actually implements.
+    // BackendModeContractTest asserts this list matches the backend's exported
+    // capability mask.
     std::vector<std::string>      supported_modes{"chat"};
 
-    std::vector<std::string>      required_checkpoints{"main"};  // unconditional files; conditional ones checked in load()
+    std::vector<std::string>      required_checkpoints{"main"};  // unconditional checkpoint roles
     // Additional accepted roles, including conditionally required files. This is
     // an authoring schema, not a promise of model or quantization compatibility.
     std::vector<std::string>      optional_checkpoints;
@@ -155,8 +143,6 @@ struct BackendDescriptor {
     // fully resident (ds4 --ssd-streaming); changes how it is size-filtered (see
     // filter_for_host in model_manager.cpp).
     bool streams_model_from_storage = false;
-
-    // The backends in `support` that run from an OCI image, keyed by backend name.
     std::map<std::string, ContainerPolicy> containers;
 
     // {mode, capabilities}: a mode from supported_modes this backend serves only
@@ -204,5 +190,10 @@ struct BackendDescriptor {
         return block;
     }
 };
+
+inline BackendDescriptor with_about(BackendDescriptor descriptor, std::map<std::string, BackendAbout> about) {
+    descriptor.about = std::move(about);
+    return descriptor;
+}
 
 } // namespace lemon

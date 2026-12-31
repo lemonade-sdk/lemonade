@@ -19,6 +19,10 @@ const helperNames = ['activeRecipeForModel', 'optionalDisplayValue', 'systemReci
   'hipIndexedAmdGpus', 'shortGpuId', 'gpuChoices', 'gpuChoiceFor', 'matchingDeviceOption',
   'deviceOptionsForKey', 'deviceOptionLabel'];
 let helperCode = 'type SystemInfoLike = any; type RecipeOptions = any; type ModelInfo = any;\n';
+const schemaSource = fs.readFileSync(path.resolve(__dirname, '../src/features/backends/backendSchema.ts'), 'utf8');
+const ownMatch = schemaSource.match(/^export const own = [\s\S]*?;\n/m);
+assert.ok(ownMatch, 'own missing');
+helperCode += ownMatch[0].replace(/^export /, '');
 for (const pattern of [/^const SINGLE_GPU_RECIPES.*$/m, /^interface RuntimeDevice.*$/m, /^const isGpuId = .*$/m]) {
   const match = panelSource.match(pattern);
   assert.ok(match, `${pattern} missing`);
@@ -180,11 +184,20 @@ const apiProgram = `class TestAPI {
   _systemInfoGeneration = 0;
   _systemInfoServer = null;
   _serverChangeListeners = new Set();
+  _sessionApiKey = '';
+  _connectionApiUrl = null;
+  _connectionCredential = '';
+  _connectionGeneration = 0;
+  _authenticationGeneration = 0;
+  _connectionListeners = new Set();
+  _modelsRequestInFlight = new Map();
   get baseUrl() { return this._hostBaseUrl; }
   ${member('baseUrl', ts.SyntaxKind.SetAccessor)}
   ${member('systemInfoData', ts.SyntaxKind.GetAccessor)}
   ${member('onServerChange')}
   ${member('_noteServerChange')}
+  ${member('_syncConnection')}
+  ${member('connectionSnapshot')}
   ${member('systemInfo')}
 }
 module.exports = TestAPI;`;
