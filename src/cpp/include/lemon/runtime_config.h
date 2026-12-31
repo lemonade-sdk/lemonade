@@ -21,6 +21,9 @@ using ConfigSideEffectCallback = std::function<void(const json& applied_changes)
 
 class RuntimeConfig {
 public:
+    static constexpr int kDefaultDownloadConnections = 8;
+    static constexpr int kMaxDownloadConnections = 16;
+
     /// Construct from a full nested config JSON (loaded from config.json).
     explicit RuntimeConfig(const json& config);
 
@@ -47,6 +50,7 @@ public:
     long inference_io_idle_timeout_seconds() const; // effective idle limit; 0 = disabled
     int max_loaded_models() const;
     int64_t download_rate_limit_bytes_per_second() const;
+    int download_connections() const;
     std::string allowed_origins() const;
 
     std::string models_dir() const;

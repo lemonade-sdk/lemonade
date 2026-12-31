@@ -196,6 +196,7 @@ Server::Server(std::shared_ptr<RuntimeConfig> config,
     utils::HttpClient::set_legacy_global_timeout_seconds(config_->legacy_global_timeout_seconds());
     utils::HttpClient::set_inference_io_idle_timeout_seconds(
         config_->inference_io_idle_timeout_seconds());
+    utils::HttpClient::set_download_connections(config_->download_connections());
 
     cloud_registry_ = std::make_unique<CloudProviderRegistry>();
     // Seed installed providers from config.json. Runtime keys stay empty
