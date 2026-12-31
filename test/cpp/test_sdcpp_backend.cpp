@@ -1,7 +1,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -10,6 +14,9 @@
 
 #include <lemon/backends/sdcpp/sdcpp_server.h>
 #include <lemon/utils/http_client.h>
+#include <lemon/utils/path_utils.h>
+
+#include "support/test_state_isolation.h"
 
 namespace {
 
@@ -332,6 +339,67 @@ void test_negative_seed_becomes_random() {
     check("seed: -1 gives a different seed across clips", varies);
 }
 
+
+using Args = std::vector<std::string>;
+
+std::string touch(const std::filesystem::path& dir, const std::string& name) {
+    const std::filesystem::path file = dir / name;
+    std::ofstream(file) << "x";
+    return lemon::utils::path_to_utf8(file);
+}
+
+bool throws_naming(const lemon::ModelInfo& info, const std::string& role) {
+    try {
+        lemon::backends::sdcpp_component_args(info, {});
+    } catch (const std::runtime_error& e) {
+        return std::string(e.what()).find("'" + role + "'") != std::string::npos;
+    }
+    return false;
+}
+
+void test_component_checkpoints_become_flags() {
+    const std::filesystem::path dir = lemon::test::make_scratch_dir("sdcpp-components");
+    lemon::ModelInfo info;
+    info.checkpoints = {{"main", "org/repo:main.gguf"}, {"vae", "org/repo:vae.safetensors"}};
+    check("components: a model with none adds no flag",
+          lemon::backends::sdcpp_component_args(info, {}).empty());
+
+    const std::string high_noise = touch(dir, "high_noise.gguf");
+    const std::string clip_vision = touch(dir, "clip_vision.safetensors");
+    const std::string llm_vision = touch(dir, "llm_vision.safetensors");
+    const std::string connectors = touch(dir, "connectors.safetensors");
+    const std::string audio_vae = touch(dir, "audio_vae.safetensors");
+    const std::string audio_encoder = touch(dir, "audio_encoder.safetensors");
+    for (const auto& [role, path] : std::vector<std::pair<std::string, std::string>>{
+             {"high_noise_diffusion_model", high_noise}, {"clip_vision", clip_vision},
+             {"llm_vision", llm_vision}, {"embeddings_connectors", connectors},
+             {"audio_vae", audio_vae}, {"audio_encoder", audio_encoder}}) {
+        info.checkpoints[role] = "org/repo:" + role;
+        info.resolved_paths[role] = path;
+    }
+    check("components: each role reaches sd-server with its own flag",
+          lemon::backends::sdcpp_component_args(info, {}) ==
+              Args{"--high-noise-diffusion-model", high_noise, "--clip_vision", clip_vision,
+                   "--llm_vision", llm_vision, "--embeddings-connectors", connectors,
+                   "--audio-vae", audio_vae, "--audio-encoder", audio_encoder});
+
+    const Args without_user_flags =
+        lemon::backends::sdcpp_component_args(info, {"--audio-vae", "--clip_vision"});
+    check("components: a flag set in sdcpp_args is left to the user",
+          without_user_flags == Args{"--high-noise-diffusion-model", high_noise, "--llm_vision", llm_vision,
+                                     "--embeddings-connectors", connectors, "--audio-encoder", audio_encoder});
+
+    lemon::ModelInfo missing;
+    missing.checkpoints = {{"main", "org/repo:main.gguf"}, {"audio_vae", "org/repo:audio_vae.safetensors"}};
+    check("components: a declared role with no file fails and names the role",
+          throws_naming(missing, "audio_vae"));
+    missing.resolved_paths["audio_vae"] = lemon::utils::path_to_utf8(dir / "absent.safetensors");
+    check("components: a declared role whose file is gone fails and names the role",
+          throws_naming(missing, "audio_vae"));
+    check("components: the user's own flag replaces a missing file",
+          lemon::backends::sdcpp_component_args(missing, {"--audio-vae"}).empty());
+}
+
 } // namespace
 
 int main() {
@@ -343,6 +411,7 @@ int main() {
     test_cancel_is_not_held_by_a_stalled_submit();
     test_negative_seed_becomes_random();
     test_image_requests_outlive_the_global_timeout();
+    test_component_checkpoints_become_flags();
     if (g_failures) {
         std::printf("%d FAILURE(S)\n", g_failures);
         return 1;

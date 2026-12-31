@@ -8,11 +8,17 @@
 #include "lemon/recipe_options.h"
 #include "lemon/utils/process_manager.h"
 #include "lemon/backends/backend_utils.h"
-#include <string>
 #include <filesystem>
+#include <set>
+#include <string>
+#include <vector>
 
 namespace lemon {
 namespace backends {
+
+// A flag the user already sets in sdcpp_args is left to them.
+std::vector<std::string> sdcpp_component_args(const ModelInfo& model_info,
+                                              const std::set<std::string>& user_flags);
 
 class SDServer : public WrappedServer, public IImageServer, public IVideoServer, public IUpscaleServer {
 public:

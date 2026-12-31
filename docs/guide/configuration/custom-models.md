@@ -594,6 +594,14 @@ Supported checkpoint keys:
 | `text_encoder` | sd-cpp | LLM-style text encoder (e.g. Qwen for Flux/Qwen-Image), passed as `--llm` |
 | `t5xxl` | sd-cpp | T5-family text encoder (e.g. umt5 for Wan), passed as `--t5xxl`. Independent of `text_encoder` -- set whichever slots the model expects, or both; sd-server rejects an encoder in the wrong slot |
 | `vae` | sd-cpp | VAE for image and video generation models |
+| `high_noise_diffusion_model` | sd-cpp | High-noise expert of a two-expert model (e.g. Wan2.2 A14B), passed as `--high-noise-diffusion-model` |
+| `clip_vision` | sd-cpp | CLIP vision encoder (e.g. Wan2.1 I2V and FLF2V 14B), passed as `--clip_vision` |
+| `llm_vision` | sd-cpp | Vision tower of the `text_encoder`, when stored apart from it, passed as `--llm_vision` |
+| `embeddings_connectors` | sd-cpp | Text embedding connectors (e.g. LTX-2.3, P-H3-Image), passed as `--embeddings-connectors` |
+| `audio_vae` | sd-cpp | Audio VAE for video models that generate sound (e.g. LTX-2.3, MiniMax-H3), passed as `--audio-vae` |
+| `audio_encoder` | sd-cpp | wav2vec2 audio encoder for Wan2.2 S2V, passed as `--audio-encoder` |
+
+For these six keys, a flag set in `sdcpp_args` replaces the file of the checkpoint. A key whose file is missing stops the load and names the key.
 
 ### Collections
 

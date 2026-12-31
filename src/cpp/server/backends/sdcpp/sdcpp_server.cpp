@@ -335,6 +335,29 @@ SDServer::SDServer(const std::string& log_level, ModelManager* model_manager, Ba
     LOG(DEBUG, "SDServer") << "Created with log_level=" << log_level << std::endl;
 }
 
+std::vector<std::string> sdcpp_component_args(const ModelInfo& model_info,
+                                              const std::set<std::string>& user_flags) {
+    static const std::pair<const char*, const char*> components[] = {
+        {"high_noise_diffusion_model", "--high-noise-diffusion-model"},
+        {"clip_vision", "--clip_vision"},
+        {"llm_vision", "--llm_vision"},
+        {"embeddings_connectors", "--embeddings-connectors"},
+        {"audio_vae", "--audio-vae"},
+        {"audio_encoder", "--audio-encoder"},
+    };
+    std::vector<std::string> args;
+    for (const auto& [role, flag] : components) {
+        if (model_info.checkpoint(role).empty() || user_flags.count(flag) > 0) continue;
+        const std::string path = model_info.resolved_path(role);
+        if (path.empty() || !fs::is_regular_file(path_from_utf8(path))) {
+            throw std::runtime_error(std::string("sd-cpp checkpoint '") + role +
+                                     "' not found: " + model_info.checkpoint(role));
+        }
+        args.insert(args.end(), {flag, path});
+    }
+    return args;
+}
+
 void SDServer::load(const std::string& model_name,
                     const ModelInfo& model_info,
                     const RecipeOptions& options,
@@ -464,6 +487,9 @@ void SDServer::load(const std::string& model_name,
             }
         }
     }
+
+    const std::vector<std::string> component_args = sdcpp_component_args(model_info, user_flags);
+    args.insert(args.end(), component_args.begin(), component_args.end());
 
     if (resolved_backend == "vulkan") {
         std::vector<std::string> applied;
