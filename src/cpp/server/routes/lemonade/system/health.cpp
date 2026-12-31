@@ -44,11 +44,12 @@ ordered_json health_schema() {
                 "items": {
                     "type": "object",
                     "required": ["model_name", "checkpoint", "type", "device", "recipe",
-                                 "recipe_options", "pinned", "pid", "backend_url", "last_use"],
+                                 "recipe_options", "pinned", "pid", "backend_url", "last_use", "loaded_at"],
                     "properties": {
                         "model_name": {"type": "string", "description": "Name of the loaded model"},
                         "checkpoint": {"type": "string", "description": "The model's main checkpoint."},
-                        "last_use": {"type": "integer", "description": "Monotonic timestamp of last access (load or inference), in milliseconds"},
+                        "last_use": {"type": "integer", "description": "Unix epoch timestamp of last access (load or inference), in milliseconds"},
+                        "loaded_at": {"type": "integer", "description": "Unix epoch timestamp when the model finished loading, in milliseconds"},
                         "type": {"type": "string", "description": "Model type: `llm`, `embedding`, `reranking`, `transcription`, `image`, `tts`, `audio-generation`, `classification` or `mesh`."},
                         "device": {"type": "string", "description": "Devices the model runs on, joined by `|`: `cpu`, `gpu` and `npu`, such as `gpu|npu`, or `none`."},
                         "pinned": {"type": "boolean", "description": "Whether the model is pinned, which exempts it from auto-eviction"},

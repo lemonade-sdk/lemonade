@@ -5,6 +5,7 @@ import { backendCompactLabel } from '../modelPresentation';
 import { useMonitorData } from '../hooks/useMonitorData';
 import { monitorMemoryTopology } from '../features/monitor/memoryTopology';
 import { percentDigits } from '../features/monitor/throughput';
+import { formatModelTimes } from '../features/monitor/uptime';
 import { evictionRuntimeSettingsFromConfig } from '../features/modelSettings/globalModelSettings';
 import { WorkspaceActionButton, WorkspaceList, WorkspaceListRow, WorkspacePaneHeader } from './WorkspacePanels';
 import { MonitorGpuVitals } from './MonitorGpuVitals';
@@ -31,23 +32,6 @@ function elapsed(startMs: number): string {
   if (h > 0) return `${h}h ${m}m ${sec}s`;
   if (m > 0) return `${m}m ${sec}s`;
   return `${sec}s`;
-}
-
-function relativeTime(ms: number): string {
-  const YEAR_2020_MS = 1577836800000;
-  if (ms > YEAR_2020_MS) {
-    const delta = Date.now() - ms;
-    if (delta < 5000) return 'just now';
-    if (delta < 60000) return `${Math.round(delta / 1000)}s ago`;
-    if (delta < 3600000) return `${Math.round(delta / 60000)}m ago`;
-    return `${Math.round(delta / 3600000)}h ago`;
-  }
-  const totalSec = Math.floor(ms / 1000);
-  if (totalSec < 60) return `${totalSec}s uptime`;
-  const m = Math.floor(totalSec / 60);
-  if (m < 60) return `${m}m uptime`;
-  const h = Math.floor(m / 60);
-  return `${h}h ${m % 60}m uptime`;
 }
 
 function typeIcon(type: string): string {
@@ -197,13 +181,15 @@ const SmoothChart = React.memo<{
  * showing what is resident, and a picker showing what you can switch to, are
  * looking at one list — so they use one row, eject included.
  */
-const ModelRow = React.memo<{ model: LoadedModel; onEject: (name: string) => void; ejecting: boolean }>(
-  ({ model, onEject, ejecting }) => {
+const ModelRow = React.memo<{ model: LoadedModel; now: number; onEject: (name: string) => void; ejecting: boolean }>(
+  ({ model, now, onEject, ejecting }) => {
+    const times = formatModelTimes(model, now);
     const facts = [
       model.recipe && backendCompactLabel(model.recipe),
       model.device,
       model.pid != null && `PID ${model.pid}`,
-      relativeTime(model.last_use),
+      times.uptime,
+      times.lastUsed,
     ].filter(Boolean) as string[];
 
     return (
@@ -302,6 +288,12 @@ const Monitor: React.FC<MonitorProps> = ({ isActive }) => {
   }, [selectedGpuId, selectedIndex, sysStats?.gpus]);
   const activeGpuIndex = multiGpu && selectedIndex >= 0 && selectedIndex < 4 ? selectedIndex : 0;
   const activeGpu = multiGpu ? gpuDevices[activeGpuIndex] : null;
+
+  // Row facts like "5m uptime" are relative to the clock, but the health
+  // payload keeps its object identity while nothing changes, so memoized rows
+  // would freeze. One-second granularity re-renders each row at most once a
+  // second.
+  const now = Math.floor(Date.now() / 1000) * 1000;
 
   /* ── Render ──────────────────────────────────────────────── */
 
@@ -550,6 +542,7 @@ const Monitor: React.FC<MonitorProps> = ({ isActive }) => {
                   <ModelRow
                     key={m.model_name}
                     model={m}
+                    now={now}
                     onEject={handleEject}
                     ejecting={ejecting === m.model_name}
                   />

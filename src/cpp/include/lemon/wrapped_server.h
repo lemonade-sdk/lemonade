@@ -92,6 +92,7 @@ public:
         : server_name_(server_name), port_(0), log_level_(log_level),
           model_manager_(model_manager), backend_manager_(backend_manager),
           last_access_time_(std::chrono::steady_clock::now()),
+          loaded_at_time_(std::chrono::steady_clock::now()),
           state_(ModelState::LOADING),
           active_request_count_(0),
           maintenance_in_progress_(false),
@@ -114,6 +115,14 @@ public:
 
     std::chrono::steady_clock::time_point get_last_access_time() const {
         return last_access_time_;
+    }
+
+    void mark_loaded() {
+        loaded_at_time_ = std::chrono::steady_clock::now();
+    }
+
+    std::chrono::steady_clock::time_point get_loaded_at() const {
+        return loaded_at_time_;
     }
 
     // State management
@@ -690,6 +699,7 @@ protected:
     ResidencyClass residency_class_ = ResidencyClass::Standard;
     DeviceType device_type_ = DEVICE_NONE;
     std::chrono::steady_clock::time_point last_access_time_;
+    std::chrono::steady_clock::time_point loaded_at_time_;
     RecipeOptions recipe_options_;
     std::vector<std::string> reasoning_effort_levels_;
     bool ctx_size_auto_ = false;

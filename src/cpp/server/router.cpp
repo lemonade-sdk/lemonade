@@ -1362,6 +1362,7 @@ void Router::load_model(const std::string& model_name,
             // get_most_recent_server() (the pre-load timestamp from line 316
             // may have been overtaken by other models serving requests while
             // the lock was released during the slow backend load).
+            new_server->mark_loaded();
             new_server->update_access_time();
             new_server->set_state(ModelState::READY);
 
@@ -1480,6 +1481,8 @@ void Router::load_model(const std::string& model_name,
                     return;
                 }
 
+                retry_server->mark_loaded();
+                retry_server->update_access_time();
                 retry_server->set_state(ModelState::READY);
                 const auto retry_duration_ms = retry_server->get_load_duration_ms();
                 install_reclaim_notifier(retry_server.get());
@@ -1708,6 +1711,13 @@ json Router::get_all_loaded_models() const {
 
     json result = json::array();
 
+    const auto now_steady = std::chrono::steady_clock::now();
+    const auto now_system = std::chrono::system_clock::now();
+    auto to_epoch_ms = [&](std::chrono::steady_clock::time_point tp) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            now_system.time_since_epoch() + (tp - now_steady)).count();
+    };
+
     for (const auto& server : loaded_servers_) {
         const bool backend_alive = server->is_backend_alive();
         if (!backend_alive) {
@@ -1773,11 +1783,8 @@ json Router::get_all_loaded_models() const {
             // Registry entry not found (raced with a delete) — skip static metadata.
         }
 
-        // Convert timestamp to milliseconds since epoch
-        auto time_point = server->get_last_access_time();
-        auto duration = time_point.time_since_epoch();
-        auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
-        model_info["last_use"] = millis;
+        model_info["last_use"] = to_epoch_ms(server->get_last_access_time());
+        model_info["loaded_at"] = to_epoch_ms(server->get_loaded_at());
 
         result.push_back(model_info);
     }
@@ -2528,11 +2535,10 @@ json Router::get_slots() {
             );
         }
 
-        // Mark as busy and update access time
+        // Mark as busy
         if (!server->acquire_for_inference()) {
             return ErrorResponse::from_exception(ModelNotLoadedException("No models loaded"));
         }
-        server->update_access_time();
     } // Lock released here
 
     // Execute without holding lock (but busy flag prevents eviction)

@@ -64,6 +64,7 @@ export function virtualLoadedCollection(model: ModelInfo, loadedModels: LoadedMo
     pid: 0,
     type: 'omni',
     last_use: Date.now(),
+    loaded_at: Date.now(),
     recipe_options: { virtual_collection: true, components: getCollectionComponents(model) },
   };
 }

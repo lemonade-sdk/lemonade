@@ -1936,7 +1936,8 @@ This endpoint does not take any parameters.
     {
       "model_name": "Qwen3-0.6B-GGUF",
       "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0",
-      "last_use": 501728587,
+      "last_use": 1797847533920,
+      "loaded_at": 1797847533820,
       "type": "llm",
       "device": "gpu",
       "pinned": false,
@@ -1997,7 +1998,8 @@ This endpoint does not take any parameters.
 - `all_models_loaded` - Every loaded model.
   - `model_name` - Name of the loaded model
   - `checkpoint` - The model's main checkpoint.
-  - `last_use` - Monotonic timestamp of last access (load or inference), in milliseconds
+  - `last_use` - Unix epoch timestamp of last access (load or inference), in milliseconds
+  - `loaded_at` - Unix epoch timestamp when the model finished loading, in milliseconds
   - `type` - Model type: `llm`, `embedding`, `reranking`, `transcription`, `image`, `tts`, `audio-generation`, `classification` or `mesh`.
   - `device` - Devices the model runs on, joined by `|`: `cpu`, `gpu` and `npu`, such as `gpu|npu`, or `none`.
   - `pinned` - Whether the model is pinned, which exempts it from auto-eviction
