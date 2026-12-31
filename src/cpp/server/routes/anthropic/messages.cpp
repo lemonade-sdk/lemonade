@@ -897,7 +897,7 @@ public:
                 "index": {"type": "integer", "description": "In `content_block_start`, `content_block_delta` and `content_block_stop`: the block's position in the message's `content`."},
                 "content_block": {"type": "object", "description": "In `content_block_start`: the block, with empty `text`, `thinking` or `input`."},
                 "delta": {"type": "object", "description": "In `content_block_delta`: `text_delta` text, `thinking_delta` reasoning, `signature_delta` signature or `input_json_delta` partial JSON. In `message_delta`: the `stop_reason` and `stop_sequence`."},
-                "usage": {"type": "object", "description": "In `message_delta`: token counts. Both are `0` when the backend's stream carries no usage, as with llama.cpp."},
+                "usage": {"type": "object", "description": "In `message_delta`: token counts. Both are `0` when the backend's stream carries no usage."},
                 "warnings": {"type": "array", "items": {"type": "string"}, "description": "In `message_delta`: what Lemonade ignored while converting; present only when there is something to report."},
                 "error": {"type": "object", "description": "In `error`, sent when the backend or provider fails after the stream started: the error's `type` and `message`."}
             }
@@ -983,6 +983,8 @@ public:
 
             if (stream) {
                 openai_req[common::kStream.name] = true;
+                // message_delta's usage comes from the backend's usage-only chunk.
+                openai_req[openai::chat::kStreamOptions.name] = {{"include_usage", true}};
                 req.body = openai_req;
                 Router* router = ctx_.router;
                 stream_response(req, res, [router, model, warnings](const std::string& openai_body,
