@@ -152,6 +152,7 @@ void OpenMossServer::load(const std::string& model_name,
         backend = supported.backends[0];
     }
     RuntimeConfig::validate_backend_choice("openmoss", backend);
+    set_active_backend(backend);
     const std::string exe_path = resolve_binary_path(backend);
 
     std::vector<std::pair<std::string, std::string>> env_vars;
@@ -210,6 +211,7 @@ void OpenMossServer::start_speech_process(long timeout_seconds) {
 void OpenMossServer::unload() {
     std::unique_lock<std::shared_mutex> lock(request_mutex_);
     stop_server();
+    set_active_backend("");
 }
 
 std::string OpenMossServer::design_reference_sample(
@@ -248,10 +250,16 @@ std::string OpenMossServer::design_reference_sample(
     return sample;
 }
 
+ServerCommand OpenMossServer::build_voice_design_command(const std::string& model_path) const {
+    ServerCommand command = server_command(model_path);
+    apply_common_gpu_visibility(command);
+    return command;
+}
+
 std::string OpenMossServer::render_reference_sample(
     const std::string& voice_description, httplib::DataSink& sink,
     std::chrono::steady_clock::time_point deadline) {
-    const ServerCommand command = server_command(voicegen_path_);
+    const ServerCommand command = build_voice_design_command(voicegen_path_);
     NativeProcess designer(ProcessOutput{is_debug(), false});
     const std::string base = "http://" + utils::bracket_host_if_ipv6(designer.start(command)) + ":"
                              + std::to_string(command.port);

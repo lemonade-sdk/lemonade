@@ -4337,6 +4337,13 @@ if(BUILD_TESTING AND EXISTS "${_SDCPP_BACKEND_TEST_SRC}")
     add_cpp_ci_test(SdcppBackendTest CI ON COMMAND test_sdcpp_backend)
 endif()
 
+set(_OPENMOSS_DEVICE_ENV_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_openmoss_device_env.cpp")
+if(BUILD_TESTING AND EXISTS "${_OPENMOSS_DEVICE_ENV_TEST_SRC}")
+    add_executable(test_openmoss_device_env test/cpp/test_openmoss_device_env.cpp)
+    target_link_libraries(test_openmoss_device_env PRIVATE lemonade-server-core)
+    add_cpp_ci_test(OpenMossDeviceEnvTest CI ON COMMAND test_openmoss_device_env)
+endif()
+
 set(_THENOISE_VIDEO_POLL_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_thenoise_video_poll.cpp")
 if(BUILD_TESTING AND EXISTS "${_THENOISE_VIDEO_POLL_TEST_SRC}")
     add_executable(test_thenoise_video_poll test/cpp/test_thenoise_video_poll.cpp)
