@@ -1377,6 +1377,314 @@ int main() {
             r.check(!has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
                     "merge: openai parameter metadata suppresses the o1 reasoning inference");
         }
+
+        // 32. Round-trip: one lemonade configured as an OpenAI-compatible
+        //     provider of another. The entries below are shaped like what
+        //     /v1/models emits (capabilities object, top-level modality
+        //     arrays, no supported_parameters, no supports_chat — chat-ness
+        //     re-derives from the id), so discovery must keep the
+        //     capabilities the emission carries instead of degrading to
+        //     ID-pattern inference.
+        {
+            nlohmann::json listing = {
+                {"id", "gpt-4o-2024-11-20"},
+                {"capabilities", {{"reasoning", false}, {"tool_calling", true},
+                                  {"vision", true}, {"temperature", true}}},
+                {"input_modalities", nlohmann::json::array({"text", "image"})},
+                {"output_modalities", nlohmann::json::array({"text"})}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "vision"),
+                    "round-trip: capabilities.vision survives the object format");
+            r.check(has_label(info.labels, "tool-calling"),
+                    "round-trip: capabilities.tool_calling survives the object format");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "round-trip: capabilities.reasoning:false stays off for gpt-4o");
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "round-trip: capabilities.temperature:true is read back");
+            r.check(info.input_modalities.size() == 2 &&
+                        info.input_modalities[0] == "text" && info.input_modalities[1] == "image",
+                    "round-trip: emitted input modalities are preserved");
+        }
+        {
+            // An emitted explicit false is authoritative: the gpt-4o id must
+            // not re-infer vision or tools the first hop said are absent.
+            nlohmann::json listing = {
+                {"id", "gpt-4o-mini-text-only"},
+                {"capabilities", {{"reasoning", false}, {"tool_calling", false},
+                                  {"vision", false}, {"temperature", false}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "vision") && !has_label(info.labels, "tool-calling") &&
+                        !has_label(info.labels, "reasoning"),
+                    "round-trip: explicit false in the object suppresses ID inference");
+            r.check(info.supports_temperature.has_value() && !*info.supports_temperature,
+                    "round-trip: capabilities.temperature:false stays reported-false");
+        }
+        {
+            // Effort tiers imply reasoning without an explicit reasoning flag.
+            nlohmann::json listing = {
+                {"id", "qwen-reasoner"},
+                {"capabilities", {{"reasoning", true},
+                                  {"effort_tiers", nlohmann::json::array({"low", "high"})}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "reasoning"),
+                    "round-trip: capabilities.reasoning implies the reasoning label");
+            r.check(info.reasoning_effort_levels.size() == 2 &&
+                        info.reasoning_effort_levels[0] == "low" &&
+                        info.reasoning_effort_levels[1] == "high",
+                    "round-trip: capabilities.effort_tiers are read back");
+        }
+        {
+            // effort_tiers alone (no reasoning boolean) are positive evidence.
+            nlohmann::json listing = {
+                {"id", "tiers-only"},
+                {"capabilities", {{"effort_tiers", nlohmann::json::array({"minimal", "high"})}}}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
+                    "round-trip: effort_tiers alone imply the reasoning label");
+        }
+        {
+            // Existing array-based providers must keep working unchanged.
+            nlohmann::json listing = {
+                {"id", "array-provider-model"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"function_calling"})}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "tool-calling"),
+                    "round-trip: array-format capabilities still read as tool-calling");
+        }
+        {
+            // An explicit nested reasoning false is a structured decision:
+            // the reasoning ID patterns must not override it.
+            nlohmann::json listing = {
+                {"id", "o3-mini-reasoner"},
+                {"capabilities", {{"reasoning", false}, {"temperature", true}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "reasoning"),
+                    "round-trip: nested reasoning:false beats the o3 ID pattern");
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "round-trip: nested temperature survives beside the reasoning decision");
+        }
+        {
+            // Without a reasoning decision the ID patterns still fire.
+            nlohmann::json listing = {
+                {"id", "o3-mini-reasoner"},
+                {"capabilities", {{"tool_calling", true}}}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
+                    "round-trip: no nested reasoning decision keeps the ID inference");
+        }
+        {
+            // A nested reasoning false clears the tiers it sits beside, as a
+            // top-level supports_reasoning:false does; true or undecided
+            // preserves them.
+            nlohmann::json listing = {
+                {"id", "plain"},
+                {"capabilities", {{"reasoning", false},
+                                  {"effort_tiers", nlohmann::json::array({"low"})}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "reasoning"),
+                    "round-trip: nested reasoning:false clears the tiers' label");
+            r.check(info.reasoning_effort_levels.empty(),
+                    "round-trip: nested reasoning:false clears the tier list");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "plain"},
+                {"capabilities", {{"reasoning", true},
+                                  {"effort_tiers", nlohmann::json::array({"low"})}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "reasoning") &&
+                        info.reasoning_effort_levels.size() == 1,
+                    "round-trip: nested reasoning:true keeps the tiers");
+        }
+        {
+            // Model-info decides per source across equivalent spellings: a
+            // nested tool_calling:false overrides a listing top-level true,
+            // and a nested true overrides a listing false.
+            nlohmann::json listing = {
+                {"id", "cross-source"}, {"supports_chat", true}, {"supports_tools", true}};
+            nlohmann::json mi = {{"capabilities", {{"tool_calling", false}}}};
+            r.check(!has_label(discover(listing, mi).labels, "tool-calling"),
+                    "round-trip: model-info nested tool_calling:false overrides the listing flag");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "cross-source"}, {"supports_chat", true}, {"supports_tools", false}};
+            nlohmann::json mi = {{"capabilities", {{"tool_calling", true}}}};
+            r.check(has_label(discover(listing, mi).labels, "tool-calling"),
+                    "round-trip: model-info nested tool_calling:true overrides the listing flag");
+        }
+        {
+            // An explicitly reported empty input list stays reported (with
+            // the vision label intact) so the serializer can carry the []
+            // decision instead of letting the next hop derive from vision.
+            nlohmann::json listing = {
+                {"id", "explicit-empty"}, {"supports_chat", true},
+                {"supports_vision", true},
+                {"input_modalities", nlohmann::json::array()}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "vision"),
+                    "round-trip: vision label survives an explicit empty input list");
+            r.check(info.input_modalities.empty() && info.input_modalities_reported,
+                    "round-trip: the explicit empty input list stays reported");
+        }
+        {
+            // Temperature is resolved per source first, then across sources:
+            // a listing parameter list can neither confirm nor refute a
+            // model-info nested temperature decision, and vice versa.
+            nlohmann::json listing = {
+                {"id", "temp-precedence"}, {"supports_chat", true},
+                {"supported_parameters", nlohmann::json::array({"temperature"})}};
+            nlohmann::json mi = {{"capabilities", {{"temperature", false}}}};
+            const auto denied = discover(listing, mi);
+            r.check(denied.supports_temperature.has_value() && !*denied.supports_temperature,
+                    "round-trip: model-info nested temperature:false beats a listing parameter list");
+        }
+        {
+            // A model-info parameter list that merely does not mention
+            // temperature is not an explicit negative: with no nested
+            // decision in either source, the merged legacy lists decide as
+            // before, so a listing positive survives.
+            nlohmann::json listing = {
+                {"id", "temp-precedence-2"}, {"supports_chat", true},
+                {"supported_parameters", nlohmann::json::array({"temperature"})}};
+            nlohmann::json mi = {
+                {"supported_openai_params", nlohmann::json::array({"max_tokens"})}};
+            const auto info = discover(listing, mi);
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "round-trip: a model-info list without temperature does not negate a listing positive");
+        }
+        {
+            // An explicit nested decision takes precedence over the other
+            // source's parameter list.
+            nlohmann::json listing = {
+                {"id", "temp-precedence-3"}, {"supports_chat", true},
+                {"capabilities", {{"temperature", false}}}};
+            nlohmann::json mi = {
+                {"supported_openai_params", nlohmann::json::array({"temperature"})}};
+            const auto info2 = discover(listing, mi);
+            r.check(info2.supports_temperature.has_value() && !*info2.supports_temperature,
+                    "round-trip: an explicit nested temperature:false stands over a model-info list");
+        }
+        {
+            // Non-boolean model-info enrichment must not stop the listing's
+            // own decision from governing the merged view.
+            nlohmann::json listing = {
+                {"id", "restore-false"}, {"supports_chat", true},
+                {"supports_tools", false}};
+            nlohmann::json mi = {
+                {"supported_parameters", nlohmann::json::array({"temperature"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "tool-calling"),
+                    "round-trip: non-boolean enrichment keeps the listing's tools decision off");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "restore-true"}, {"supports_chat", true},
+                {"supports_tools", true}};
+            nlohmann::json mi = {
+                {"supported_parameters", nlohmann::json::array({"temperature"})}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "tool-calling"),
+                    "round-trip: non-boolean enrichment keeps the listing's tools decision on");
+        }
+        {
+            // A model-info capabilities object replaces a listing
+            // capabilities array in the overlay: the array's string evidence
+            // must survive the replacement (stashed beside the object).
+            nlohmann::json listing = {
+                {"id", "array-vs-object"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"tools"})}};
+            nlohmann::json mi = {{"capabilities", {{"temperature", true}}}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "tool-calling"),
+                    "round-trip: listing array evidence survives a model-info object overlay");
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "round-trip: the overlay object's nested values stay readable");
+        }
+        {
+            // An explicit decision still outranks the stashed array
+            // evidence.
+            nlohmann::json listing = {
+                {"id", "array-vs-object-2"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"tools"})}};
+            nlohmann::json mi = {{"capabilities", {{"tool_calling", false}}}};
+            r.check(!has_label(discover(listing, mi).labels, "tool-calling"),
+                    "round-trip: the model-info tool decision outranks the listing array");
+        }
+        {
+            // Array-to-array keeps its own precedence: the model-info
+            // array replaces the listing's, and the listing's tools
+            // evidence does not leak back in.
+            nlohmann::json listing = {
+                {"id", "array-vs-array"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"chat", "tools"})}};
+            nlohmann::json mi = {{"capabilities", nlohmann::json::array({"chat"})}};
+            r.check(!has_label(discover(listing, mi).labels, "tool-calling"),
+                    "round-trip: a model-info array replaces the listing array without restoring its evidence");
+        }
+        {
+            // The saved array never travels through provider JSON: a
+            // provider-supplied capabilities_listed key is ignored, with
+            // or without a model-info object overlay.
+            nlohmann::json listing = {
+                {"id", "smuggled"}, {"supports_chat", true},
+                {"capabilities_listed", nlohmann::json::array({"tools"})}};
+            r.check(!has_label(discover(listing, nlohmann::json()).labels, "tool-calling"),
+                    "round-trip: a provider-supplied capabilities_listed key is ignored");
+            nlohmann::json mi = {{"capabilities", {{"temperature", true}}}};
+            r.check(!has_label(discover(listing, mi).labels, "tool-calling"),
+                    "round-trip: the smuggled key stays ignored under an object overlay too");
+        }
+        {
+            // Tier evidence is the parsed result: a raw list of
+            // unrecognized names is not reasoning evidence.
+            nlohmann::json listing = {
+                {"id", "bogus-tiers"},
+                {"capabilities", {{"effort_tiers", nlohmann::json::array({"bogus"})}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "reasoning"),
+                    "round-trip: only unrecognized tiers do not imply reasoning");
+            r.check(info.reasoning_effort_levels.empty(),
+                    "round-trip: unrecognized tiers parse to none");
+        }
+        {
+            // Object-form suppression is capability-specific: a partial
+            // object with no vision/tools decision leaves ID inference
+            // available for those capabilities.
+            nlohmann::json listing = {
+                {"id", "gpt-4o"}, {"supports_chat", true},
+                {"capabilities", {{"temperature", true}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "vision"),
+                    "round-trip: a partial object leaves vision ID inference available");
+            r.check(has_label(info.labels, "tool-calling"),
+                    "round-trip: a partial object leaves tools ID inference available");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "round-trip: gpt-4o has no reasoning signal or ID pattern");
+        }
+        {
+            // When the overlay replaces a listing capabilities array with a
+            // partial object, the entry was array-form before the overlay, so
+            // the legacy presence suppression carries through it exactly as
+            // the merge base had it.
+            nlohmann::json listing = {
+                {"id", "gpt-4o"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"chat"})}};
+            nlohmann::json mi = {{"capabilities", {{"temperature", true}}}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "round-trip: an array-to-object overlay keeps vision inference suppressed");
+            r.check(!has_label(info.labels, "tool-calling"),
+                    "round-trip: an array-to-object overlay keeps tools inference suppressed");
+        }
+        {
+            // An explicit false suppresses only its own capability.
+            nlohmann::json listing = {
+                {"id", "gpt-4o"}, {"supports_chat", true},
+                {"capabilities", {{"vision", false}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "vision"),
+                    "round-trip: explicit vision:false still suppresses vision inference");
+            r.check(has_label(info.labels, "tool-calling"),
+                    "round-trip: the same object leaves tools ID inference available");
+        }
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);
