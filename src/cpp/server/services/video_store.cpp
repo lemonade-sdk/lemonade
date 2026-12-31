@@ -375,8 +375,13 @@ std::string reject_server_fields(const nlohmann::json& request) {
     if (!request.is_object()) return {};
     if (request.contains("image_file")) return "'image_file' is reserved for the server";
     const auto refs = request.find("references");
-    if (refs == request.end() || !refs->is_array()) return {};
-    for (const auto& item : *refs) {
+    if (refs == request.end()) return {};
+    if (is_expression(*refs)) return "'references' must be an array, not a job expression";
+    if (!refs->is_array()) return {};
+    for (std::size_t i = 0; i < refs->size(); ++i) {
+        const auto& item = (*refs)[i];
+        if (is_expression(item))
+            return "'references[" + std::to_string(i) + "]' must be an object, not a job expression";
         if (item.is_object() && item.contains("media_file"))
             return "'references[].media_file' is reserved for the server";
     }
