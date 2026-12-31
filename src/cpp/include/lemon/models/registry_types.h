@@ -111,6 +111,10 @@ inline constexpr const char extra_models_dir[] = "extra_models_dir";
 bool is_local_origin(const std::string& source);
 const std::vector<std::string>& local_origin_tokens();
 
+// `file://` or a rooted path. Decided by shape, so asking reads no disk, and a relative
+// name stays a repository rather than a path under lemond's working directory.
+bool names_local_path(const std::string& checkpoint);
+
 // Normalized registry names persisted in user_models.json and exposed by APIs.
 // Empty input intentionally maps to Hugging Face for backward compatibility.
 models::RegistryId parse_remote_registry_source(const std::string& source);

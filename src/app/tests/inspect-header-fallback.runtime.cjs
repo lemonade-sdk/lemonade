@@ -36,6 +36,7 @@ async function scenario(responses, expectCalls, shouldDisable, method = 'POST', 
     module: { exports: {} },
     Headers, FormData, ReadableStream, Blob, URL,
     serverErrorMessage: text => text,
+    serverErrorCode: () => '',
     originNotAllowedMessage: () => 'Origin not allowed',
     fetch: async (_url, init) => {
       requests.push(init.headers);

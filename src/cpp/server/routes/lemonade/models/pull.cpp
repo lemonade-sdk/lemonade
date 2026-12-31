@@ -118,7 +118,8 @@ public:
         s.description =
             "Installs a model from the built-in registry, or registers a new `user.*` model from "
             "a Hugging Face or ModelScope checkpoint and installs it. Backend arguments in imported "
-            "definitions, including embedded models and legacy option blocks, require [admin authorization](../guide/configuration/README.md#admin-api-key). "
+            "definitions, including embedded models and legacy option blocks, and checkpoints on this "
+            "machine (a `file://` URL, an absolute path, or a local `source`) require [admin authorization](../guide/configuration/README.md#admin-api-key). "
             "Defining or changing a collection manifest checkpoint or registry source also requires admin "
             "authorization; pulling an existing collection without these overrides remains available.";
         s.notes = {
@@ -238,6 +239,10 @@ public:
                 });
             } catch (const std::invalid_argument& e) {
                 write_plain_error(res, kInvalidSource, e.what());
+                return;
+            }
+            // A registry scheme or URL can wrap a path on this machine.
+            if (!authorize_backend_args(req, res)) {
                 return;
             }
             // The helper may have rewritten a provider URL into an owner/repo id.

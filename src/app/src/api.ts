@@ -108,6 +108,27 @@ function serverErrorMessage(responseText: string): string {
   return fallback;
 }
 
+function serverErrorCode(responseText: string): string {
+  try {
+    const parsed = JSON.parse(responseText);
+    const code = isObject(parsed?.error) ? parsed.error.code : parsed?.code;
+    return typeof code === 'string' ? code : '';
+  } catch {
+    return '';
+  }
+}
+
+// lemond reads such a checkpoint from its own disk, so it asks for the admin key.
+function namesLocalCheckpoint(definition: Record<string, unknown>): boolean {
+  if ([definition.source, definition.registry_source].some(source =>
+    typeof source === 'string' && ['local_path', 'local_upload', 'extra_models_dir'].includes(source))) {
+    return true;
+  }
+  const checkpoints = isObject(definition.checkpoints) ? Object.values(definition.checkpoints) : [];
+  return [definition.checkpoint, ...checkpoints].some(checkpoint =>
+    typeof checkpoint === 'string' && /^(file:\/\/|[\\/]|[A-Za-z]:[\\/])/.test(checkpoint));
+}
+
 function currentGuiOrigin(): string | null {
   if (typeof window === 'undefined' || !window.location) return null;
   const origin = String(window.location.origin || '').trim();
@@ -933,6 +954,7 @@ class LemonadeAPI {
 
   private _noteServerChange(previous: string, previousKey = this._sessionApiKey): void {
     if (this.baseUrl === previous && this._sessionApiKey === previousKey) return;
+    if (this.baseUrl !== previous) this._sessionAdminApiKey = '';
     this._connectionId++;
     this._systemInfoGeneration++;
     this._systemInfoInFlight = null;
@@ -1332,6 +1354,8 @@ class LemonadeAPI {
           : 'The server requires an API key or rejected the current one. Enter the matching key in Settings, then reconnect.';
       } else if (resp.status === 403 && serverMessage.toLowerCase() === 'origin not allowed') {
         err.userMessage = originNotAllowedMessage(this.baseUrl);
+      } else if (resp.status === 403 && serverErrorCode(text) === 'admin_required') {
+        err.userMessage = 'This change needs the admin API key. Enter it in the MCP panel.';
       } else {
         err.serverMessage = serverMessage.trimStart().startsWith('<') ? '' : serverMessage.trim();
         err.userMessage = `${url} returned ${resp.status} ${statusText}${serverMessage ? `: ${serverMessage}` : ''}`;
@@ -1672,9 +1696,11 @@ class LemonadeAPI {
   }
 
   async saveModelOptions(modelName: string, changes: Record<string, unknown>): Promise<ModelOptions> {
+    const changesBackendArgs = Object.keys(changes).some(key => key.endsWith('_args') || key === 'merge_args');
     const result = await this._json<ModelOptions>(this._modelOptionsPath(modelName), {
       method: 'POST',
       body: changes,
+      auth: changesBackendArgs ? 'admin' : 'api',
     });
     this._notifyModelsChanged();
     return result;
@@ -2691,12 +2717,11 @@ class LemonadeAPI {
    * Persist a user model or collection definition without downloading weights.
    */
   async registerModelDefinition(modelName: string, opts?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const body = { ...(opts || {}), model_name: modelName };
     const result = await this._json<Record<string, unknown>>('/api/v1/models/register', {
       method: 'POST',
-      body: {
-        ...(opts || {}),
-        model_name: modelName,
-      },
+      body,
+      auth: namesLocalCheckpoint(body) ? 'admin' : 'api',
       cache: 'no-store',
     });
     this._notifyModelsChanged();
