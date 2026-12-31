@@ -2788,6 +2788,25 @@ if(BUILD_TESTING AND EXISTS "${_HF_UPDATE_CHECK_TEST_SRC}")
     add_cpp_ci_test(HfUpdateCheckTest CI ON COMMAND test_hf_update_check)
 endif()
 
+# Which models a failed load may unload before its retry, and when a retry
+# cannot help (issue #3899)
+set(_LOAD_RECOVERY_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_load_recovery.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_LOAD_RECOVERY_TEST_SRC}")
+    add_executable(test_load_recovery
+        test/cpp/test_load_recovery.cpp
+    )
+    target_include_directories(test_load_recovery PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+        ${CMAKE_CURRENT_BINARY_DIR}/include
+    )
+    target_link_libraries(test_load_recovery PRIVATE nlohmann_json::nlohmann_json)
+
+    include(CTest)
+    add_cpp_ci_test(LoadRecoveryTest CI ON COMMAND test_load_recovery)
+endif()
+
 # Model residency role/pool contract for router dependencies
 set(_MODEL_RESIDENCY_TEST_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_model_residency.cpp"
