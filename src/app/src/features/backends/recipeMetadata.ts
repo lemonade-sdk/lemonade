@@ -53,6 +53,15 @@ export function recipeCapability(systemInfo: unknown, recipe: string): RecipeCap
   }
 }
 
+export function recipeUsesContextSize(systemInfo: unknown, recipe: string): boolean | undefined {
+  const recipes = asRecord(asRecord(systemInfo).recipes);
+  if (Object.keys(recipes).length === 0) return undefined;
+  const entry = recipes[normalizedRecipeKey(recipe)];
+  if (entry === undefined) return false;
+  const flag = asRecord(entry).uses_ctx_size;
+  return typeof flag === 'boolean' ? flag : undefined;
+}
+
 export function recipeOptions(systemInfo: unknown, recipe: string): RecipeOptionMetadata[] {
   const raw = recipeRecord(systemInfo, recipe).options;
   if (!Array.isArray(raw)) return [];

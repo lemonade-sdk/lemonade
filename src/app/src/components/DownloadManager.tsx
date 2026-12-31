@@ -299,6 +299,10 @@ const DownloadManager: React.FC<DownloadManagerProps> = ({ isVisible, onClose })
             downloads.map(download => {
               const itemExpanded = expanded.has(download.id);
               const finalizing = isFinalizing(download);
+              // Container pulls can report layer progress without any byte counts.
+              const hasByteProgress = download.downloadType !== 'backend' || download.bytesTotal > 0 || download.bytesDownloaded > 0;
+              const indeterminate = !hasByteProgress && download.percent <= 0;
+              const progressText = indeterminate ? '--' : `${hasByteProgress ? '' : '~'}${download.percent.toFixed(0)}%`;
               const busy = busyIds.has(download.id);
               const eta = finalizing ? t('Finalizing…') : calculateETA(download);
               const canRemove = download.running !== true && !busy;
@@ -318,9 +322,9 @@ const DownloadManager: React.FC<DownloadManagerProps> = ({ isVisible, onClose })
                           <span>{download.collectionComponents.length} models: {download.collectionComponents.map(displayName).join(', ')}</span>
                         ) : (
                           <span>
-                            {download.status === 'downloading' && <>{t('File {index}/{total}', { index: download.fileIndex, total: download.totalFiles })} · {formatBytes(download.bytesDownloaded)} / {formatTotalBytes(download)}</>}
-                            {download.status === 'paused' && <>{download.running === true ? t('Pausing') : t('Paused')} · {t('File {index}/{total}', { index: download.fileIndex, total: download.totalFiles })} · {formatBytes(download.bytesDownloaded)} / {formatTotalBytes(download)}</>}
-                            {download.status === 'completed' && <>{download.running === true ? t('Finalizing') : t('Completed')} · {formatTotalBytes(download)}</>}
+                            {download.status === 'downloading' && (hasByteProgress ? <>{t('File {index}/{total}', { index: download.fileIndex, total: download.totalFiles })} · {formatBytes(download.bytesDownloaded)} / {formatTotalBytes(download)}</> : t('Installing backend'))}
+                            {download.status === 'paused' && <>{download.running === true ? t('Pausing') : t('Paused')}{hasByteProgress && <> · {t('File {index}/{total}', { index: download.fileIndex, total: download.totalFiles })} · {formatBytes(download.bytesDownloaded)} / {formatTotalBytes(download)}</>}</>}
+                            {download.status === 'completed' && <>{download.running === true ? t('Finalizing') : t('Completed')}{hasByteProgress && <> · {formatTotalBytes(download)}</>}</>}
                             {download.status === 'error' && <>{t('Error')}: {download.error || t('Unknown error')}</>}
                             {download.status === 'cancelled' && <>{t('Cancelled')}</>}
                             {download.status === 'deleting' && <>{t('Deleting files…')}</>}
@@ -332,8 +336,8 @@ const DownloadManager: React.FC<DownloadManagerProps> = ({ isVisible, onClose })
                     <div className="download-item__actions">
                       {download.status === 'downloading' && (
                         <>
-                          {!finalizing && <span className="download-item__metric">{formatSpeed(download)}</span>}
-                          <span className="download-item__metric">{eta}</span>
+                          {!finalizing && hasByteProgress && <span className="download-item__metric">{formatSpeed(download)}</span>}
+                          {(finalizing || hasByteProgress) && <span className="download-item__metric">{eta}</span>}
                           <button type="button" onClick={() => handlePause(download)} disabled={busy} title={t('Pause download')} aria-label={t('Pause download')}><Icon name="pause" size={13} /></button>
                           <button type="button" onClick={() => handleCancel(download)} disabled={busy} title={t('Cancel download and delete files')} aria-label={t('Cancel download')}><Icon name="x" size={13} /></button>
                         </>
@@ -366,15 +370,16 @@ const DownloadManager: React.FC<DownloadManagerProps> = ({ isVisible, onClose })
 
                   {download.status === 'downloading' && (
                     <div
-                      className="download-item__progress"
+                      className={`download-item__progress${indeterminate ? ' download-item__progress--indeterminate' : ''}`}
                       role="progressbar"
-                      aria-valuenow={Math.round(download.percent)}
+                      aria-valuenow={indeterminate ? undefined : Math.round(download.percent)}
                       aria-valuemin={0}
                       aria-valuemax={100}
-                      aria-label={`Downloading ${displayName(download.modelName)}: ${Math.round(download.percent)}%`}
+                      aria-valuetext={!hasByteProgress && !indeterminate ? progressText : undefined}
+                      aria-label={`Downloading ${displayName(download.modelName)}${indeterminate ? '' : `: ${progressText}`}`}
                     >
-                      <div className="download-item__progress-track"><div className="download-item__progress-fill" style={{ width: `${download.percent}%` }} /></div>
-                      <span aria-hidden="true">{download.percent.toFixed(0)}%</span>
+                      <div className="download-item__progress-track"><div className="download-item__progress-fill" style={indeterminate ? undefined : { width: `${download.percent}%` }} /></div>
+                      <span aria-hidden="true">{progressText}</span>
                     </div>
                   )}
 
@@ -382,8 +387,8 @@ const DownloadManager: React.FC<DownloadManagerProps> = ({ isVisible, onClose })
                     <div className="download-item__details">
                       <span>{t('Status')}: {download.status}</span>
                       <span>{t('Current file')}: {download.fileName || '—'}</span>
-                      <span>{t('Files')}: {download.fileIndex} {t('of')} {download.totalFiles}</span>
-                      {download.status === 'downloading' && (
+                      {hasByteProgress && <span>{t('Files')}: {download.fileIndex} {t('of')} {download.totalFiles}</span>}
+                      {download.status === 'downloading' && hasByteProgress && (
                         <>
                           <span>{t('Downloaded')}: {formatBytes(download.bytesDownloaded)}</span>
                           <span>{t('Total size')}: {formatTotalBytes(download)}</span>

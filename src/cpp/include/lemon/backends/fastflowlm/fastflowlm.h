@@ -38,6 +38,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"chat", "embeddings", "transcription", "classification"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {},
     /*default_capabilities*/ {},
     /*web_display_name*/ "FastFlowLM NPU",
     /*rocm_channels*/   {},

@@ -70,6 +70,7 @@ CAPABILITIES = {
                 "slots": True,
                 "tokenize": True,
                 "static_max_context_window": True,
+                "memory_used_bytes": True,
             },
             "test_models": {
                 "llm": "LFM2-1.2B-GGUF",
@@ -77,6 +78,25 @@ CAPABILITIES = {
                 "embedding": "nomic-embed-text-v2-moe-GGUF",
                 "reranking": "jina-reranker-v1-tiny-en-GGUF",
             },
+        },
+        "strata": {
+            "backends": ["cuda", "rocm"],
+            "supports": {
+                "chat_completions": True,
+                "chat_completions_streaming": True,
+                "chat_completions_async": True,
+                "responses_api": True,
+                "responses_api_streaming": True,
+                "tool_calls": True,
+                "tool_calls_streaming": True,
+                "static_max_context_window": True,
+            },
+            "test_models": {
+                "llm": "Qwen3.6-35B-A3B-Strata",
+                "tool_calling": "Qwen3.6-35B-A3B-Strata",
+            },
+            "chat_extra_body": {"enable_thinking": False},
+            "responses_extra_body": {"reasoning": {"effort": "none"}},
         },
         "llamacpp-hrx": {
             "backends": ["hrx"],
@@ -92,11 +112,39 @@ CAPABILITIES = {
             "supports": {
                 "chat_completions": True,
                 "chat_completions_streaming": True,
+                "memory_used_bytes": True,
             },
             "test_models": {
                 "llm": "Qwen3.5-0.8B-Loom",
             },
             "chat_extra_body": {"enable_thinking": False},
+        },
+        "sglang": {
+            "backends": ["rocm"],
+            "supports": {
+                "chat_completions": True,
+                "chat_completions_streaming": True,
+                "chat_completions_async": True,
+                "completions": True,
+                "completions_streaming": True,
+                "completions_async": True,
+                "responses_api": True,
+                "responses_api_streaming": True,
+                "stop_parameter": True,
+                # Linux samples only the launched process, and SGLang holds the
+                # model in its scheduler child.
+                "memory_used_bytes": False,
+            },
+            "test_models": {
+                "llm": "Qwen3.5-0.8B-SGLang",
+            },
+            "chat_extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
+            "responses_extra_body": {
+                "chat_template_kwargs": {"enable_thinking": False}
+            },
+            # The checkpoint ships no generation_config.json, so SGLang samples raw
+            # completions at temperature 1.0 and about one in twenty ends at once.
+            "completions_extra_body": {"temperature": 0},
         },
         # The fork serves llama-server's surface for chat models only. Its models
         # reason, so thinking is turned off for the run as for ds4 below.
@@ -143,7 +191,7 @@ CAPABILITIES = {
                 "static_max_context_window": True,
             },
             "test_models": {
-                "llm": "Qwen3.8-Flash-Next-Halogen",
+                "llm": "Qwen4-35B-A3B-Halogen",
             },
             "chat_extra_body": {"enable_thinking": False},
             "responses_extra_body": {"reasoning": {"effort": "none"}},
@@ -165,9 +213,11 @@ CAPABILITIES = {
                 "multi_model": True,
                 "stop_parameter": True,
                 "static_max_context_window": True,
+                "reranking": True,
             },
             "test_models": {
                 "llm": "Qwen3.8-27B-Gufo",
+                "reranking": "Qwen3-Reranker-0.6B-Gufo",
             },
             "chat_extra_body": {"enable_thinking": False},
             "responses_extra_body": {"reasoning": {"effort": "none"}},
@@ -248,6 +298,7 @@ CAPABILITIES = {
                 "generation_parameters": False,
                 "slots": False,
                 "static_max_context_window": True,
+                "memory_used_bytes": True,
             },
             "test_models": {
                 "llm": "llama3.2-1b-FLM",
@@ -582,7 +633,7 @@ def get_test_model(
 
 def get_extra_body(api: str) -> dict:
     """Request fields the current wrapped server needs on every `api` request
-    ("chat" or "responses")."""
+    ("chat", "responses" or "completions")."""
     return get_capabilities().get(f"{api}_extra_body", {})
 
 

@@ -499,10 +499,11 @@ def run_bench(
     annotate_pp(data)
     for br in backend_results(data, model):
         for sc in br.get("scenarios", []):
+            prefill = prefill_tps_mean(sc)
             print(
                 f"    [{model} / {sc.get('name')}] "
                 f"TG = {sc.get('tps', {}).get('mean', 'n/a')} tok/s  |  "
-                f"PP = {sc.get('pp_tps', 'n/a')} tok/s  "
+                f"PP = {prefill if prefill is not None else 'n/a'} tok/s  "
                 f"(best TTFT {round(sc.get('ttft_ms', {}).get('min', 0), 1)} ms, "
                 f"in={sc.get('input_tokens')} out={sc.get('output_tokens')})",
                 flush=True,
@@ -554,31 +555,35 @@ def find_previous_result(results_dir: Path, fork_id: str, model: str) -> Path | 
     return runs[1] if len(runs) > 1 else None
 
 
-def backend_results(data: dict, model: str | None = None) -> list[dict]:
-    """Return the backend-results list from a bench output file.
-
-    The bench writes {"models": [{"model": ..., "results": [...]}]}, one entry
-    per model. Older/flat files put "results" at the top level. This flattens
-    both; when `model` is given, only that model's results are returned.
-    """
+def bench_models(data: dict, model: str | None = None) -> list[dict]:
+    """Return matching model entries, including the legacy flat format."""
     entries = data.get("models")
     if isinstance(entries, list):
-        out = []
-        for me in entries:
-            if model is None or me.get("model") == model:
-                out.extend(me.get("results", []))
-        return out
-    return data.get("results", [])
+        return [me for me in entries if model is None or me.get("model") == model]
+    return [data] if model is None or data.get("model", model) == model else []
+
+
+def backend_results(data: dict, model: str | None = None) -> list[dict]:
+    return [row for me in bench_models(data, model) for row in me.get("results", [])]
 
 
 def annotate_pp(data: dict) -> None:
-    """Derive pp_tps (input_tokens / fastest TTFT) for each scenario."""
-    for br in backend_results(data):
-        for sc in br.get("scenarios", []):
-            in_tok = sc.get("input_tokens")
-            best_ttft = sc.get("ttft_ms", {}).get("min", 0)
-            if in_tok and best_ttft > 0:
-                sc["pp_tps"] = round(in_tok * 1000.0 / best_ttft, 2)
+    """Fill in missing prefill throughput only for legacy benchmark results."""
+    for model in bench_models(data):
+        version = model.get("metrics_version")
+        if isinstance(version, int) and version >= 2:
+            continue
+        for br in model.get("results", []):
+            for sc in br.get("scenarios", []):
+                in_tok = sc.get("input_tokens")
+                best_ttft = (sc.get("ttft_ms") or {}).get("min")
+                if sc.get("pp_tps") is None and in_tok and best_ttft and best_ttft > 0:
+                    sc["pp_tps"] = round(in_tok * 1000.0 / best_ttft, 2)
+
+
+def prefill_tps_mean(scenario: dict) -> float | None:
+    metric = scenario.get("pp_tps")
+    return metric.get("mean") if isinstance(metric, dict) else metric
 
 
 def check_regression(
@@ -586,26 +591,53 @@ def check_regression(
 ) -> list[dict]:
     alerts = []
 
-    # Key scenarios by (backend, scenario) — merged per-ctx results can repeat a
-    # backend, so keying by backend alone would drop all but the last ctx group.
     def by_backend_scenario(data):
         out = {}
-        for r in backend_results(data, model):
-            for sc in r.get("scenarios", []):
-                out[(r["backend"], sc["name"])] = sc
+        for me in bench_models(data, model):
+            for r in me.get("results", []):
+                for sc in r.get("scenarios", []):
+                    key = (
+                        r.get("recipe"),
+                        r["backend"],
+                        r.get("ctx_size"),
+                        r.get("backend_args", ""),
+                        sc["name"],
+                    )
+                    out[key] = (me.get("metrics_version"), sc)
         return out
+
+    def metric_means(current_scenario, previous_scenario, metric):
+        curr = current_scenario.get(metric)
+        prev = previous_scenario.get(metric)
+        if not isinstance(curr, dict) or not isinstance(prev, dict):
+            return None
+        method = curr.get("method")
+        if not isinstance(method, str) or not method or method == "mixed":
+            return None
+        if method != prev.get("method"):
+            return None
+        means = (curr.get("mean"), prev.get("mean"))
+        if not all(
+            type(mean) in (int, float) and 0 < mean < float("inf") for mean in means
+        ):
+            return None
+        return means
 
     curr_scenarios = by_backend_scenario(current)
     prev_scenarios = by_backend_scenario(previous)
-    for (backend, sc_name), curr_sc in curr_scenarios.items():
-        prev_sc = prev_scenarios.get((backend, sc_name))
-        if not prev_sc:
+    for key, (curr_version, curr_sc) in curr_scenarios.items():
+        if key not in prev_scenarios:
             continue
-        curr_tps = curr_sc.get("tps", {}).get("mean", 0)
-        prev_tps = prev_sc.get("tps", {}).get("mean", 0)
-        curr_ttft = curr_sc.get("ttft_ms", {}).get("mean", 0)
-        prev_ttft = prev_sc.get("ttft_ms", {}).get("mean", 0)
-        if prev_tps > 0:
+        prev_version, prev_sc = prev_scenarios[key]
+        if (
+            type(curr_version) is not int
+            or type(prev_version) is not int
+            or curr_version != prev_version
+        ):
+            continue
+        sc_name = key[-1]
+        if tps := metric_means(curr_sc, prev_sc, "tps"):
+            curr_tps, prev_tps = tps
             delta = (curr_tps - prev_tps) / prev_tps
             sev = (
                 "CRITICAL"
@@ -625,7 +657,8 @@ def check_regression(
                         "curr": round(curr_tps, 2),
                     }
                 )
-        if prev_ttft > 0:
+        if ttft := metric_means(curr_sc, prev_sc, "ttft_ms"):
+            curr_ttft, prev_ttft = ttft
             delta = (curr_ttft - prev_ttft) / prev_ttft
             if delta >= THRESHOLDS["ttft_warn"]:
                 alerts.append(
@@ -664,7 +697,7 @@ def update_leaderboard(
                 "tps_mean": round(tps_mean, 2),
                 "tps_p95": round(sc.get("tps", {}).get("p95", 0), 2),
                 "ttft_ms_mean": round(sc.get("ttft_ms", {}).get("mean", 0), 2),
-                "pp_tps": sc.get("pp_tps"),
+                "pp_tps": prefill_tps_mean(sc),
                 "vram_peak_gb": sc.get("vram_peak_gb"),
                 "timestamp": result.get("timestamp"),
             }

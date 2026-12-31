@@ -38,7 +38,8 @@ public:
     json image_variations(const json& request) override;
 
     // IVideoServer implementation
-    json video_generations(const json& request, std::atomic<bool>* cancel = nullptr) override;
+    json video_generations(const json& request, std::atomic<bool>* cancel = nullptr,
+                           const ProgressFn& progress = {}) override;
 
     void model_3d_generations(const json& request, httplib::DataSink& sink) override;
 
@@ -54,16 +55,20 @@ protected:
                  const utils::RequestCancelToken& cancel, json& status,
                  utils::HttpResponse& content, long content_timeout = 120,
                  std::chrono::milliseconds render_timeout = std::chrono::milliseconds::zero(),
-                 std::chrono::milliseconds poll_interval = std::chrono::milliseconds(250));
+                 std::chrono::milliseconds poll_interval = std::chrono::milliseconds(250),
+                 const ProgressFn& progress = {});
 
 private:
     std::mutex mesh_request_mutex_;
     json image_job(const std::string& kind, json body);
 
-    nlohmann::json build_request(const nlohmann::json& request) const;
-
-    // Returns "" when no size is named anywhere.
-    std::string resolve_size(const nlohmann::json& request) const;
+    // One request builder for every medium ("text2image", "edit", "video",
+    // "mesh"). Precedence is request > stored recipe option > native default;
+    // the descriptor's placeholder defaults match no real model and are never
+    // forwarded. Unmapped request fields ride through untouched: TheNoise
+    // ignores unknown fields, so native knobs it grows later need no change
+    // here. Media mapping stays with each handler; this covers the scalars.
+    nlohmann::json build_request(const std::string& kind, const nlohmann::json& request) const;
 };
 
 namespace thenoise {

@@ -50,6 +50,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"transcription"},
     /*required_checkpoints*/ {"main"},  // npu_cache validated in load() (npu variant only)
+    /*optional_checkpoints*/ {"npu_cache"},
     /*default_capabilities*/ {"realtime-transcription"},
     /*web_display_name*/ "whisper.cpp",
     /*rocm_channels*/   {},

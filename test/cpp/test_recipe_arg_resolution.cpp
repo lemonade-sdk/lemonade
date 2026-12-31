@@ -46,6 +46,9 @@ int main() {
         "sdcpp_args is a custom args option",
         is_custom_args_option("sdcpp_args"), true);
     failures += !expect_bool(
+        "thenoise_args is a custom args option",
+        is_custom_args_option("thenoise_args"), true);
+    failures += !expect_bool(
         "merge_args is not a custom args option",
         is_custom_args_option("merge_args"), false);
 

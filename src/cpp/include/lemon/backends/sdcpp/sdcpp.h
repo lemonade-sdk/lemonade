@@ -65,6 +65,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"image", "video"},
     /*required_checkpoints*/ {"main"},  // flux text_encoder+vae validated together in load()
+    /*optional_checkpoints*/ {"text_encoder", "vae", "t5xxl"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "stable-diffusion.cpp",
     /*rocm_channels*/   {"stable"},

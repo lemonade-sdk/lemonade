@@ -37,8 +37,8 @@ jobs:
         runner: ${{ fromJSON(needs.setup.outputs.runners) }}
       fail-fast: false  # Continue even if one runner fails
     runs-on: [self-hosted, "${{ matrix.runner }}", lemon-prod]
-    # Fail fast if no runner is available to pick up this job, instead of
-    # waiting indefinitely in the queue.
+    # Bounds a job that started and then hung. It does not bound queue time: a
+    # job whose runner is offline waits until GitHub cancels it after 24 hours.
     timeout-minutes: 10
     steps:
       - name: Create heartbeat file (Windows)

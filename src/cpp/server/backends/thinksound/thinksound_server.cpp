@@ -139,7 +139,7 @@ void ThinkSoundServer::audio_generations(const json& request, httplib::DataSink&
     if (request.contains("steps"))    body["steps"]    = request["steps"];
     if (request.contains("cfg"))      body["cfg"]      = request["cfg"];
     if (request.contains("seed"))     body["seed"]     = request["seed"];
-    forward_streaming_request("/generate", body.dump(), sink, /*sse=*/false, /*timeout_seconds=*/600);
+    forward_streaming_request("/generate", body.dump(), sink, /*sse=*/false);
 }
 
 }  // namespace backends
@@ -151,6 +151,11 @@ namespace {
 // ts-server scans via --dir.
 class ThinkSoundOps : public BackendOps {
 public:
+    std::string validate_load(const ModelInfo& info) const override {
+        return validate_companion_directory(info, info.resolved_path(),
+                                            thinksound::descriptor.optional_checkpoints);
+    }
+
     std::string resolve_checkpoint_path(const ModelInfo& info,
                                         const CheckpointResolveContext& ctx) const override {
         if (ctx.type != "main") return BackendOps::resolve_checkpoint_path(info, ctx);

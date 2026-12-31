@@ -2,6 +2,7 @@
 #include "lemon_cli/bench_comparison.h"
 #include "lemon_cli/bench_context.h"
 #include "lemon_cli/bench_output.h"
+#include "lemon_cli/bench_stream_timing.h"
 #include "lemon_cli/bench_sysinfo.h"
 #include "lemon_cli/lemonade_client.h"
 #include "lemon/backends/backend_descriptor_registry.h"
@@ -12,13 +13,16 @@
 #include <lemon/utils/path_utils.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <unordered_set>
 
 namespace lemon_cli {
@@ -139,6 +143,30 @@ static std::vector<T> collect_field(const BenchScenarioResult& self, T (BenchRun
     return vals;
 }
 
+static std::vector<double> collect_metric(const BenchScenarioResult& self,
+                                          double BenchRunResult::*field) {
+    auto values = collect_field(self, field);
+    values.erase(std::remove_if(values.begin(), values.end(),
+                               [](double value) { return value <= 0.0; }), values.end());
+    return values;
+}
+
+std::string BenchScenarioResult::metric_method(double BenchRunResult::*value,
+                                                std::string BenchRunResult::*method) const {
+    std::string source;
+    for (const auto& run : runs) {
+        if (run.*value <= 0.0) continue;
+        if (source.empty()) source = run.*method;
+        else if (source != run.*method) return "mixed";
+    }
+    return source;
+}
+
+size_t BenchScenarioResult::metric_samples(double BenchRunResult::*value) const {
+    return std::count_if(runs.begin(), runs.end(),
+                         [value](const auto& run) { return run.*value > 0.0; });
+}
+
 template<typename T>
 static T reduce_mean(std::vector<T> vals) {
     if (vals.empty()) return T{};
@@ -162,21 +190,21 @@ static T reduce_peak(std::vector<T> vals, T initial = T{-1}) {
     return reduce_max(vals.empty() ? std::vector<T>{initial} : vals);
 }
 
-double BenchScenarioResult::ttft_mean_ms() const { return reduce_mean(collect_field(*this, &BenchRunResult::ttft_ms)); }
-double BenchScenarioResult::ttft_min_ms() const { return reduce_min(collect_field(*this, &BenchRunResult::ttft_ms)); }
-double BenchScenarioResult::ttft_max_ms() const { return reduce_max(collect_field(*this, &BenchRunResult::ttft_ms)); }
-double BenchScenarioResult::ttft_p50_ms() const { return percentile(collect_field(*this, &BenchRunResult::ttft_ms), 50.0); }
-double BenchScenarioResult::ttft_p95_ms() const { return percentile(collect_field(*this, &BenchRunResult::ttft_ms), 95.0); }
-double BenchScenarioResult::pp_tps_mean() const { return reduce_mean(collect_field(*this, &BenchRunResult::pp_tps)); }
-double BenchScenarioResult::pp_tps_min() const { return reduce_min(collect_field(*this, &BenchRunResult::pp_tps)); }
-double BenchScenarioResult::pp_tps_max() const { return reduce_max(collect_field(*this, &BenchRunResult::pp_tps)); }
-double BenchScenarioResult::pp_tps_p50() const { return percentile(collect_field(*this, &BenchRunResult::pp_tps), 50.0); }
-double BenchScenarioResult::pp_tps_p95() const { return percentile(collect_field(*this, &BenchRunResult::pp_tps), 95.0); }
-double BenchScenarioResult::tps_mean() const { return reduce_mean(collect_field(*this, &BenchRunResult::tps)); }
-double BenchScenarioResult::tps_min() const { return reduce_min(collect_field(*this, &BenchRunResult::tps)); }
-double BenchScenarioResult::tps_max() const { return reduce_max(collect_field(*this, &BenchRunResult::tps)); }
-double BenchScenarioResult::tps_p50() const { return percentile(collect_field(*this, &BenchRunResult::tps), 50.0); }
-double BenchScenarioResult::tps_p95() const { return percentile(collect_field(*this, &BenchRunResult::tps), 95.0); }
+double BenchScenarioResult::ttft_mean_ms() const { return reduce_mean(collect_metric(*this, &BenchRunResult::ttft_ms)); }
+double BenchScenarioResult::ttft_min_ms() const { return reduce_min(collect_metric(*this, &BenchRunResult::ttft_ms)); }
+double BenchScenarioResult::ttft_max_ms() const { return reduce_max(collect_metric(*this, &BenchRunResult::ttft_ms)); }
+double BenchScenarioResult::ttft_p50_ms() const { return percentile(collect_metric(*this, &BenchRunResult::ttft_ms), 50.0); }
+double BenchScenarioResult::ttft_p95_ms() const { return percentile(collect_metric(*this, &BenchRunResult::ttft_ms), 95.0); }
+double BenchScenarioResult::pp_tps_mean() const { return reduce_mean(collect_metric(*this, &BenchRunResult::pp_tps)); }
+double BenchScenarioResult::pp_tps_min() const { return reduce_min(collect_metric(*this, &BenchRunResult::pp_tps)); }
+double BenchScenarioResult::pp_tps_max() const { return reduce_max(collect_metric(*this, &BenchRunResult::pp_tps)); }
+double BenchScenarioResult::pp_tps_p50() const { return percentile(collect_metric(*this, &BenchRunResult::pp_tps), 50.0); }
+double BenchScenarioResult::pp_tps_p95() const { return percentile(collect_metric(*this, &BenchRunResult::pp_tps), 95.0); }
+double BenchScenarioResult::tps_mean() const { return reduce_mean(collect_metric(*this, &BenchRunResult::tps)); }
+double BenchScenarioResult::tps_min() const { return reduce_min(collect_metric(*this, &BenchRunResult::tps)); }
+double BenchScenarioResult::tps_max() const { return reduce_max(collect_metric(*this, &BenchRunResult::tps)); }
+double BenchScenarioResult::tps_p50() const { return percentile(collect_metric(*this, &BenchRunResult::tps), 50.0); }
+double BenchScenarioResult::tps_p95() const { return percentile(collect_metric(*this, &BenchRunResult::tps), 95.0); }
 double BenchScenarioResult::vram_peak_gb() const { return reduce_peak(collect_field(*this, &BenchRunResult::vram_gb)); }
 double BenchScenarioResult::memory_peak_gb() const { return reduce_peak(collect_field(*this, &BenchRunResult::memory_gb)); }
 int BenchScenarioResult::input_tokens() const { return runs.empty() ? 0 : runs[0].input_tokens; }
@@ -718,19 +746,37 @@ bool unload_all_models(lemonade::LemonadeClient& client) {
     }
 }
 
-static void extract_usage_into_result(const json& usage, BenchRunResult& result) {
-    if (usage.contains("prompt_tokens")) result.input_tokens = usage["prompt_tokens"].get<int>();
-    if (usage.contains("completion_tokens")) result.output_tokens = usage["completion_tokens"].get<int>();
-    if (usage.contains("prefill_duration_ttft")) result.ttft_ms = usage["prefill_duration_ttft"].get<double>() * 1000.0;
-    if (usage.contains("decoding_speed_tps")) result.tps = usage["decoding_speed_tps"].get<double>();
+static double timing_value(const json& data, const char* key) {
+    const auto value = data.find(key);
+    return value != data.end() && value->is_number() ? value->get<double>() : 0.0;
 }
 
-static void extract_timings_into_result(const json& timings, BenchRunResult& result) {
-    if (timings.contains("prompt_ms")) result.ttft_ms = timings["prompt_ms"].get<double>();
-    if (timings.contains("prompt_per_second")) result.pp_tps = timings["prompt_per_second"].get<double>();
-    if (timings.contains("predicted_per_second")) result.tps = timings["predicted_per_second"].get<double>();
-    if (timings.contains("prompt_n")) result.input_tokens = timings["prompt_n"].get<int>();
-    if (timings.contains("predicted_n")) result.output_tokens = timings["predicted_n"].get<int>();
+static std::optional<int> token_count(const json& data, const char* key) {
+    const auto value = data.find(key);
+    if (value == data.end() || !value->is_number()) return std::nullopt;
+    const auto count = value->get<double>();
+    if (count < 0 || count > std::numeric_limits<int>::max() || std::floor(count) != count)
+        return std::nullopt;
+    return static_cast<int>(count);
+}
+
+static void merge_bench_metrics(json& target, const json& source,
+                               std::initializer_list<const char*> counts,
+                               std::initializer_list<const char*> timings) {
+    for (auto key : counts) {
+        if (const auto value = token_count(source, key);
+            value && (*value > 0 || !target.contains(key)))
+            target[key] = *value;
+    }
+    for (auto key : timings) {
+        if (const auto value = timing_value(source, key); value > 0)
+            target[key] = value;
+    }
+}
+
+static std::string text_field(const json& data, const char* key) {
+    const auto value = data.find(key);
+    return value != data.end() && value->is_string() ? value->get<std::string>() : std::string{};
 }
 
 static void extract_mem_use_into_result(lemonade::LemonadeClient& client, BenchRunResult& result) {
@@ -743,18 +789,6 @@ static void extract_mem_use_into_result(lemonade::LemonadeClient& client, BenchR
     } catch (...) {}
     result.vram_gb = vram;
     result.memory_gb = mem;
-}
-
-static void compute_tps_from_tokens_and_time(BenchRunResult& result) {
-    if (result.tps <= 0 && result.output_tokens > 0 && result.total_time_ms > 0)
-        result.tps = (result.output_tokens * 1000.0) / result.total_time_ms;
-}
-
-// Backends that report no prompt_per_second still expose enough to recover it: TTFT is the
-// prefill wall-clock, so the sent prompt tokens divided by it gives prefill throughput.
-static void compute_pp_tps_from_tokens_and_time(BenchRunResult& result) {
-    if (result.pp_tps <= 0 && result.input_tokens > 0 && result.ttft_ms > 0)
-        result.pp_tps = (result.input_tokens * 1000.0) / result.ttft_ms;
 }
 
 struct BenchStrategy {
@@ -794,8 +828,6 @@ static BenchRunResult run_bench_with_strategy(lemonade::LemonadeClient& client,
 
     auto end = steady_clock::now();
     result.total_time_ms = duration<double, std::milli>(end - start).count();
-    compute_tps_from_tokens_and_time(result);
-    compute_pp_tps_from_tokens_and_time(result);
 
     if (memory_tracking)
         extract_mem_use_into_result(client, result);
@@ -809,52 +841,23 @@ static BenchRunResult run_bench_with_strategy(lemonade::LemonadeClient& client,
     return result;
 }
 
-static BenchStrategy make_textgen_strategy(const std::string& model, const BenchScenario& scenario) {
-    return BenchStrategy{
-        "/api/v1/chat/completions",
-        [&model, &scenario]() -> json {
-            std::vector<json> messages = scenario.messages;
-            if (is_vision_scenario(scenario)) {
-                for (auto& msg : messages) {
-                    if (msg.contains("role") && msg["role"] == "user") {
-                        embed_image_into_message(msg, scenario);
-                        break;
-                    }
-                }
+static json make_textgen_request(const std::string& model, const BenchScenario& scenario) {
+    auto messages = scenario.messages;
+    if (is_vision_scenario(scenario)) {
+        for (auto& msg : messages) {
+            if (msg.contains("role") && msg["role"] == "user") {
+                embed_image_into_message(msg, scenario);
+                break;
             }
-            json body;
-            body["model"] = model;
-            body["messages"] = std::move(messages);
-            body["max_completion_tokens"] = scenario.max_tokens;
-            body["temperature"] = 0;
-            return body;
-        },
-        [](const json& resp, BenchRunResult& result, bool capture_response) {
-            if (capture_response) {
-                if (resp.contains("output")) {
-                    result.response_text = resp["output"].dump();
-                } else if (resp.contains("choices") && resp["choices"].is_array() &&
-                           !resp["choices"].empty()) {
-                    const auto& choice = resp["choices"][0];
-                    if (choice.contains("message") && choice["message"].contains("content")) {
-                        const auto& content = choice["message"]["content"];
-                        result.response_text = content.is_string() ? content.get<std::string>() : content.dump();
-                    } else {
-                        result.response_text = choice.dump();
-                    }
-                } else {
-                    result.response_text = "null";
-                }
-            }
-            if (resp.contains("timings") && resp["timings"].is_object()) {
-                extract_timings_into_result(resp["timings"], result);
-            }
-            if (resp.contains("usage") && resp["usage"].is_object()) {
-                extract_usage_into_result(resp["usage"], result);
-            }
-
-            result.valid = !(result.ttft_ms <= 0 && result.tps <= 0 && result.input_tokens <= 0 && result.output_tokens <= 0);
         }
+    }
+    return {
+        {"model", model},
+        {"messages", std::move(messages)},
+        {"max_completion_tokens", scenario.max_tokens},
+        {"temperature", 0},
+        {"stream", true},
+        {"stream_options", {{"include_usage", true}}},
     };
 }
 
@@ -873,9 +876,6 @@ static BenchStrategy make_embed_strategy(const std::string& model, const BenchSc
                     result.response_text = resp["data"].dump();
                 else
                     result.response_text = "null";
-            }
-            if (resp.contains("timings") && resp["timings"].is_object()) {
-                extract_timings_into_result(resp["timings"], result);
             }
             if (resp.contains("usage") && resp["usage"].is_object()) {
                 result.input_tokens = resp["usage"]["prompt_tokens"].get<int>();
@@ -923,9 +923,6 @@ static BenchStrategy make_imagegen_strategy(const std::string& model, const Benc
                         result.response_text = first["b64_json"].get<std::string>();
                 }
             }
-            if (resp.contains("timings") && resp["timings"].is_object()) {
-                extract_timings_into_result(resp["timings"], result);
-            }
             if (resp.contains("data") && resp["data"].is_array() && !resp["data"].empty()) {
                 result.valid = true;
             }
@@ -953,7 +950,145 @@ BenchRunResult run_single_bench_textgen(lemonade::LemonadeClient& client,
                                         bool memory_tracking,
                                         bool capture_response,
                                         int timeout) {
-    return run_bench_with_strategy(client, memory_tracking, capture_response, timeout, make_textgen_strategy(model, scenario));
+    BenchRunResult result;
+    result.success = false;
+    if (memory_tracking) extract_mem_use_into_result(client, result);
+
+    json usage = json::object();
+    json timings = json::object();
+    json cache_details = json::object();
+    std::map<int, json> tool_calls;
+    BenchStreamTiming stream_timing;
+    bool done = false;
+    auto on_event = [&](const std::string& event, const std::string& data, auto received) {
+        if (event == "error") throw std::runtime_error(data);
+        if (data == "[DONE]") {
+            done = true;
+            return;
+        }
+        const auto chunk = json::parse(data, nullptr, false);
+        if (!chunk.is_object()) return;
+        const auto error = chunk.find("error");
+        if (error != chunk.end() && !error->is_null()) throw std::runtime_error(error->dump());
+        const auto u = chunk.find("usage");
+        if (u != chunk.end() && u->is_object()) {
+            merge_bench_metrics(usage, *u, {"prompt_tokens", "completion_tokens"},
+                                {"prefill_duration_ttft", "decoding_speed_tps"});
+            const auto details = u->find("prompt_tokens_details");
+            if (details != u->end() && details->is_object())
+                merge_bench_metrics(cache_details, *details, {"cached_tokens"}, {});
+        }
+        const auto t = chunk.find("timings");
+        if (t != chunk.end() && t->is_object())
+            merge_bench_metrics(timings, *t, {"prompt_n", "predicted_n", "cache_n"},
+                                {"prompt_ms", "predicted_ms", "prompt_per_second", "predicted_per_second"});
+
+        const auto choices = chunk.find("choices");
+        if (choices == chunk.end() || !choices->is_array() || choices->empty()) return;
+        const auto delta = choices->front().find("delta");
+        if (delta == choices->front().end() || !delta->is_object()) return;
+        const auto content = text_field(*delta, "content");
+        const auto reasoning = text_field(*delta, "reasoning_content");
+        size_t bytes = content.size() + reasoning.size();
+        const auto tools = delta->find("tool_calls");
+        if (tools != delta->end() && tools->is_array()) {
+            for (const auto& tool : *tools) {
+                if (!tool.is_object()) continue;
+                const auto fn = tool.find("function");
+                if (fn == tool.end() || !fn->is_object()) continue;
+                const auto name = text_field(*fn, "name");
+                const auto args = text_field(*fn, "arguments");
+                bytes += name.size() + args.size();
+                if (capture_response) {
+                    const int index = token_count(tool, "index").value_or(0);
+                    auto& call = tool_calls[index];
+                    if (call.is_null())
+                        call = {{"type", "function"}, {"function", {{"name", ""}, {"arguments", ""}}}};
+                    const auto id = text_field(tool, "id");
+                    if (!id.empty()) call["id"] = id;
+                    call["function"]["name"].get_ref<std::string&>() += name;
+                    call["function"]["arguments"].get_ref<std::string&>() += args;
+                }
+            }
+        }
+        stream_timing.record_output(bytes, received);
+        if (capture_response) {
+            result.response_text += content;
+            result.reasoning_text += reasoning;
+        }
+    };
+
+    try {
+        const auto body = make_textgen_request(model, scenario).dump();
+        const auto start = steady_clock::now();
+        client.post_event_stream("/api/v1/chat/completions", body, "application/json",
+                                 on_event, timeout, timeout, [&done]() { return done; }, timeout);
+        result.total_time_ms = duration<double, std::milli>(steady_clock::now() - start).count();
+        if (!done) throw std::runtime_error("Chat stream ended before [DONE]");
+
+        const auto processed = token_count(timings, "prompt_n");
+        const auto predicted = token_count(timings, "predicted_n").value_or(0);
+        const auto cached = token_count(cache_details, "cached_tokens")
+            .value_or(token_count(timings, "cache_n").value_or(0));
+        const double prompt_ms = timing_value(timings, "prompt_ms");
+        const double predicted_ms = timing_value(timings, "predicted_ms");
+        result.input_tokens = token_count(usage, "prompt_tokens").value_or(
+            static_cast<int>(std::min<long long>(static_cast<long long>(processed.value_or(0)) + cached,
+                                                  std::numeric_limits<int>::max())));
+        result.output_tokens = token_count(usage, "completion_tokens").value_or(0);
+        if (result.output_tokens == 0) result.output_tokens = predicted;
+
+        const auto client_ttft = stream_timing.ttft_ms(start);
+        if (prompt_ms > 0) {
+            result.ttft_ms = prompt_ms;
+            result.ttft_method = "backend_prefill";
+        } else if (const double seconds = timing_value(usage, "prefill_duration_ttft"); seconds > 0) {
+            result.ttft_ms = seconds * 1000.0;
+            result.ttft_method = "backend_ttft";
+        } else if (client_ttft) {
+            result.ttft_ms = *client_ttft;
+            result.ttft_method = "client_ttft";
+        }
+
+        result.pp_tps = timing_value(timings, "prompt_per_second");
+        if (result.pp_tps > 0) {
+            result.pp_tps_method = "backend";
+        } else {
+            const auto uncached = processed.value_or(std::max(0, result.input_tokens - cached));
+            result.pp_tps = bench_prefill_tps(uncached, result.ttft_ms);
+            if (result.pp_tps > 0)
+                result.pp_tps_method = prompt_ms > 0 && processed ? "backend" : result.ttft_method;
+        }
+
+        result.tps = timing_value(timings, "predicted_per_second");
+        if (result.tps <= 0) result.tps = timing_value(usage, "decoding_speed_tps");
+        const int timed_tokens = predicted > 0 ? predicted : result.output_tokens;
+        if (result.tps <= 0 && predicted_ms > 0 && timed_tokens > 0)
+            result.tps = timed_tokens * 1000.0 / predicted_ms;
+        if (result.tps > 0) {
+            result.tps_method = "backend";
+        } else {
+            result.tps = stream_timing.decode_tps(result.output_tokens);
+            if (result.tps > 0) result.tps_method = "client_arrival_estimate";
+        }
+
+        if (!client_ttft && result.ttft_ms <= 0 && result.tps <= 0 &&
+            result.pp_tps <= 0 && result.input_tokens <= 0 && result.output_tokens <= 0)
+            throw std::runtime_error("No meaningful data extracted");
+    } catch (const std::exception& e) {
+        std::cerr << "    Benchmark run failed: " << e.what() << std::endl;
+        return result;
+    }
+
+    if (capture_response) {
+        for (auto& entry : tool_calls) result.tool_calls.push_back(std::move(entry.second));
+        if (result.response_text.empty() && result.reasoning_text.empty() && result.tool_calls.empty())
+            result.response_text = "null";
+    }
+    if (memory_tracking) extract_mem_use_into_result(client, result);
+    result.valid = true;
+    result.success = true;
+    return result;
 }
 
 BenchRunResult run_single_bench_embed(lemonade::LemonadeClient& client,
@@ -967,6 +1102,11 @@ BenchRunResult run_single_bench_embed(lemonade::LemonadeClient& client,
     if (result.success) {
         // Embedding benchmarks: ttft_ms is the total wall-clock time
         result.ttft_ms = result.total_time_ms;
+        result.ttft_method = "request_duration";
+        if (result.output_tokens > 0 && result.total_time_ms > 0) {
+            result.tps = result.output_tokens * 1000.0 / result.total_time_ms;
+            result.tps_method = "request_duration";
+        }
     }
     return result;
 }
@@ -987,6 +1127,7 @@ BenchRunResult run_single_bench_imagegen(lemonade::LemonadeClient& client,
     auto result = run_bench_with_strategy(client, memory_tracking, capture_response, timeout, strategy);
     if (result.success) {
         result.ttft_ms = result.total_time_ms;
+        result.ttft_method = "request_duration";
     }
     return result;
 }
@@ -1068,22 +1209,32 @@ BenchScenarioResult run_scenario(lemonade::LemonadeClient& client,
                 entry["run_number"] = i + 1;
                 entry["input_tokens"] = run_result.input_tokens;
                 entry["output_tokens"] = run_result.output_tokens;
-                entry["ttft_ms"] = run_result.ttft_ms;
-                entry["pp_tps"] = run_result.pp_tps;
-                entry["tps"] = run_result.tps;
+                entry["ttft_ms"] = run_result.ttft_ms > 0 ? json(run_result.ttft_ms) : nullptr;
+                entry["pp_tps"] = run_result.pp_tps > 0 ? json(run_result.pp_tps) : nullptr;
+                entry["tps"] = run_result.tps > 0 ? json(run_result.tps) : nullptr;
+                entry["ttft_method"] = run_result.ttft_method;
+                entry["pp_tps_method"] = run_result.pp_tps_method;
+                entry["tps_method"] = run_result.tps_method;
                 entry["response"] = run_result.response_text;
+                if (!run_result.reasoning_text.empty()) entry["reasoning_content"] = run_result.reasoning_text;
+                if (!run_result.tool_calls.empty()) entry["tool_calls"] = run_result.tool_calls;
                 log << entry.dump() << "\n";
             } else {
                 std::cerr << "\nWarning: Could not open response log: " << response_log_path << std::endl;
             }
             run_result.response_text.clear();
             run_result.response_text.shrink_to_fit();
+            std::string{}.swap(run_result.reasoning_text);
+            run_result.tool_calls = nullptr;
         }
 
         std::cout << " TTFT=" << std::fixed << std::setprecision(1) << run_result.ttft_ms << "ms";
         if (run_result.pp_tps > 0)
-            std::cout << " PP=" << std::fixed << std::setprecision(1) << run_result.pp_tps << "t/s";
-        std::cout << " TPS=" << std::fixed << std::setprecision(1) << run_result.tps << std::endl;
+            std::cout << " PP=" << (run_result.pp_tps_method == "backend" ? "" : "~") << std::fixed << std::setprecision(1) << run_result.pp_tps << "t/s";
+        std::cout << " TPS=";
+        if (run_result.tps > 0) std::cout << (run_result.tps_method == "backend" ? "" : "~") << std::fixed << std::setprecision(1) << run_result.tps;
+        else std::cout << "-";
+        std::cout << std::endl;
         result.runs.push_back(run_result);
     }
 

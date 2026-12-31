@@ -1,0 +1,9 @@
+{
+  "comment": "uv installs the locked Python environments of Python backends (sglang:rocm). One binary, wheel cache and set of CPython installs under bin/uv serve all of them.",
+  "uv": {
+    "version": "0.11.32",
+    "url": "https://github.com/astral-sh/uv/releases/download/0.11.32/uv-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "aab924fd522efd06f1c5f3b93a243864fc453132c94b2dc49f1371b528a4b967",
+    "size": 26296576
+  }
+}

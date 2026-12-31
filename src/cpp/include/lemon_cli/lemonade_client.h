@@ -159,6 +159,14 @@ public:
                       time_t connection_timeout_ms = 30000, time_t read_timeout_ms = 30000,
                       std::function<bool()> should_abort = nullptr) const;
 
+    using TimedStreamCallback = std::function<void(const std::string&, const std::string&,
+                                                   std::chrono::steady_clock::time_point)>;
+    bool post_event_stream(const std::string& path, const std::string& body,
+                           const std::string& content_type, TimedStreamCallback callback,
+                           time_t connection_timeout_ms, time_t read_timeout_ms,
+                           std::function<bool()> should_abort = nullptr,
+                           time_t total_timeout_ms = 0) const;
+
 private:
     std::string host_;
     int port_;
