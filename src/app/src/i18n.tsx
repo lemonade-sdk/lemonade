@@ -264,6 +264,7 @@ const ZH_CN: Record<string, string> = {
   'LLM': '大语言模型',
   'Embedding': '嵌入',
   'Reranking': '重排序',
+  'Classification': '分类',
   'Audio generation': '音频生成',
   'TTS': '文本转语音',
   '3D': '3D',
