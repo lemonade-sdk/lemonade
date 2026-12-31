@@ -372,6 +372,7 @@ void SDServer::load(const std::string& model_name,
     // provides, so neither is guessed from the filename.
     std::string t5xxl_path = model_info.resolved_path("t5xxl");
     std::string vae_path = model_info.resolved_path("vae");
+    std::string audio_vae_path = model_info.resolved_path("audio_vae");
 
     if (model_path.empty()) {
         throw std::runtime_error("Model file not found for checkpoint: " + model_info.checkpoint());
@@ -463,6 +464,11 @@ void SDServer::load(const std::string& model_name,
                 user_flags.insert(token);
             }
         }
+    }
+
+    if (!audio_vae_path.empty() && !custom_args_has_flag(custom_args_vec, "--audio-vae")) {
+        args.push_back("--audio-vae");
+        args.push_back(audio_vae_path);
     }
 
     if (resolved_backend == "vulkan") {

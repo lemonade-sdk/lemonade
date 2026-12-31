@@ -1,15 +1,22 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
 #include <httplib.h>
 
+#include <lemon/backend_manager.h>
 #include <lemon/backends/sdcpp/sdcpp_server.h>
+#include <lemon/runtime_config.h>
 #include <lemon/utils/http_client.h>
+#include <lemon/utils/path_utils.h>
+
+#include "support/test_state_isolation.h"
 
 namespace {
 
@@ -332,9 +339,78 @@ void test_negative_seed_becomes_random() {
     check("seed: -1 gives a different seed across clips", varies);
 }
 
+#ifdef __APPLE__
+constexpr const char* kLocalBackend = "metal";
+constexpr const char* kLocalBackendBin = "LEMONADE_SDCPP_METAL_BIN";
+#else
+constexpr const char* kLocalBackend = "cpu";
+constexpr const char* kLocalBackendBin = "LEMONADE_SDCPP_CPU_BIN";
+#endif
+
+// load() launches this same binary as sd-server, so the test sees the real command line.
+int run_as_sd_server(int port) {
+    // unload() kills this process, so the state dir would never be removed on exit.
+    std::error_code ec;
+    std::filesystem::remove_all(lemon::test::state_dir(), ec);
+
+    httplib::Server server;
+    server.Get("/", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content("ok", "text/plain");
+    });
+    return server.listen("127.0.0.1", port) ? 0 : 1;
+}
+
+std::vector<std::string> launched_audio_vaes(const std::string& self, const std::string& audio_vae,
+                                             const std::string& sdcpp_args) {
+    lemon::ModelInfo info;
+    info.recipe = "sd-cpp";
+    info.resolved_paths = {{"main", self}, {"text_encoder", "llm.gguf"}, {"vae", "vae.safetensors"}};
+    if (!audio_vae.empty()) info.resolved_paths["audio_vae"] = audio_vae;
+
+    lemon::BackendManager manager;
+    lemon::backends::SDServer sd("error", nullptr, &manager);
+    sd.load("user.Video", info,
+            lemon::RecipeOptions("sd-cpp", {{"sd-cpp_backend", kLocalBackend}, {"sdcpp_args", sdcpp_args}}));
+    const std::vector<std::string> command = sd.get_process_info().launch_command;
+    sd.unload();
+
+    const std::string eq_prefix = "--audio-vae=";
+    std::vector<std::string> values;
+    for (size_t i = 0; i < command.size(); ++i) {
+        if (command[i] == "--audio-vae" && i + 1 < command.size()) {
+            values.push_back(command[++i]);
+        } else if (command[i].rfind(eq_prefix, 0) == 0) {
+            values.push_back(command[i].substr(eq_prefix.size()));
+        }
+    }
+    return values;
+}
+
+void test_audio_vae_reaches_sd_server(const std::string& self) {
+    using Paths = std::vector<std::string>;
+    lemon::utils::set_environment_variable_utf8(kLocalBackendBin, self);
+    lemon::RuntimeConfig config(
+        {{"offline", true}, {"no_fetch_executables", false}, {"rocm_channel", "stable"}});
+    lemon::RuntimeConfig::set_global(&config);
+
+    check("audio VAE: the model's checkpoint is passed to sd-server",
+          launched_audio_vaes(self, "audio.safetensors", "") == Paths{"audio.safetensors"});
+    check("audio VAE: a model without one adds no flag", launched_audio_vaes(self, "", "").empty());
+    check("audio VAE: sdcpp_args replaces the model's checkpoint",
+          launched_audio_vaes(self, "audio.safetensors", "--audio-vae custom.safetensors") ==
+              Paths{"custom.safetensors"});
+    check("audio VAE: equals-form sdcpp_args replaces the model's checkpoint",
+          launched_audio_vaes(self, "audio.safetensors", "--audio-vae=custom.safetensors") ==
+              Paths{"custom.safetensors"});
+
+    lemon::RuntimeConfig::set_global(nullptr);
+    lemon::utils::unset_environment_variable_utf8(kLocalBackendBin);
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 2 && std::string(argv[1]) == "--listen-port") return run_as_sd_server(std::stoi(argv[2]));
     test_a_few_failed_polls_are_tolerated();
     test_progress_is_reported();
     test_persistent_failed_polls_give_up();
@@ -343,6 +419,7 @@ int main() {
     test_cancel_is_not_held_by_a_stalled_submit();
     test_negative_seed_becomes_random();
     test_image_requests_outlive_the_global_timeout();
+    test_audio_vae_reaches_sd_server(std::filesystem::absolute(argv[0]).string());
     if (g_failures) {
         std::printf("%d FAILURE(S)\n", g_failures);
         return 1;
