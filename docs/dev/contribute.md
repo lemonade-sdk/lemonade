@@ -69,7 +69,7 @@ While each maintainer is welcome to work on any part of the Lemonade codebase, e
 | @kpoineal         |       | GUI, app, a11y, Windows, LemonAIde                                                                                                               |
 | @pwilkin          |       | Trellis, OpenMOSS, ACE-Step, ThinkSound, llamacpp                                                                                                |
 | @sawansri         |       | agents, tui, cli, new backends, launch, vLLM, new models                                                                                         |
-| @siavashhub       |       | MCP, chat repl, Docker, containers                                                                                                               |
+| @siavashdev       |       | MCP, chat repl, Docker, containers                                                                                                               |
 | @SlawomirNowaczyk |       | smart router                                                                                                                                     |
 | @sofiageo         |       | linux packaging, flatpak, GUI design language, benchmarking                                                                                      |
 | @valiabhay        |       | Fedora                                                                                                                                           |
