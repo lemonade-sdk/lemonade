@@ -8,11 +8,13 @@
 #include "lemon/utils/rate_limit_utils.h"
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -45,6 +47,136 @@ static bool is_backend_name(const std::string& key) {
         }
     }
     return false;
+}
+
+static inline bool is_invalid_header_char(char c) {
+    return c == '\r' || c == '\n' || c == '\0';
+}
+
+static inline bool is_http_tchar(unsigned char c) {
+    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+        return true;
+    }
+    switch (c) {
+        case '!': case '#': case '$': case '%': case '&': case '\'':
+        case '*': case '+': case '-': case '.': case '^': case '_':
+        case '`': case '|': case '~':
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool is_http_field_name(const std::string& s) {
+    if (s.empty()) return false;
+    for (char c : s) {
+        if (!is_http_tchar(static_cast<unsigned char>(c))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool is_http_field_value(const std::string& s) {
+    for (char c : s) {
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (uc != 0x09 && (uc < 0x20 || uc == 0x7F)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool sanitize_and_trim_token(std::string& s) {
+    for (char c : s) {
+        if (is_invalid_header_char(c)) {
+            return false;
+        }
+    }
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t')) {
+        start++;
+    }
+    size_t end = s.size();
+    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t')) {
+        end--;
+    }
+    if (end < s.size()) s.erase(end);
+    if (start > 0) s.erase(0, start);
+    return true;
+}
+
+static std::string to_lower_ascii(const std::string& s) {
+    std::string lower;
+    lower.reserve(s.size());
+    for (char c : s) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return lower;
+}
+
+static bool iequals(const std::string& s, const char* target, size_t len) {
+    if (s.size() != len) return false;
+    for (size_t i = 0; i < len; ++i) {
+        if (std::tolower(static_cast<unsigned char>(s[i])) != target[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+HeaderValidationResult validate_otlp_header(std::string& k, std::string& v) {
+    if (!sanitize_and_trim_token(k) || !sanitize_and_trim_token(v)) {
+        return HeaderValidationResult::InvalidCharacters;
+    }
+
+    if (k.empty()) {
+        return HeaderValidationResult::EmptyKey;
+    }
+
+    if (!is_http_field_name(k)) {
+        return HeaderValidationResult::InvalidCharacters;
+    }
+
+    if (!v.empty() && !is_http_field_value(v)) {
+        return HeaderValidationResult::InvalidCharacters;
+    }
+
+    if (iequals(k, "content-type", 12) || iequals(k, "content-length", 14)) {
+        return HeaderValidationResult::DisallowedHeader;
+    }
+
+    return HeaderValidationResult::Valid;
+}
+
+static json validate_and_normalize_otlp_headers(const json& headers_obj) {
+    if (!headers_obj.is_object()) {
+        throw std::invalid_argument("'telemetry.otlp.headers' must be an object");
+    }
+    json norm_headers = json::object();
+    std::unordered_set<std::string> seen_lower;
+    for (const auto& [h_key, h_val] : headers_obj.items()) {
+        if (!h_val.is_string()) {
+            throw std::invalid_argument("'telemetry.otlp.headers' values must be strings");
+        }
+        std::string k = h_key;
+        std::string v = h_val.get<std::string>();
+        auto res = validate_otlp_header(k, v);
+        if (res == HeaderValidationResult::EmptyKey) {
+            throw std::invalid_argument("'telemetry.otlp.headers' keys cannot be empty");
+        } else if (res == HeaderValidationResult::InvalidCharacters) {
+            throw std::invalid_argument(
+                "'telemetry.otlp.headers' key or value contains invalid character (must be a valid HTTP field token and value)");
+        } else if (res == HeaderValidationResult::DisallowedHeader) {
+            throw std::invalid_argument("Disallowed overriding well-known OTLP header: " + k);
+        }
+        if (!seen_lower.insert(to_lower_ascii(k)).second) {
+            throw std::invalid_argument(
+                "'telemetry.otlp.headers' contains duplicate header key after normalization: " + k);
+        }
+        norm_headers[k] = v;
+    }
+    return norm_headers;
 }
 
 // A config section has a selectable "backend" key iff its descriptor opts in.
@@ -195,6 +327,13 @@ static std::pair<json, std::string> normalize_config_set_changes(const json& cha
         normalized.erase(key);
     }
 
+    if (normalized.contains("telemetry") && normalized["telemetry"].is_object() &&
+        normalized["telemetry"].contains("otlp") && normalized["telemetry"]["otlp"].is_object() &&
+        normalized["telemetry"]["otlp"].contains("headers") && normalized["telemetry"]["otlp"]["headers"].is_object()) {
+        normalized["telemetry"]["otlp"]["headers"] =
+            validate_and_normalize_otlp_headers(normalized["telemetry"]["otlp"]["headers"]);
+    }
+
     return {normalized, message};
 }
 
@@ -322,6 +461,48 @@ RuntimeConfig::RuntimeConfig(const json& config)
     }
     if (config_.contains("inference_io_idle_timeout_seconds")) {
         validate("inference_io_idle_timeout_seconds", config_["inference_io_idle_timeout_seconds"]);
+    }
+
+    if (config_.contains("telemetry") && config_["telemetry"].is_object() &&
+        config_["telemetry"].contains("otlp") && config_["telemetry"]["otlp"].is_object() &&
+        config_["telemetry"]["otlp"].contains("headers")) {
+        if (config_["telemetry"]["otlp"]["headers"].is_object()) {
+            json sanitized_headers = json::object();
+            std::unordered_map<std::string, std::string> seen_key_by_lower;
+            size_t entry_index = 0;
+            for (const auto& [h_key, h_val] : config_["telemetry"]["otlp"]["headers"].items()) {
+                ++entry_index;
+                if (!h_val.is_string()) {
+                    LOG(WARNING, "Telemetry") << "Rejected OTLP header config entry " << entry_index << " on startup: non-string value." << std::endl;
+                    continue;
+                }
+                std::string k = h_key;
+                std::string v = h_val.get<std::string>();
+                auto res = validate_otlp_header(k, v);
+                if (res == HeaderValidationResult::Valid) {
+                    std::string lower_k = to_lower_ascii(k);
+                    auto it = seen_key_by_lower.find(lower_k);
+                    if (it != seen_key_by_lower.end()) {
+                        LOG(WARNING, "Telemetry") << "Duplicate OTLP header on startup after normalization (key: \"" << k << "\"); keeping last value." << std::endl;
+                        sanitized_headers.erase(it->second);
+                        it->second = k;
+                    } else {
+                        seen_key_by_lower.emplace(std::move(lower_k), k);
+                    }
+                    sanitized_headers[k] = v;
+                } else if (res == HeaderValidationResult::EmptyKey) {
+                    LOG(WARNING, "Telemetry") << "Rejected OTLP header config entry " << entry_index << " on startup: empty key." << std::endl;
+                } else if (res == HeaderValidationResult::DisallowedHeader) {
+                    LOG(WARNING, "Telemetry") << "Disallowed overriding well-known OTLP header on startup: " << k << std::endl;
+                } else {
+                    LOG(WARNING, "Telemetry") << "Rejected OTLP header config entry " << entry_index << " on startup: key is not a valid HTTP field token or value is invalid." << std::endl;
+                }
+            }
+            config_["telemetry"]["otlp"]["headers"] = sanitized_headers;
+        } else {
+            LOG(WARNING, "Telemetry") << "Rejected non-object 'telemetry.otlp.headers' on startup; resetting to {}." << std::endl;
+            config_["telemetry"]["otlp"]["headers"] = json::object();
+        }
     }
 
     // Validate logging settings on startup
@@ -1184,8 +1365,8 @@ void RuntimeConfig::validate(const std::string& key, const json& value) const {
                     }
                 }
             }
-            if (otlp.contains("headers") && !otlp["headers"].is_object()) {
-                throw std::invalid_argument("'telemetry.otlp.headers' must be an object");
+            if (otlp.contains("headers")) {
+                (void)validate_and_normalize_otlp_headers(otlp["headers"]);
             }
             if (otlp.contains("max_retries")) {
                 if (!otlp["max_retries"].is_number_integer()) {

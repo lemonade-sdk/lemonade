@@ -105,11 +105,38 @@ public:
             if (!config_dir.empty()) {
                 try {
                     json user_cfg = ConfigFile::load_raw(config_dir);
+                    bool explicit_headers = false;
+                    json headers_override;
                     if (result.contains("updated") && result["updated"].is_object()) {
                         user_cfg = utils::JsonUtils::merge(user_cfg, result["updated"]);
+                        if (result["updated"].contains("telemetry") && result["updated"]["telemetry"].is_object() &&
+                            result["updated"]["telemetry"].contains("otlp") && result["updated"]["telemetry"]["otlp"].is_object() &&
+                            result["updated"]["telemetry"]["otlp"].contains("headers")) {
+                            user_cfg["telemetry"]["otlp"]["headers"] = result["updated"]["telemetry"]["otlp"]["headers"];
+                        }
+                    }
+                    if (user_cfg.contains("telemetry") && user_cfg["telemetry"].is_object() &&
+                        user_cfg["telemetry"].contains("otlp") && user_cfg["telemetry"]["otlp"].is_object() &&
+                        user_cfg["telemetry"]["otlp"].contains("headers")) {
+                        explicit_headers = true;
+                        headers_override = user_cfg["telemetry"]["otlp"]["headers"];
                     }
                     json defaults = ConfigFile::get_defaults();
+                    json default_headers = json::object();
+                    if (defaults.contains("telemetry") && defaults["telemetry"].is_object() &&
+                        defaults["telemetry"].contains("otlp") && defaults["telemetry"]["otlp"].is_object() &&
+                        defaults["telemetry"]["otlp"].contains("headers") && defaults["telemetry"]["otlp"]["headers"].is_object()) {
+                        default_headers = defaults["telemetry"]["otlp"]["headers"];
+                    }
+                    const bool had_config_version = user_cfg.contains("config_version");
+                    const json saved_config_version = had_config_version ? user_cfg["config_version"] : json();
                     utils::JsonUtils::prune_matching(user_cfg, defaults);
+                    if (explicit_headers && headers_override != default_headers) {
+                        if (had_config_version && !user_cfg.contains("config_version")) {
+                            user_cfg["config_version"] = saved_config_version;
+                        }
+                        user_cfg["telemetry"]["otlp"]["headers"] = headers_override;
+                    }
                     ConfigFile::save(config_dir, user_cfg);
                 } catch (const std::exception& e) {
                     LOG(WARNING, "Server") << "Failed to persist config.json: " << e.what() << std::endl;
