@@ -27,6 +27,8 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 | `GET` | [`/v1/videos/{id}`](#get-v1videosid) | Read a video's status |
 | `GET` | [`/v1/videos/{id}/content`](#get-v1videosidcontent) | Download a generated video |
 | `POST` | [`/v1/videos/{id}/cancel`](#post-v1videosidcancel) | Cancel a video |
+| `GET` | [`/v1/videos`](#get-v1videos) | List videos |
+| `DELETE` | [`/v1/videos/{id}`](#delete-v1videosid) | Delete a video |
 | `GET` | [`/v1/docs`](#get-v1docs) | List the API reference pages bundled with the running server |
 | `GET` | [`/v1/docs/{page}`](#get-v1docspage) | Read one bundled API reference page |
 | `GET` | [`/v1/health`](#get-v1health) | Check the server's status and loaded models |
@@ -1763,6 +1765,118 @@ A clip still queued is cancelled straight away. TheNoise cooperatively cancels i
 |--------|------|
 | `404` | `id` names no video, a deleted one, or one that is not queued or running |
 <!-- END GENERATED: lemonade.videos_cancel -->
+
+<!-- BEGIN GENERATED: lemonade.videos_list -->
+## `GET /v1/videos`
+<sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>
+
+Returns every video not deleted or evicted, newest first, each as [`GET /v1/videos/{id}`](#get-v1videosid) reports it.
+
+Requires `LEMONADE_API_KEY` when it is set.
+
+### Parameters
+
+This endpoint does not take any parameters.
+
+Videos are jobs, and the job store holds 50 jobs: a new job evicts the oldest finished one, with its clip.
+
+### Example
+
+=== "PowerShell"
+
+    ```powershell
+    Invoke-WebRequest -Uri "http://localhost:13305/v1/videos"
+    ```
+
+=== "Bash"
+
+    ```bash
+    curl http://localhost:13305/v1/videos
+    ```
+
+**Response:** `200 OK`
+
+```json
+{
+  "videos": [
+    {
+      "id": "job-20261230-050349-000001",
+      "status": "running",
+      "model": "Wan2.1-T2V-1.3B",
+      "created_at": "2026-12-30T05:03:49Z",
+      "started_at": "2026-12-30T05:03:49Z"
+    }
+  ]
+}
+```
+
+### Response format
+
+- `videos` - The videos, newest first.
+  - `id` - The video's id.
+  - `status` - The video's state: `queued`, `running`, `canceled`, `completed` or `failed`, or `paused` when paused through the job routes.
+  - `model` - The model generating the video.
+  - `created_at` - When the job was created, as an ISO 8601 UTC time.
+  - `started_at` - When generation started, as an ISO 8601 UTC time.
+  - `completed_at` - When the video completed, failed or was canceled, as an ISO 8601 UTC time.
+  - `error` - Why generation failed, present after a failure, including a server restart during generation.
+  - `mime_type` - The clip's media type, present once completed.
+  - `output_format` - The clip's container format, present once completed.
+  - `frame_count` - Frames in the clip, present once completed.
+  - `fps` - The clip's frame rate, present once completed.
+  - `duration` - The clip's length in seconds, `frame_count` over `fps`, present once completed.
+  - `progress` - How far a running video has got, present when its backend reports it. On stable-diffusion.cpp each sampling pass counts from zero, so a two-stage model such as Wan2.2 A14B counts its steps twice.
+    - `stage` - The backend's name for the current stage, such as `sampling`.
+    - `completed` - Units done in the current stage, or `null` when the stage is not counted.
+    - `total` - Units in the current stage, or `null` when the stage is not counted.
+<!-- END GENERATED: lemonade.videos_list -->
+
+<!-- BEGIN GENERATED: lemonade.videos_delete -->
+## `DELETE /v1/videos/{id}`
+<sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>
+
+Removes a video's record, its clip and its stored inputs. A queued or running video is cancelled first, as [`POST /v1/videos/{id}/cancel`](#post-v1videosidcancel) does.
+
+Requires `LEMONADE_API_KEY` when it is set.
+
+### Parameters
+
+| Parameter | Required | Description | Status |
+|-----------|----------|-------------|--------|
+| `id` (path) | Yes | Video id, from [`POST /v1/videos`](#post-v1videos). | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+
+### Example
+
+=== "PowerShell"
+
+    ```powershell
+    Invoke-WebRequest `
+      -Uri "http://localhost:13305/v1/videos/job-20261230-050349-000002" `
+      -Method DELETE
+    ```
+
+=== "Bash"
+
+    ```bash
+    curl -X DELETE http://localhost:13305/v1/videos/job-20261230-050349-000002
+    ```
+
+**Response:** `200 OK`
+
+```json
+{"status": "deleted"}
+```
+
+### Response format
+
+- `status` - Always `deleted`.
+
+### Errors
+
+| Status | When |
+|--------|------|
+| `404` | `id` names no video, or a deleted one |
+<!-- END GENERATED: lemonade.videos_delete -->
 
 <!-- BEGIN GENERATED: lemonade.docs -->
 ## `GET /v1/docs`

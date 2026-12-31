@@ -4723,6 +4723,25 @@
       }
     }
   },
+  "300cd614df607f67f004f3b4076b1273223e98d23ebca0aec14bff750a68c37f": {
+    "route": "lemonade.videos_delete",
+    "format": "Json",
+    "request": {
+      "method": "DELETE",
+      "path": "/v1/videos/job-20261230-050349-000002",
+      "query": {},
+      "json": null,
+      "form": {},
+      "files": {}
+    },
+    "response": {
+      "status": 200,
+      "content_type": "application/json",
+      "body": {
+        "status": "deleted"
+      }
+    }
+  },
   "5758c3659c4bd220577286be578bcd2a2e41920466c651d33b01eeeb96879755": {
     "route": "lemonade.videos_get",
     "format": "Json",
@@ -4742,6 +4761,33 @@
         "id": "job-20261117-071140-000002",
         "model": "Wan2.1-T2V-1.3B",
         "status": "queued"
+      }
+    }
+  },
+  "4bff4b58ddbf85ba9bd11b4694b17c1ede6682849cb84bf593ce7339c83e512c": {
+    "route": "lemonade.videos_list",
+    "format": "Json",
+    "request": {
+      "method": "GET",
+      "path": "/v1/videos",
+      "query": {},
+      "json": null,
+      "form": {},
+      "files": {}
+    },
+    "response": {
+      "status": 200,
+      "content_type": "application/json",
+      "body": {
+        "videos": [
+          {
+            "created_at": "2026-12-30T05:03:49Z",
+            "id": "job-20261230-050349-000001",
+            "model": "Wan2.1-T2V-1.3B",
+            "started_at": "2026-12-30T05:03:49Z",
+            "status": "running"
+          }
+        ]
       }
     }
   },
