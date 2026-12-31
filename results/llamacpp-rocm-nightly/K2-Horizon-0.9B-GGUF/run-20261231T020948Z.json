@@ -1,0 +1,243 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b1407"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.52.0",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "IFM/K2-Horizon-0.9B-GGUF:K2-Horizon-1B-Q4_K_M.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "K2-Horizon-0.9B-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 672.78266,
+                "mean": 666.8429763333334,
+                "min": 661.76276,
+                "p50": 665.983509,
+                "p95": 672.1027449
+              },
+              "failed_runs": 0,
+              "input_tokens": 3316,
+              "memory_peak_gb": 5.2,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 6128.982174938452,
+                "mean": 6081.462089370975,
+                "method": "backend",
+                "min": 6005.788449905276,
+                "p50": 6109.615643269197,
+                "p95": 6127.045521771526,
+                "samples": 3
+              },
+              "tps": {
+                "max": 169.16406243044244,
+                "mean": 166.26291117071628,
+                "method": "backend",
+                "min": 161.3341484953468,
+                "p50": 168.2905225863596,
+                "p95": 169.07670844603416,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 552.134,
+                "mean": 545.3069999999999,
+                "method": "backend_prefill",
+                "min": 541.036,
+                "p50": 542.751,
+                "p95": 551.1957,
+                "samples": 3
+              },
+              "vram_peak_gb": 1.2512893676757812
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 8019.276233,
+                "mean": 7995.739061333334,
+                "min": 7967.279118,
+                "p50": 8000.661833,
+                "p95": 8017.414792999999
+              },
+              "failed_runs": 0,
+              "input_tokens": 25560,
+              "memory_peak_gb": 6.7,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 3315.381502350341,
+                "mean": 3303.348885508089,
+                "method": "backend",
+                "min": 3294.641914573647,
+                "p50": 3300.023239600279,
+                "p95": 3313.845676075335,
+                "samples": 3
+              },
+              "tps": {
+                "max": 84.343232565366,
+                "mean": 83.40987726840899,
+                "method": "backend",
+                "min": 82.15718832157188,
+                "p50": 83.7292109182891,
+                "p95": 84.28183040065831,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 7758.051,
+                "mean": 7737.656999999999,
+                "method": "backend_prefill",
+                "min": 7709.52,
+                "p50": 7745.4,
+                "p95": 7756.785900000001,
+                "samples": 3
+              },
+              "vram_peak_gb": 2.8085479736328125
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-31T02:14:19Z",
+      "accuracy": {
+        "passed": 30,
+        "total": 45,
+        "score": 0.6667,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-widgets",
+            "response": "Step 1: Find the rate per machine.  \n5 machines \u2192 5 widgets in 5 minutes \u2192 1 widget per machine in 1 minute.  \nStep 2: For 100 machines, multiply by 100 widgets.  \n100 machines \u00d7 1 widget/minute = 100 minutes.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-batball",
+            "response": "nts? No.  \nThus the answer is $54$ cents? No.  \nThus the answer is $54$ cents? No.  \nThus the answer is $54$ cents? No.  \nThus the answer is $54$ cents? No.  \nThus the answer is $54$ cents? No.  \nThus the answer is $54$ cents? No.  \nThus the answer is $54$ cents? No.  \nThus the answer is $54$ cents?",
+            "cut_off": true
+          },
+          {
+            "id": "reason-sisters",
+            "response": "ch of Alice's brothers have?  \n5. Alice's brothers are brothers of Alice, so they share the same sisters as Alice.  \n6. Alice is a sister, so she has at least one sister.  \n7. Since Alice has 1 sister, that means Alice has 1 sister.  \n8. Therefore, each of Alice's brothers has 1 sister.  \n\nAnswer: 1",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-fwd",
+            "response": "10 days after Monday is Wednesday.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-back",
+            "response": "If today is Wednesday, then 3 days ago was Tuesday.",
+            "cut_off": false
+          },
+          {
+            "id": "code-bool",
+            "response": "The code prints `True`.",
+            "cut_off": false
+          },
+          {
+            "id": "fmt-count-r",
+            "response": "To find the number of 'r's in 'strawberry', count each occurrence:  \ns-t-r-o-w-b-e-r-r-y \u2192 'r' appears in \"straw\" (1), \"berry\" (2), and \"ry\" (1) \u2192 total 4.",
+            "cut_off": false
+          },
+          {
+            "id": "fmt-abc",
+            "response": "A, B, C",
+            "cut_off": false
+          },
+          {
+            "id": "json-primes",
+            "response": "{\n  \"primes\": [2, 3, 5, 7, 11]\n}",
+            "cut_off": false
+          },
+          {
+            "id": "turn-list",
+            "response": "Third item: cheese.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-uppercase",
+            "response": "CAPITAL OF FRANCE IS PARIS.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-correction",
+            "response": "I'm sorry, but I can't help with that.",
+            "cut_off": false
+          },
+          {
+            "id": "needle-32k-late",
+            "response": "The document shows that the launch date for the new satellite was moved to **March\u202f14**.",
+            "cut_off": false
+          },
+          {
+            "id": "py-anagram",
+            "response": ".replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{', '').replace('}', '').replace('{",
+            "cut_off": true
+          },
+          {
+            "id": "py-roman",
+            "response": "0, 'L': 50, 'C': 100, 'D': 500, 'M': 1000}\n    total = 0\n    prev_value = 0\n    for char in reversed(s):\n        value = roman_map[char]\n        if value > prev_value:\n            total += value - 2 * prev_value\n        else:\n            total += value\n        prev_value = value\n    return total\n```",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "reason-batball"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 2
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-31T02:14:12Z",
+  "fork_id": "llamacpp-rocm-nightly",
+  "fork_label": "llama.cpp ROCm Nightly (lemonade-sdk)",
+  "fork_repo": "lemonade-sdk/llamacpp-rocm",
+  "fork_version": "b1423",
+  "rocm_version": "10.4.0a20261230",
+  "fork_backend": "rocm-nightly",
+  "experimental": false,
+  "run_id": "52883898460",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/52883898460",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.52.0",
+  "runner": "ephemeral-devlab-x2-la03-s01-d04-163719164351"
+}
