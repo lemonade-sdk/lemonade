@@ -37,7 +37,7 @@ const {
 // llama.cpp final timings: the cache is a *part* of the input, not extra input.
 const t = newChatTokenCounts();
 collectChatTokenCounts(t, { timings: { prompt_n: 7, cache_n: 93, predicted_n: 20 } });
-assert.equal(t.timingPrompt, 100);
+assert.equal(t.timingProcessed, 7);
 assert.equal(t.timingCompletion, 20);
 assert.equal(t.timingCache, 93);
 
@@ -47,9 +47,16 @@ collectChatTokenCounts(t, {
   usage: { prompt_tokens: 125, completion_tokens: 22, prompt_tokens_details: { cached_tokens: 104 } },
 });
 collectChatTokenCounts(t, { timings: { prompt_n: 8, cache_n: 95, predicted_n: 19 } });
-assert.equal(t.usagePrompt ?? t.timingPrompt, 125);
+assert.equal(t.usagePrompt, 125);
 assert.equal(t.usageCompletion ?? t.timingCompletion, 22);
 assert.equal(t.usageCache ?? t.timingCache, 104);
+
+const zero = newChatTokenCounts();
+collectChatTokenCounts(zero, { usage: { prompt_tokens_details: { cached_tokens: 0 } } });
+assert.equal(zero.usageCache, 0);
+collectChatTokenCounts(zero, { usage: { prompt_tokens_details: { cached_tokens: 4 } } });
+collectChatTokenCounts(zero, { usage: { prompt_tokens_details: { cached_tokens: 2 } } });
+assert.equal(zero.usageCache, 2);
 
 const messages = [
   { role: 'system', content: 'Follow the instructions and be helpful.' },
@@ -145,7 +152,6 @@ assert.match(component, /t\('Thinking text'\)/);
 const apiSource = fs.readFileSync(path.join(root, 'src/api.ts'), 'utf8');
 assert.match(apiSource, /streamedAnswerLength \+= delta.content.length/);
 assert.match(apiSource, /streamedThinkingLength \+= delta.reasoning_content.length/);
-assert.match(apiSource, /context: currentContext\(\)/);
 assert.match(apiSource, /streamedAnswerLength \+= tc.function.arguments.length/);
 assert.match(chat, /setLiveError\(t\('Realtime microphone disconnected\.'\)\)/);
 console.log('PASS: early baseline, streaming 35K tokens, thinking split, hover highlighting, i18n fix');

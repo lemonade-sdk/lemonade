@@ -69,7 +69,8 @@ public:
     // The one read allowed to change the set: a row saying `downloaded` whose bytes are
     // gone is corrected for every reader. Which bytes belong to a row stays the artifact
     // store's question.
-    bool is_downloaded(const ModelArtifactStore& artifacts, const std::string& name);
+    bool is_downloaded(const ModelArtifactStore& artifacts, const std::string& name,
+                       ModelInfo* installed = nullptr);
 
     // Never null. `valid` false means the set is empty and the caller should build.
     std::shared_ptr<const StoreSnapshot> read() const;
@@ -116,6 +117,8 @@ public:
         // it counts published sets, and an invalidation publishes nothing.
 
       private:
+        friend class ModelStore;
+        Write(ModelStore& store, std::unique_lock<std::mutex> lock);
         ModelStore& store_;
         std::unique_lock<std::mutex> lock_;
     };
@@ -154,6 +157,7 @@ public:
     // reads disk against the published view and takes the writer only for the rows.
 
     // A model's bytes appeared or went away; collections routing through it follow.
+    // For a missing-file correction, pass the original row and hold its snapshot until this call returns.
     void patch_download(const ModelArtifactStore& artifacts, const std::string& model_name,
                         bool downloaded, const ModelInfo* downloaded_info = nullptr);
 

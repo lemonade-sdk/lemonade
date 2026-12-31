@@ -54,6 +54,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"chat"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {"mmproj", "draft"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "ROCm FPX",
     /*rocm_channels*/   {},

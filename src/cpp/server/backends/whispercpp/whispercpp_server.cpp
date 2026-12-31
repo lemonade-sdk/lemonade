@@ -18,6 +18,7 @@
 #include "lemon/utils/path_utils.h"
 #include "lemon/error_types.h"
 #include "whispercpp_multipart_fields.h"
+#include <algorithm>
 #include <iostream>
 #include <chrono>
 #include <filesystem>
@@ -183,10 +184,15 @@ void WhisperServer::load(const std::string& model_name,
     RuntimeConfig::validate_backend_choice("whispercpp", whispercpp_backend);
 
     // Update device type based on the actual backend selected.
-    // The descriptor defaults whispercpp to CPU; npu/vulkan variants use different devices.
+    // The descriptor defaults whispercpp to CPU; npu and GPU variants use different devices.
+    // whisper-server runs a GPU build on the CPU when given --no-gpu.
+    const std::vector<std::string> requested_args = parse_custom_args(whispercpp_args);
+    const bool no_gpu = std::any_of(requested_args.begin(), requested_args.end(),
+                                    [](const std::string& a) { return a == "-ng" || a == "--no-gpu"; });
     if (whispercpp_backend == "npu") {
         device_type_ = DEVICE_NPU;
-    } else if (whispercpp_backend == "vulkan" || whispercpp_backend == "metal") {
+    } else if ((whispercpp_backend == "vulkan" || whispercpp_backend == "rocm" ||
+                whispercpp_backend == "metal") && !no_gpu) {
         device_type_ = DEVICE_GPU;
     } else {
         device_type_ = DEVICE_CPU;
@@ -444,18 +450,17 @@ json WhisperServer::forward_multipart_audio_request(const std::string& file_path
     const std::string url = "http://127.0.0.1:" + std::to_string(get_backend_port()) + "/inference";
     LOG(DEBUG, "WhisperServer") << "Sending multipart request to " << url << std::endl;
 
-    // Pass 0 so HttpClient falls back to its default timeout, which is kept in
-    // sync with `global_timeout` in config.json (see core/config_effects.cpp). Hard-coding 300
-    // caused long-form audio (~35+ min on slower backends) to fail regardless of
-    // the user's configuration.
+    // Long transcriptions have no total duration cap. Cancellation on client
+    // disconnect continues to interrupt the HTTP transfer.
     utils::HttpResponse res;
     {
         std::lock_guard<std::mutex> lock(inference_mutex_);
         res = utils::HttpClient::post_multipart(
             url,
             fields,
-            0,
-            utils::HttpSecurityPolicy::TrustedLoopback);
+            utils::HttpClient::kNoTimeout,
+            utils::HttpSecurityPolicy::TrustedLoopback,
+            current_request_cancel_context());
     }
 
     LOG(DEBUG, "WhisperServer") << "Response status: " << res.status_code << std::endl;
@@ -503,16 +508,16 @@ json WhisperServer::forward_multipart_audio_data(const std::string& audio_data,
     const std::string url = "http://127.0.0.1:" + std::to_string(get_backend_port()) + "/inference";
     LOG(DEBUG, "WhisperServer") << "Sending multipart request to " << url << " (direct data)" << std::endl;
 
-    // See the note on the file-path variant above: 0 inherits the configured
-    // global timeout so long transcriptions aren't artificially capped at 300s.
+    // Same uncapped inference policy as the file-path variant.
     utils::HttpResponse res;
     {
         std::lock_guard<std::mutex> lock(inference_mutex_);
         res = utils::HttpClient::post_multipart(
             url,
             fields,
-            0,
-            utils::HttpSecurityPolicy::TrustedLoopback);
+            utils::HttpClient::kNoTimeout,
+            utils::HttpSecurityPolicy::TrustedLoopback,
+            current_request_cancel_context());
     }
 
     LOG(DEBUG, "WhisperServer") << "Response status: " << res.status_code << std::endl;

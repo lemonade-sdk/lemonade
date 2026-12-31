@@ -166,3 +166,52 @@ test('dismissal stays hidden on remove failure but does not hide a newer termina
   await expect(item).toHaveCount(1);
   await expect(item).toContainText('second attempt failed');
 });
+
+test('backend pulls without byte telemetry stay visible and do not overflow', async ({ page }) => {
+  const image = 'ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:' + 'a'.repeat(64);
+  let serverDownloads = [
+    {
+      id: 'backend:gufo:rocm', type: 'backend', model_name: 'gufo:rocm',
+      status: 'downloading', running: true,
+      file: image, file_index: 1, total_files: 1, bytes_downloaded: 0, bytes_total: 0, percent: 0,
+    },
+    {
+      id: 'backend:llamacpp:rocm', type: 'backend', model_name: 'llamacpp:rocm',
+      status: 'downloading', running: true,
+      file: 'backend.tar.gz', file_index: 1, total_files: 1, bytes_downloaded: 250, bytes_total: 1000, percent: 25,
+    },
+  ];
+
+  await page.route('**/api/v1/health**', route =>
+    route.fulfill({ json: { status: 'ok', all_models_loaded: [] } }),
+  );
+  await page.route('**/api/v1/downloads**', route => route.fulfill({ json: { downloads: serverDownloads } }));
+
+  await page.goto('/');
+  await page.locator('.titlebar__download-toggle').click();
+  const item = page.locator('.download-item').filter({ hasText: 'gufo:rocm' });
+  await expect(item).toContainText('Installing backend');
+  await item.locator('.download-item__summary').click();
+  await expect(item).toContainText(image);
+  await expect(item).not.toContainText('0 B / 0 B');
+  await expect(item).not.toContainText('Total size:');
+  const progress = item.getByRole('progressbar');
+  await expect(progress).toHaveClass(/download-item__progress--indeterminate/);
+  expect(await progress.getAttribute('aria-valuenow')).toBeNull();
+  const body = page.locator('.download-manager__body');
+  expect(await body.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+
+  const ordinary = page.locator('.download-item').filter({ hasText: 'llamacpp:rocm' });
+  await expect(ordinary.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25');
+
+  serverDownloads = [{ ...serverDownloads[0], percent: 49 }, serverDownloads[1]];
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(progress).toHaveAttribute('aria-valuenow', '49');
+  await expect(progress).toHaveAttribute('aria-valuetext', '~49%');
+  await expect(progress).not.toHaveClass(/download-item__progress--indeterminate/);
+
+  serverDownloads = [{ ...serverDownloads[0], status: 'completed', running: false, percent: 100 }, serverDownloads[1]];
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(item).toContainText('Completed');
+  await expect(item).not.toContainText('Completed · 0 B');
+});

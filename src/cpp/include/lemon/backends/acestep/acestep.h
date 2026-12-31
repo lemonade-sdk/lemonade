@@ -42,6 +42,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"audio-generation"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {"lm", "text_encoder", "vae"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "",
     /*rocm_channels*/   {"stable"},

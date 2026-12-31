@@ -11,8 +11,10 @@
 #include <lemon/models/model_errors.h>
 #include <lemon/models/registry_types.h>
 #include <lemon/registry_files.h>
+#include <lemon/runtime_config.h>
 #include <lemon/utils/path_utils.h>
 
+#include "show_all_models.h"
 #include "support/test_state_isolation.h"
 
 #include <nlohmann/json.hpp>
@@ -74,6 +76,8 @@ void stage(const fs::path& path, const std::string& bytes) {
 struct ScriptedRepo {
     std::string snapshot;
     std::vector<RegistryFile> files;
+    // A release lands between any two listings.
+    bool moves = false;
 };
 
 struct Trace {
@@ -121,11 +125,16 @@ class ScriptedRepository : public FetchableRepository {
 
     RepoListing list(const std::string& repo_id, const std::string& revision) const override {
         trace_->listings.push_back(repo_id + "@" + revision);
-        const auto it = script_.find(repo_id);
+        // An older revision is listed under "<repo>@<revision>" when a test scripts one.
+        auto it = script_.find(repo_id + "@" + revision);
+        if (it == script_.end()) it = script_.find(repo_id);
         if (it == script_.end()) throw std::runtime_error("unknown repository " + repo_id);
         RepoListing listing;
         listing.repo_id = repo_id;
-        listing.revision = Revision{it->second.snapshot, false};
+        listing.revision = Revision{it->second.moves ? it->second.snapshot + "-" +
+                                        std::to_string(trace_->listings.size())
+                                                     : it->second.snapshot,
+                                    false};
         listing.download_revision = "main";
         listing.files = it->second.files;
         return listing;
@@ -380,6 +389,121 @@ void test_a_suggested_pull_uses_the_default_source() {
           "a later name-only pull keeps the complete ModelScope copy instead of re-fetching it");
 }
 
+ModelManagerConfig fixed_source_config(Fixture& fx, const std::string& source) {
+    ModelManagerConfig config;
+    config.default_model_source = [&] { return source; };
+    config.repository_for = [&](const ArtifactRef& ref) {
+        return std::make_unique<ScriptedRepository>(ref, fx.script, fx.stage.string(), &fx.trace);
+    };
+    return config;
+}
+
+void test_fixed_source_switch_keeps_the_installed_gemma_variant() {
+    ShowAllModels show_all;
+    Fixture fx = make_fixture();
+    const std::string name = "Gemma-4-E4B-it-GGUF";
+    const std::string repo = "unsloth/gemma-4-E4B-it-GGUF";
+    const std::string main = "gemma-4-E4B-it-Q4_K_M.gguf", projector = "mmproj-F16.gguf";
+    stage(fx.stage / "unsloth-gemma-4-E4B-it-GGUF" / main, staged_gguf("main"));
+    stage(fx.stage / "unsloth-gemma-4-E4B-it-GGUF" / projector, staged_gguf("vision"));
+    fx.script[repo] = ScriptedRepo{"gemma-rev", {file(main), file(projector)}};
+
+    std::string source = "huggingface";
+    const auto config = fixed_source_config(fx, source);
+    lemon::utils::set_models_dir(lemon::utils::path_to_utf8(lemon::test::make_scratch_dir("gemma-switch")));
+    ModelManager mm(config);
+    ModelInfo hf;
+    for (const std::string installed : {"huggingface", "modelscope"}) {
+        reset_trace(fx);
+        mm.download_registered_model(mm.get_model_info(name), true);
+        const auto copy = mm.get_model_info(name);
+        check(copy.downloaded && copy.registry_source == installed && !fx.trace.urls.empty(),
+              "a missing Gemma variant downloads from the fixed default");
+        if (installed == "huggingface") {
+            hf = copy;
+            source = "modelscope";
+            check(ModelManager(config).get_model_info(name).resolved_paths == hf.resolved_paths,
+                  "a fresh catalog with MS selected finds the installed HF variant");
+        } else {
+            stage(fs::u8path(hf.resolved_path("mmproj")), staged_gguf("vision"));
+            source = "huggingface";
+        }
+        mm.invalidate_models_cache(true);
+        reset_trace(fx);
+        const auto local = mm.get_model_info(name);
+        check(mm.get_downloaded_models().count(name) && mm.is_model_downloaded(name) &&
+              local.registry_source == installed && local.resolved_paths == copy.resolved_paths &&
+              fs::is_regular_file(fs::u8path(local.resolved_path("mmproj"))),
+              "the list and load use the same installed weights and projector after a source switch");
+        check(fx.trace.listings.empty() && fx.trace.urls.empty(), "local lookup does not contact a registry");
+        fs::remove(fs::u8path(copy.resolved_path("mmproj")));
+    }
+    const auto ms = mm.get_model_info(name);
+    mm.download_registered_model(ms);
+    auto recovered = mm.get_model_info(name);
+    check(recovered.downloaded && recovered.registry_source == "huggingface" &&
+          recovered.resolved_paths == hf.resolved_paths && fx.trace.listings.empty() && fx.trace.urls.empty(),
+          "a missing MS projector restores the complete HF variant without contacting a registry");
+    stage(fs::u8path(ms.resolved_path("mmproj")), staged_gguf("vision"));
+    fs::remove(fs::u8path(hf.resolved_path("mmproj")));
+    mm.ensure_downloaded_for_load(name, recovered);
+    check(recovered.downloaded && recovered.registry_source == "modelscope" && recovered.resolved_paths == ms.resolved_paths &&
+          fx.trace.listings.empty() && fx.trace.urls.empty(),
+          "a missing default HF projector loads the complete MS variant without contacting a registry");
+    lemon::utils::set_models_dir("auto");
+}
+
+void test_fixed_source_switch_keeps_repository_backed_upscaler() {
+    ShowAllModels show_all;
+    Fixture fx = make_fixture();
+    const std::string name = "RealESRGAN-x4plus-anime", weights = "RealESRGAN_x4plus_anime_6B.pth";
+    stage(fx.stage / "amd-realesrgan-x4plus-anime-6b" / weights, std::string(128, 'x'));
+    fx.script["amd/realesrgan-x4plus-anime-6b"] = ScriptedRepo{"upscaler-rev", {file(weights)}};
+    std::string source = "huggingface";
+    ModelManager mm(fixed_source_config(fx, source));
+    mm.download_registered_model(mm.get_model_info(name), true);
+    const auto path = mm.get_model_info(name).resolved_path();
+    source = "modelscope";
+    mm.invalidate_models_cache(true);
+    const auto installed_at = fs::last_write_time(fs::u8path(path));
+    mm.download_model(name, nlohmann::json::object(), false, nullptr, {}, true);
+    check(mm.get_model_info(name).registry_source == "huggingface" && fs::last_write_time(fs::u8path(path)) == installed_at,
+          "a name-only pull reuses the installed upscaler");
+
+    const auto selected = mm.get_model_info(name);
+    const auto ms = fs::path(mm.get_hf_cache_dir()) /
+        lemon::registry_repo_cache_dir_name("amd/realesrgan-x4plus-anime-6b", RegistryId(source));
+    stage(ms / "refs" / "main", "upscaler-rev");
+    const auto replacement = ms / "snapshots" / "upscaler-rev" / weights;
+    stage(replacement, read_file(fs::u8path(path)));
+    fs::remove(fs::u8path(path));
+    reset_trace(fx);
+    mm.download_registered_model(selected, true);
+    const auto recovered = mm.get_model_info(name);
+    check(recovered.downloaded && recovered.registry_source == source &&
+          fs::equivalent(fs::u8path(recovered.resolved_path()), replacement) &&
+          fx.trace.listings.empty() && fx.trace.urls.empty(),
+          "a missing HF upscaler recovers its complete MS copy without contacting a registry");
+    mm.download_model(name, {{"source", "huggingface"}}, false, nullptr, {}, true);
+    check(!fx.trace.urls.empty() && fs::is_regular_file(fs::u8path(path)) &&
+          mm.get_model_info(name).registry_source == "huggingface",
+          "an explicit HF pull downloads from HF despite the complete MS copy");
+    auto explicit_hf = mm.get_model_info(name);
+    fs::remove(fs::u8path(path));
+    reset_trace(fx);
+    mm.ensure_downloaded_for_load(name, explicit_hf);
+    check(explicit_hf.registry_source == "huggingface" && fs::is_regular_file(fs::u8path(path)) && !fx.trace.urls.empty(),
+          "a load after an explicit HF pull refetches HF despite the complete MS copy");
+    mm.download_model(name, {{"source", "modelscope"}}, false, nullptr, {}, true);
+    fs::remove(replacement);
+    mm.invalidate_models_cache();
+    auto explicit_ms = mm.get_model_info(name);
+    reset_trace(fx);
+    mm.ensure_downloaded_for_load(name, explicit_ms);
+    check(explicit_ms.registry_source == "modelscope" && fs::is_regular_file(replacement) && !fx.trace.urls.empty(),
+          "an explicit pull of the default MS source survives a rebuild while HF is complete");
+}
+
 void test_a_second_pull_reselects_but_refetches_nothing() {
     Fixture fx = make_fixture();
     ModelManager mm = fx.make_manager();
@@ -398,6 +522,177 @@ void test_a_second_pull_reselects_but_refetches_nothing() {
           "a re-pull writes no bytes for an installed file");
     check(read_file(repo_cache(mm, "vendor/repo") / "refs" / "main") == "snap-main-1",
           "the pin stays where it was");
+}
+
+RegistryFile sized_file(const std::string& path, const std::string& bytes,
+                        const std::string& sha256) {
+    RegistryFile f = file(path, sha256);
+    f.size = bytes.size();
+    return f;
+}
+
+// #4478: a release that changes one file moves only that file's bytes.
+void test_an_update_with_one_changed_file_downloads_only_that_file() {
+    Fixture fx = make_fixture();
+    const std::string weights = staged_gguf("w1");
+    const std::string config_v1 = "{\"v\":1}";
+    const std::string config_v2 = "{\"v\":2}";
+    const char* kWeights = "093ea1d18b1786c0a27dd8e93e9135c6b00e823d3446a838ba1f5e2f3903e7d3";
+    const char* kConfigV1 = "afbf9d0f3560b0fd7795e81c42a0a79ee6b6fc67e064f77826aee642cad28d91";
+    const char* kConfigV2 = "2b5442799fccc3af2e7e790017697373913b7afcac933d72fb5876de994f659a";
+    const char* kTokenizer = "1a7674eb4ee78df7e1ac439a93c3fa8e3c945784d4dec9fd8e3011738b2f1d62";
+    stage(fx.stage / "vendor-upd" / "model.gguf", weights);
+    stage(fx.stage / "vendor-upd" / "config.json", config_v1);
+    stage(fx.stage / "vendor-upd" / "tokenizer.model", "tok");
+    fx.script["vendor/upd"] = ScriptedRepo{
+        "upd-1", {sized_file("model.gguf", weights, kWeights),
+                  sized_file("config.json", config_v1, kConfigV1),
+                  sized_file("tokenizer.model", "tok", kTokenizer)}};
+    ModelManager mm = fx.make_manager();
+    const nlohmann::json def = {{"type", "llm"},
+                                {"recipe", "llamacpp"},
+                                {"checkpoints", {{"main", "vendor/upd:model.gguf"}}}};
+    mm.download_model("user.Upd", def, false, nullptr, lemon::utils::CancelToken(),
+                      /*allow_backend_args=*/true);
+
+    const fs::path cache = repo_cache(mm, "vendor/upd");
+    const fs::path old_snapshot = cache / "snapshots" / "upd-1";
+    // Extra names for the installed files, so their inodes outlive the old snapshot.
+    const fs::path keep = lemon::test::make_scratch_dir("update_keep");
+    for (const std::string name : {"model.gguf", "tokenizer.model", "config.json"}) {
+        fs::create_hard_link(old_snapshot / name, keep / name);
+    }
+
+    fx.script["vendor/upd@upd-1"] = fx.script["vendor/upd"];
+    stage(fx.stage / "vendor-upd" / "config.json", config_v2);
+    fx.script["vendor/upd"] = ScriptedRepo{
+        "upd-2", {sized_file("model.gguf", weights, kWeights),
+                  sized_file("config.json", config_v2, kConfigV2),
+                  sized_file("tokenizer.model", "tok", kTokenizer)}};
+    mm.download_model("user.Upd", nlohmann::json::object(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+
+    const fs::path new_snapshot = cache / "snapshots" / "upd-2";
+    check(read_file(cache / "refs" / "main") == "upd-2", "the update moves the model to upd-2");
+    check(fs::equivalent(keep / "model.gguf", new_snapshot / "model.gguf") &&
+              fs::equivalent(keep / "tokenizer.model", new_snapshot / "tokenizer.model"),
+          "the unchanged files are the installed bytes, not a new download");
+    check(read_file(new_snapshot / "config.json") == config_v2 &&
+              !fs::equivalent(keep / "config.json", new_snapshot / "config.json"),
+          "only the changed file is downloaded");
+}
+
+// A Halogen model read in part from an `hf download --local-dir` copy.
+struct HalogenFixture {
+    Fixture fx = make_fixture();
+    fs::path extra = lemon::test::make_scratch_dir("halogen_extra");
+    lemon::RuntimeConfig config{nlohmann::json{{"extra_models_dir", extra.string()},
+                                               {"disable_model_filtering", true},
+                                               {"offline", false},
+                                               {"no_fetch_executables", true}}};
+    lemon::RuntimeConfig* previous = lemon::RuntimeConfig::global();
+    const std::string main_bytes = "halogen main weights";
+    const std::string draft_bytes = "halogen drafter weights";
+
+    HalogenFixture() {
+        lemon::RuntimeConfig::set_global(&config);
+        lemon::utils::set_models_dir(
+            lemon::utils::path_to_utf8(lemon::test::make_scratch_dir("halogen_models")));
+        stage(fx.stage / "vendor-hgn" / "model.hgn", main_bytes);
+        stage(fx.stage / "vendor-hgn" / "draft.hgn", draft_bytes);
+        fx.script["vendor/hgn"] = ScriptedRepo{
+            "hgn-1",
+            {sized_file("model.hgn", main_bytes,
+                        "16541181ab1cc4f8ec4eb8c0860f6c61b66a76ff81e62db991466cdb675bef60"),
+             sized_file("draft.hgn", draft_bytes,
+                        "a5265abc2b93bcd2b46aed300bb58fcceb1a00d03a887ed1144d0669dfe2af0a")}};
+    }
+    ~HalogenFixture() {
+        lemon::utils::set_models_dir("auto");
+        lemon::RuntimeConfig::set_global(previous);
+    }
+
+    static nlohmann::json definition() {
+        return {{"type", "llm"},
+                {"recipe", "halogen"},
+                {"checkpoints",
+                 {{"main", "vendor/hgn:model.hgn"}, {"draft", "vendor/hgn:draft.hgn"}}}};
+    }
+    std::size_t listings() const {
+        return std::count_if(fx.trace.listings.begin(), fx.trace.listings.end(),
+                             [](const std::string& l) { return l.rfind("vendor/hgn@", 0) == 0; });
+    }
+    bool fetched(const std::string& name) const {
+        return std::any_of(fx.trace.urls.begin(), fx.trace.urls.end(), [&](const std::string& u) {
+            return u.size() >= name.size() && u.compare(u.size() - name.size(), name.size(), name) == 0;
+        });
+    }
+};
+
+void test_a_halogen_pull_without_a_copy_lists_once() {
+    HalogenFixture h;
+    ModelManager mm = h.fx.make_manager();
+    mm.download_model("user.HgnPlain", HalogenFixture::definition(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    check(h.listings() == 1, "a Halogen pull with no copy lists the repository once");
+    check(h.fetched("model.hgn") && h.fetched("draft.hgn"),
+          "a Halogen pull with no copy downloads every file");
+}
+
+void test_a_halogen_pull_fetches_only_what_the_copy_lacks() {
+    HalogenFixture h;
+    stage(h.extra / "hgn-copy" / "model.hgn", h.main_bytes);
+    ModelManager mm = h.fx.make_manager();
+    mm.download_model("user.Hgn", HalogenFixture::definition(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    const fs::path snapshot = repo_cache(mm, "vendor/hgn") / "snapshots" / "hgn-1";
+    check(!h.fetched("model.hgn") && !fs::exists(snapshot / "model.hgn"),
+          "the file the copy has is not downloaded");
+    check(h.fetched("draft.hgn") && read_file(snapshot / "draft.hgn") == h.draft_bytes,
+          "the file the copy lacks is downloaded");
+    const ModelInfo info = mm.get_model_info("user.Hgn");
+    check(info.checkpoint("main") == "vendor/hgn:model.hgn",
+          "the model keeps its own main checkpoint");
+    check(fs::equivalent(info.resolved_path("main"), h.extra / "hgn-copy" / "model.hgn"),
+          "the main file is read from the copy");
+}
+
+void test_a_second_halogen_pull_rereads_a_copy_inside_models_dir() {
+    HalogenFixture h;
+    lemon::utils::set_models_dir(lemon::utils::path_to_utf8(h.extra));
+    const fs::path copy = h.extra / "hgn-copy" / "model.hgn";
+    stage(copy, h.main_bytes);
+    ModelManager mm = h.fx.make_manager();
+    mm.download_model("user.HgnOverlap", HalogenFixture::definition(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    check(!h.fetched("model.hgn") &&
+              fs::equivalent(mm.get_model_info("user.HgnOverlap").resolved_path("main"), copy),
+          "with extra_models_dir as models_dir, the first pull reads the copy");
+    reset_trace(h.fx);
+    mm.download_model("user.HgnOverlap", HalogenFixture::definition(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    check(!h.fetched("model.hgn"),
+          "with extra_models_dir as models_dir, a second pull does not download the copy again");
+    check(!fs::exists(repo_cache(mm, "vendor/hgn") / "snapshots" / "hgn-1" / "model.hgn") &&
+              fs::equivalent(mm.get_model_info("user.HgnOverlap").resolved_path("main"), copy),
+          "with extra_models_dir as models_dir, the second pull still reads the copy");
+}
+
+void test_a_release_during_a_halogen_pull_moves_no_bytes() {
+    HalogenFixture h;
+    stage(h.extra / "hgn-copy" / "model.hgn", h.main_bytes);
+    h.fx.script["vendor/hgn"].moves = true;
+    ModelManager mm = h.fx.make_manager();
+    std::string error;
+    try {
+        mm.download_model("user.HgnMoving", HalogenFixture::definition(), false, nullptr,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    check(error.find("changed while") != std::string::npos,
+          "a release between the copy check and the fetch fails the pull: " + error);
+    check(!h.fetched("draft.hgn"), "the failed pull downloads nothing");
 }
 
 void test_a_local_gguf_router_registers_with_its_sibling_head() {
@@ -801,7 +1096,14 @@ int main() {
     lemon::test::state_dir();
     test_a_pull_lands_exactly_the_selected_files();
     test_a_suggested_pull_uses_the_default_source();
+    test_fixed_source_switch_keeps_the_installed_gemma_variant();
+    test_fixed_source_switch_keeps_repository_backed_upscaler();
     test_a_second_pull_reselects_but_refetches_nothing();
+    test_an_update_with_one_changed_file_downloads_only_that_file();
+    test_a_halogen_pull_without_a_copy_lists_once();
+    test_a_halogen_pull_fetches_only_what_the_copy_lacks();
+    test_a_second_halogen_pull_rereads_a_copy_inside_models_dir();
+    test_a_release_during_a_halogen_pull_moves_no_bytes();
     test_a_missing_aux_checkpoint_is_refused_in_words();
     test_a_scheme_prefixed_router_downloads_from_its_repository();
     test_a_relative_gguf_path_is_refused_in_words();

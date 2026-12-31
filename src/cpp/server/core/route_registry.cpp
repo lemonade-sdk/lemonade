@@ -1,5 +1,6 @@
 #include "lemon/server/route_registry.h"
 
+#include <algorithm>
 #include <map>
 #include <regex>
 #include <stdexcept>
@@ -173,6 +174,20 @@ nlohmann::ordered_json RouteRegistry::list() const {
 
 bool RouteRegistry::is_quiet(const std::string& path) const {
     return quiet_paths_.count(path) > 0;
+}
+
+std::string RouteRegistry::unrouted_pattern(const std::string& method) const {
+    std::string routed;
+    for (const auto& entry : entries_) {
+        const auto& methods = entry->spec.methods;
+        if (std::find(methods.begin(), methods.end(), method) == methods.end()) continue;
+        for (const auto& pattern : entry->patterns) {
+            routed += (routed.empty() ? "(?:" : "|(?:") + pattern + ")";
+        }
+    }
+    // [\s\S] rather than . so a path with a percent-encoded line break still matches.
+    if (routed.empty()) return "[\\s\\S]*";
+    return "(?!(?:" + routed + ")$)[\\s\\S]*";
 }
 
 bool RouteRegistry::dispatch(const httplib::Request& req, httplib::Response& res) const {

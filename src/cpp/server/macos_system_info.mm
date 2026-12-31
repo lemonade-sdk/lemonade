@@ -5,6 +5,7 @@
 
 #include <sys/sysctl.h>
 #include <mach/mach.h>
+#include <IOKit/IOKitLib.h>
 #include <Metal/Metal.h>
 #include <sstream>
 #include <iomanip>
@@ -106,6 +107,80 @@ GPUInfo MacOSSystemInfo::get_apple_silicon_device() {
     gpu.available = false;
     gpu.error = "Could not determine Apple Silicon unified memory";
     return gpu;
+}
+
+// Detect Thunderbolt-attached AMD discrete GPUs driven by amdgpu_mac via the
+// read-only MacLinuxGPUDevice dictionary published on its IOUserService in
+// IORegistry (requires no DriverKit UserClient entitlement on lemond).
+std::vector<GPUInfo> MacOSSystemInfo::get_amd_dgpu_devices() {
+    std::vector<GPUInfo> gpus;
+
+    @autoreleasepool {
+        CFMutableDictionaryRef matching = IOServiceMatching("IOUserService");
+        if (matching) {
+            io_iterator_t iter = IO_OBJECT_NULL;
+            if (IOServiceGetMatchingServices(MACH_PORT_NULL, matching, &iter) == KERN_SUCCESS) {
+                io_service_t service = IO_OBJECT_NULL;
+                while ((service = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
+                    CFTypeRef prop = IORegistryEntryCreateCFProperty(
+                        service, CFSTR("MacLinuxGPUDevice"), kCFAllocatorDefault, 0);
+                    if (prop) {
+                        if (CFGetTypeID(prop) == CFDictionaryGetTypeID()) {
+                            NSDictionary* dev = (__bridge NSDictionary*)prop;
+                            NSNumber* vendorId = [dev objectForKey:@"VendorID"];
+                            NSString* productName = [dev objectForKey:@"Name"];
+                            NSString* gfxTarget = [dev objectForKey:@"GFXTarget"];
+                            NSNumber* vramBytes = [dev objectForKey:@"VRAMBytes"];
+
+                            // MacLinuxGPUDevice is published at dext Start() from PCI config
+                            // registers before any client calls InitDevice (when DriverProbed is
+                            // still false). Report cold GPUs too so loom-serve can open the
+                            // device and trigger lazy initialization via libmlg_drm.
+                            bool isAmd = (!vendorId || [vendorId unsignedIntValue] == 0x1002u);
+                            if (isAmd && (vendorId || productName.length > 0 || gfxTarget.length > 0)) {
+                                GPUInfo gpu;
+                                gpu.available = true;
+                                gpu.unified_memory = false;
+                                gpu.driver_version = "amdgpu_mac";
+
+                                std::string display = productName.length > 0
+                                    ? std::string([productName UTF8String])
+                                    : "AMD Radeon GPU";
+                                std::string gfx = gfxTarget.length > 0
+                                    ? std::string([gfxTarget UTF8String])
+                                    : "";
+
+                                gpu.display_name = display;
+                                if (!gfx.empty() && display.find(gfx) == std::string::npos) {
+                                    gpu.name = display + " (" + gfx + ")";
+                                } else {
+                                    gpu.name = display;
+                                }
+
+                                if (vramBytes && [vramBytes unsignedLongLongValue] > 0) {
+                                    gpu.vram_gb = static_cast<double>([vramBytes unsignedLongLongValue]) /
+                                                  (1024.0 * 1024.0 * 1024.0);
+                                }
+                                gpus.push_back(std::move(gpu));
+                            }
+                        }
+                        CFRelease(prop);
+                    }
+                    IOObjectRelease(service);
+                }
+                IOObjectRelease(iter);
+            }
+        }
+    }
+
+    if (gpus.empty()) {
+        GPUInfo gpu;
+        gpu.available = false;
+        gpu.error = "No AMD discrete GPU detected on macOS";
+        gpus.push_back(gpu);
+    }
+
+    return gpus;
 }
 } // namespace lemon
 

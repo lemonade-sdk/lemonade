@@ -69,6 +69,11 @@ class BackendOps {
 public:
     virtual ~BackendOps() = default;
 
+    virtual std::string device_family(const std::string& family, const std::string& name) const {
+        (void)name;
+        return family;
+    }
+
     // Populate model-specific metadata (context window, capability labels, …)
     // for a downloaded model. Default: nothing.
     virtual void populate_metadata(ModelInfo& info, const BackendOpsContext& ctx) const {
@@ -84,6 +89,19 @@ public:
                                                              double available_gib) const {
         (void)info;
         (void)available_gib;
+        return std::nullopt;
+    }
+
+    // For checkpoints that are not GGUF. Free memory of 0 or less is unknown;
+    // nullopt leaves the context to auto-tune.
+    virtual std::optional<int64_t> auto_context_tokens(const ModelInfo& info,
+                                                       const RecipeOptions& options,
+                                                       double gpu_free_gib,
+                                                       double ram_free_gib) const {
+        (void)info;
+        (void)options;
+        (void)gpu_free_gib;
+        (void)ram_free_gib;
         return std::nullopt;
     }
 
@@ -157,6 +175,25 @@ public:
         return "";
     }
 
+    virtual std::optional<std::vector<std::string>> model_backends(const ModelInfo& info) const {
+        (void)info;
+        return std::nullopt;
+    }
+
+    virtual std::string checkpoint_revision(const ModelInfo& info, const std::string& type) const {
+        (void)info;
+        (void)type;
+        return "";
+    }
+
+    virtual std::optional<double> streaming_memory_pool_gb(
+        const ModelInfo& info, double system_ram_gb, double device_pool_gb) const {
+        (void)info;
+        (void)system_ram_gb;
+        (void)device_pool_gb;
+        return std::nullopt;
+    }
+
     virtual DownloadPolicy plan_download(const ModelInfo& info,
                                          const BackendOpsContext& ctx) const;
 
@@ -182,6 +219,22 @@ public:
     // wrote the bytes and its own cache removal reaches them.
     virtual void remove_self_managed_model(const ModelInfo& info) const {
         (void)info;
+    }
+
+    // Files of the model read in place from a copy its owner keeps outside
+    // models_root, which a delete leaves where they are. Default: none.
+    virtual std::vector<std::string> external_copies(const ModelInfo& info,
+                                                     const std::string& models_root) const {
+        (void)info;
+        (void)models_root;
+        return {};
+    }
+
+    // Stop reading those files once the model is deleted. Default: nothing.
+    virtual void forget_external_copies(const ModelInfo& info,
+                                        const std::string& models_root) const {
+        (void)info;
+        (void)models_root;
     }
 
     // Whether the model cache must be rebuilt after this backend downloads a
@@ -241,6 +294,14 @@ public:
         return std::nullopt;
     }
 
+    // The exact version an up-to-date install of `backend` reports, for a backend
+    // whose pin in backend_versions.json names only part of its build. Default:
+    // nullopt, the pin decides and "<pin>-<suffix>" matches it.
+    virtual std::optional<std::string> expected_install_version(const std::string& backend) const {
+        (void)backend;
+        return std::nullopt;
+    }
+
     // An extra host requirement of `backend`, as the failure and its fix, or
     // nullopt when met. Default: none.
     virtual std::optional<utils::SetupFailure> check_container_host(
@@ -249,6 +310,13 @@ public:
         return std::nullopt;
     }
 };
+
+// Validate explicitly named files for backends that discover companions by
+// scanning a directory rather than accepting individual paths. Compare the
+// parent directories, not the symlink targets of cached checkpoint files.
+std::string validate_companion_directory(const ModelInfo& info,
+                                         const std::string& directory,
+                                         const std::vector<std::string>& roles);
 
 // Shared default ops instance for backends that override nothing.
 const BackendOps* default_backend_ops();

@@ -11,6 +11,73 @@ export function variantRecipe(model: ModelInfo): string {
   return String(model.recipe ?? '').trim().toLowerCase();
 }
 
+export type CompanionCheckpointField = { role: string; required: boolean; supported: boolean };
+
+// Older servers do not expose checkpoint metadata. Keep the existing form's
+// known roles in that case; an explicit empty list from a new server is final.
+const LEGACY_COMPANION_ROLES: Readonly<Record<string, readonly string[]>> = {
+  llamacpp: ['mmproj'],
+  gufo: ['mmproj'],
+  'sd-cpp': ['text_encoder', 'vae'],
+  thenoise: ['text_encoder', 'vae'],
+};
+
+function roleList(value: unknown): string[] | undefined {
+  return Array.isArray(value) && value.every(role => typeof role === 'string' && role.trim())
+    ? [...new Set(value as string[])] : undefined;
+}
+
+export function companionCheckpointFields(
+  recipe: string, capability: string, systemInfo: Record<string, unknown> | null,
+  standaloneUpscaler = false, inherited: Readonly<Record<string, string>> = {},
+): CompanionCheckpointField[] {
+  const recipes = systemInfo?.recipes as Record<string, Record<string, unknown>> | undefined;
+  const metadata = recipes?.[recipe];
+  const required = roleList(metadata?.required_checkpoints) ?? ['main'];
+  const optional = metadata?.optional_checkpoints === undefined
+    ? (Object.prototype.hasOwnProperty.call(LEGACY_COMPANION_ROLES, recipe) ? LEGACY_COMPANION_ROLES[recipe] : [])
+    : roleList(metadata.optional_checkpoints) ?? [];
+  const fields = new Map<string, CompanionCheckpointField>();
+  for (const role of [...required, ...optional]) {
+    if (role === 'main') continue;
+    const isRequired = required.includes(role);
+    const chat = capability === 'chat' || capability === 'omni';
+    if (!isRequired && (standaloneUpscaler || (role === 'mmproj' && !chat)
+      || (role === 'rulehead' && capability !== 'classification'))) continue;
+    fields.set(role, { role, required: isRequired, supported: true });
+  }
+  // Retain inherited roles even if this target recipe cannot consume them. The
+  // editor shows these values so omission is always an explicit user decision.
+  for (const [role, value] of Object.entries(inherited)) {
+    if (role !== 'main' && value.trim() && !fields.has(role)) {
+      fields.set(role, { role, required: false, supported: false });
+    }
+  }
+  return [...fields.values()];
+}
+
+export function collectCompanionCheckpoints(
+  fields: readonly CompanionCheckpointField[], draft: Readonly<Record<string, string>>,
+  formatError?: (kind: 'unsupported' | 'missing', roles: string) => string,
+): Record<string, string> {
+  const value = (role: string) => Object.prototype.hasOwnProperty.call(draft, role) ? draft[role].trim() : '';
+  const supported = new Set(fields.filter(field => field.supported).map(field => field.role));
+  // Fail closed even if a populated role is missing from the field list.
+  const unsupported = Object.keys(draft).filter(role => value(role) && !supported.has(role));
+  if (unsupported.length) {
+    const roles = unsupported.join(', ');
+    throw new Error(formatError?.('unsupported', roles) ??
+      `Selected recipe does not support checkpoint roles: ${roles}. Choose another recipe or clear those fields.`);
+  }
+  const missing = fields.filter(field => field.required && !value(field.role)).map(field => field.role);
+  if (missing.length) {
+    const roles = missing.join(', ');
+    throw new Error(formatError?.('missing', roles) ?? `Missing required checkpoint roles: ${roles}.`);
+  }
+  return Object.fromEntries(fields.filter(field => field.supported && value(field.role))
+    .map(field => [field.role, value(field.role)]));
+}
+
 // Only compare explicit, understood artifact origins. An upload or a model in
 // an extra models directory may have its own placement/ownership semantics.
 export function variantSource(model: ModelInfo): VariantSource | null {
@@ -42,6 +109,10 @@ function checkpointRoles(model: ModelInfo): Record<string, string> | null {
   return roles.main ? roles : null;
 }
 
+export function modelCompanionCheckpoints(model: ModelInfo): Record<string, string> {
+  return Object.fromEntries(Object.entries(checkpointRoles(model) ?? {}).filter(([role]) => role !== 'main'));
+}
+
 // This is an identity check, NOT a claim that two engines are compatible.
 // Quantization, all companion roles, source and capability must agree exactly.
 export function engineVariantKey(model: ModelInfo): string | null {
@@ -54,16 +125,14 @@ export function engineVariantKey(model: ModelInfo): string | null {
   return JSON.stringify([source, capability, Object.entries(roles).sort(([a], [b]) => a.localeCompare(b))]);
 }
 
-// The existing custom model form only represents these roles. Never silently
-// drop unrepresentable artifacts when opening a prefilled form.
-export function canAddEngineVariant(model: ModelInfo): boolean {
+// Only open the form when every source checkpoint can be represented. Never
+// silently drop unrepresentable artifacts on older servers.
+export function canAddEngineVariant(model: ModelInfo, systemInfo: Record<string, unknown> | null = null): boolean {
   if (!engineVariantKey(model)) return false;
   const roles = checkpointRoles(model)!;
-  const recipe = variantRecipe(model);
-  const capability = capabilityFromModelInfo(model);
-  return Object.keys(roles).every(role => role === 'main'
-    || (role === 'mmproj' && recipe === 'llamacpp' && capability === 'chat')
-    || (['text_encoder', 'vae'].includes(role) && ['sd-cpp', 'thenoise'].includes(recipe) && capability === 'image'));
+  const supported = new Set(companionCheckpointFields(variantRecipe(model), capabilityFromModelInfo(model), systemInfo)
+    .map(field => field.role));
+  return Object.keys(roles).every(role => role === 'main' || supported.has(role));
 }
 
 export type EngineVariantGroups = ReadonlyMap<string, readonly ModelInfo[]>;

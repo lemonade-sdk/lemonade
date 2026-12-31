@@ -931,7 +931,8 @@ function parseClassifier(value: unknown, index: number): RouterClassifier {
 export function parseRouterPayload(payload: unknown): RouterDraft {
   const root = isRecord(payload) ? payload : null;
   if (!root) throw new Error('Router JSON must be an object.');
-  rejectUnknownKeys(root, ['version', 'model_name', 'recipe', 'components', 'models', 'routing'], 'Router JSON');
+  rejectUnknownKeys(root, ['version', 'model_name', 'recipe', 'components', 'models', 'routing', 'do_not_upgrade'], 'Router JSON');
+  if ('do_not_upgrade' in root && typeof root.do_not_upgrade !== 'boolean') throw new Error('Router do_not_upgrade must be a boolean.');
   if (root.recipe !== ROUTER_RECIPE) throw new Error(`Expected recipe "${ROUTER_RECIPE}".`);
   if (root.version !== ROUTER_SCHEMA_VERSION) throw new Error(`Only router schema version ${ROUTER_SCHEMA_VERSION} as a string is supported.`);
   if ('model_name' in root && typeof root.model_name !== 'string') throw new Error('Router model_name must be a string.');
@@ -1016,17 +1017,60 @@ export function parseRouterPayload(payload: unknown): RouterDraft {
   return draft;
 }
 
+// Only server model objects carry `object: "model"`; collection manifest entries do not.
+function mirrorsRegisteredComponents(embedded: unknown, components: unknown[]): boolean {
+  if (!Array.isArray(embedded)) return false;
+  const declared = new Set(components.filter((name): name is string => typeof name === 'string'));
+  return embedded.every(entry => isRecord(entry)
+    && entry.object === 'model'
+    && typeof entry.id === 'string'
+    && declared.has(entry.id));
+}
+
+function policyModelReferences(routing: unknown): Set<string> {
+  const names = new Set<string>();
+  if (!isRecord(routing)) return names;
+  if (Array.isArray(routing.candidates)) {
+    routing.candidates.forEach(name => { if (typeof name === 'string') names.add(name); });
+  }
+  if (Array.isArray(routing.classifiers)) {
+    routing.classifiers.forEach(classifier => {
+      if (isRecord(classifier) && typeof classifier.model === 'string') names.add(classifier.model);
+    });
+  }
+  if (isRecord(routing.router) && typeof routing.router.model === 'string') names.add(routing.router.model);
+  return names;
+}
+
+function reconcileUnregisteredUserComponents(components: unknown[], embedded: unknown, routing: unknown): unknown[] {
+  const registered = new Set(Array.isArray(embedded)
+    ? embedded.filter(isRecord).map(entry => entry.id).filter((id): id is string => typeof id === 'string')
+    : []);
+  const referenced = policyModelReferences(routing);
+  return components.map(component => {
+    if (typeof component !== 'string' || !component.startsWith('user.') || registered.has(component)) return component;
+    const bare = component.slice('user.'.length);
+    return referenced.has(bare) && !components.includes(bare) ? bare : component;
+  });
+}
+
 export function routerDraftFromModelInfo(model: ModelInfo): RouterDraft {
   const payload: Record<string, unknown> = {
     version: (model as any).version ?? ROUTER_SCHEMA_VERSION,
     model_name: String((model as any).model_name || model.name || model.id || ''),
     recipe: String((model as any).recipe || ''),
-    components: Array.isArray((model as any).components) ? (model as any).components : [],
+    components: [],
     routing: (model as any).routing,
   };
-  // Preserve embedded component manifests for the strict round-trip guard. The editor
-  // cannot safely author them, so silently omitting this field here would let a
-  // server-loaded HF redistribution policy lose data on its next save.
-  if ('models' in (model as any)) payload.models = (model as any).models;
+  const embedded = (model as any).models;
+  if (Array.isArray((model as any).components)) {
+    payload.components = reconcileUnregisteredUserComponents((model as any).components, embedded, payload.routing);
+  }
+  // The server echoes every registered component's model object in `models`. Those
+  // definitions already live on the server, so a save that references them by name
+  // loses nothing. Anything else is kept so the strict round-trip guard still rejects it.
+  if (embedded !== undefined && !mirrorsRegisteredComponents(embedded, payload.components as unknown[])) {
+    payload.models = embedded;
+  }
   return parseRouterPayload(payload);
 }
