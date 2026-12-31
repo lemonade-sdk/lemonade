@@ -13,7 +13,9 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
 #include "lemon/backends/vllm/vllm_server.h"
+#include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
+#include "lemon/server/download_manager.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/path_utils.h"
 
@@ -41,6 +43,10 @@ void expect(bool condition, const std::string& label) {
 }  // namespace
 
 int main() {
+#ifdef __linux__
+    unsetenv("ROCR_VISIBLE_DEVICES");
+#endif
+
     expect(SystemInfo::backend_supports_arch("vllm", "rocm", "gfx942"),
            "vllm:rocm supports gfx942 (Instinct MI300X)");
     expect(SystemInfo::backend_supports_arch("vllm", "rocm", "gfx950"),
@@ -515,6 +521,164 @@ int main() {
         lemon::RuntimeConfig::set_global(nullptr);
         fs::remove_all(cache);
     }
+
+#ifdef __linux__
+    {
+        const fs::path cache = fs::temp_directory_path() / "lemonade-therock-reuse-test";
+        fs::remove_all(cache);
+        lemon::utils::set_cache_dir(cache.string());
+        lemon::SystemInfo::set_rocm_arch_override("gfx1100");
+
+        const fs::path system_rocm = cache / "system-rocm";
+        fs::create_directories(system_rocm / "lib");
+        std::ofstream(system_rocm / "lib" / "libamdhip64.so");
+        std::ofstream(system_rocm / "version") << "1.0.0";
+        setenv("ROCM_PATH", system_rocm.c_str(), 1);
+
+        const fs::path launcher = cache / "bin" / "llamacpp" / "rocm-stable" / "llama-server";
+        fs::create_directories(launcher.parent_path());
+        std::ofstream(launcher) << "launcher";
+        fs::permissions(launcher, fs::perms::owner_exec, fs::perm_options::add);
+
+        const auto versions = nlohmann::json::parse(
+            std::ifstream(lemon::utils::get_resource_path("resources/backend_versions.json")));
+        const auto version = versions["therock"]["version"].get<std::string>();
+        const auto cache_runtime = [&version](const std::string& arch) {
+            const fs::path root = BackendUtils::get_therock_install_dir(arch, version);
+            fs::create_directories(root / "lib");
+            std::ofstream(root / "version.txt") << version;
+        };
+        bool reuse_threw_config_error = false;
+        const auto reuse_error = [&](bool offline) {
+            lemon::RuntimeConfig config(nlohmann::json{
+                {"offline", offline}, {"no_fetch_executables", !offline}});
+            lemon::RuntimeConfig::set_global(&config);
+            lemon::BackendManager manager;
+            std::string message;
+            try {
+                manager.install_backend("llamacpp", "rocm-stable");
+            } catch (const lemon::ConfigurationException& error) {
+                message = error.what();
+                reuse_threw_config_error = true;
+            }
+            lemon::RuntimeConfig::set_global(nullptr);
+            return message;
+        };
+
+        cache_runtime("gfx1201");
+        const std::string missing = "TheRock runtime for gfx1100 is missing or incomplete";
+        expect(reuse_error(true).find(missing) != std::string::npos,
+               "offline reuse rejects a runtime cached only for another ISA");
+        expect(reuse_threw_config_error,
+               "a missing-runtime reuse failure is a ConfigurationException, so the Router does not evict other models");
+        expect(reuse_error(false).find(missing) != std::string::npos,
+               "download-disabled reuse rejects a runtime cached only for another ISA");
+
+        // A self-contained external backend (rocm_bin pointing at a binary that
+        // ships its own ROCm libraries) launches with its executable directory on
+        // LD_LIBRARY_PATH, so it must be reusable offline without Lemonade's managed
+        // TheRock runtime.
+        {
+            reuse_threw_config_error = false;
+            const fs::path external_dir = cache / "external-llama";
+            fs::create_directories(external_dir);
+            std::ofstream(external_dir / "llama-server") << "launcher";
+            lemon::RuntimeConfig external_config(nlohmann::json{
+                {"offline", true}, {"no_fetch_executables", false},
+                {"llamacpp", {{"rocm_bin", external_dir.string()}}}});
+            lemon::RuntimeConfig::set_global(&external_config);
+            lemon::BackendManager manager;
+            bool threw = false;
+            try {
+                manager.install_backend("llamacpp", "rocm-stable");
+            } catch (const std::exception&) {
+                threw = true;
+            }
+            lemon::RuntimeConfig::set_global(nullptr);
+            expect(!threw && !reuse_threw_config_error,
+                   "offline reuse of a self-contained external backend does not require the managed TheRock runtime");
+            fs::remove(external_dir / "llama-server");
+            fs::remove(external_dir);
+        }
+
+        cache_runtime("gfx1100");
+        expect(reuse_error(true).empty(), "offline reuse accepts the runtime for the selected ISA");
+        fs::remove_all(BackendUtils::get_therock_install_dir("gfx1100", version));
+        std::ofstream(system_rocm / "version") << version;
+        expect(reuse_error(true).empty(), "offline reuse accepts a compatible system ROCm runtime");
+
+        unsetenv("ROCM_PATH");
+        lemon::SystemInfo::set_rocm_arch_override("");
+        fs::remove_all(cache);
+    }
+
+    // Delegation coverage for the ConfigurationException worker boundary: the
+    // normal server path attaches a DownloadManager, and install_backend() without
+    // a progress callback delegates to run_tracked() on a worker thread. The
+    // thread-local arch override is not visible there, so the guard's arch comes
+    // from the process-global cache - this only runs on a host with a resolvable
+    // ROCm arch and skips elsewhere (the worker-boundary logic itself is covered
+    // portably in test_download_wait).
+    {
+        const std::string host_arch = SystemInfo::get_rocm_arch();
+        if (host_arch.empty()) {
+            std::cout << "SKIP: no supported AMD GPU on this host; the tracked-install "
+                         "coverage needs a resolvable ROCm arch" << std::endl;
+        } else {
+            const fs::path cache = fs::temp_directory_path() / "lemonade-therock-delegation-test";
+            fs::remove_all(cache);
+            lemon::utils::set_cache_dir(cache.string());
+
+            // A mismatched system ROCm keeps will_install_therock() true on any host.
+            const fs::path system_rocm = cache / "system-rocm";
+            fs::create_directories(system_rocm / "lib");
+            std::ofstream(system_rocm / "lib" / "libamdhip64.so");
+            std::ofstream(system_rocm / "version") << "1.0.0";
+            setenv("ROCM_PATH", system_rocm.c_str(), 1);
+
+            const fs::path launcher = cache / "bin" / "llamacpp" / "rocm-stable" / "llama-server";
+            fs::create_directories(launcher.parent_path());
+            std::ofstream(launcher) << "launcher";
+            fs::permissions(launcher, fs::perms::owner_exec, fs::perm_options::add);
+
+            lemon::RuntimeConfig config(nlohmann::json{
+                {"offline", true}, {"no_fetch_executables", false}});
+            lemon::RuntimeConfig::set_global(&config);
+            lemon::DownloadManager downloads;
+            lemon::BackendManager manager;
+            manager.set_download_manager(&downloads);
+
+            bool caught_config = false;
+            std::string message;
+            try {
+                manager.install_backend("llamacpp", "rocm-stable");
+            } catch (const lemon::ConfigurationException& error) {
+                caught_config = true;
+                message = error.what();
+            } catch (const std::exception& error) {
+                message = error.what();
+            }
+            lemon::RuntimeConfig::set_global(nullptr);
+
+            expect(caught_config,
+                   "a tracked install rethrows the typed ConfigurationException, so the Router does not evict other models");
+            expect(message.find("TheRock runtime for") != std::string::npos &&
+                       message.find("is missing or incomplete") != std::string::npos,
+                   "the tracked-install error keeps the missing-runtime diagnostic");
+
+            bool job_error = false;
+            for (const auto& job : downloads.list()) {
+                if (job["id"] == "backend:llamacpp:rocm-stable") {
+                    job_error = job.value("status", "") == "error";
+                }
+            }
+            expect(job_error, "the tracked install job is left in the error state");
+
+            unsetenv("ROCM_PATH");
+            fs::remove_all(cache);
+        }
+    }
+#endif
 
     if (failures != 0) {
         std::cout << failures << " assertion(s) failed" << std::endl;

@@ -147,6 +147,7 @@ public:
     // Picks the ROCm compute target from an "amd_gpu" device array: a discrete GPU wins
     // over an integrated one on a hybrid host (e.g. Strix Halo APU + MI300X dGPU).
     static std::string select_rocm_arch(const json& amd_gpu_devices);
+    static std::vector<std::string> get_rocr_visible_archs();
 
     // Collapse a concrete ROCm ISA (e.g. gfx1201) to the family target name the
     // GitHub release repos publish their assets under (e.g. gfx120X), per the

@@ -369,6 +369,25 @@ void LlamaCppServer::load(const std::string& model_name,
             "Load it on a llamacpp backend that runs on the host.");
     }
 
+#ifdef __linux__
+    const std::string effective_device = llamacpp_device.empty()
+        ? utils::get_environment_variable_utf8("LLAMA_ARG_DEVICE") : llamacpp_device;
+    if (!container && llamacpp_backend == "rocm-stable" && effective_device != "none") {
+        const auto visible_archs = SystemInfo::get_rocr_visible_archs();
+        if (visible_archs.size() > 1) {
+            const auto family = SystemInfo::rocm_asset_family(visible_archs.front());
+            if (std::any_of(visible_archs.begin() + 1, visible_archs.end(), [&family](const auto& arch) {
+                    return SystemInfo::rocm_asset_family(arch) != family;
+                })) {
+                throw ConfigurationException(
+                    "llama.cpp ROCm stable cannot use one runtime across the GPU architectures in "
+                    "ROCR_VISIBLE_DEVICES. Restrict ROCR_VISIBLE_DEVICES to GPUs from one ROCm "
+                    "asset family before selecting a llama.cpp device.");
+            }
+        }
+    }
+#endif
+
     // Install llama-server if needed (use per-model backend)
     backend_manager_->install_backend(llamacpp::spec()->recipe, llamacpp_backend);
 

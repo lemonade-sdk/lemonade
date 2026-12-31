@@ -71,6 +71,10 @@ private:
         std::string status;
         std::string cancel_action;
         std::string error;
+        // Set when the worker failed with a ConfigurationException. The message
+        // alone would make run_tracked() rethrow a plain std::runtime_error, and
+        // the Router would treat the failure as retryable and evict resident models.
+        bool configuration_error = false;
         nlohmann::json progress;
         uint64_t completed_files_bytes = 0;
         uint64_t current_file_bytes_total = 0;
