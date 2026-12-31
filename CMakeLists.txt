@@ -2587,6 +2587,19 @@ if(BUILD_TESTING AND EXISTS "${_BENCH_CONTEXT_TEST_SRC}")
     add_cpp_ci_test(BenchContextTest CI ON COMMAND test_bench_context)
 endif()
 
+# Chat REPL per-turn performance stats (pure logic; no server or model required).
+set(_CHAT_STATS_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_chat_stats.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_CHAT_STATS_TEST_SRC}")
+    add_executable(test_chat_stats ${_CHAT_STATS_TEST_SRC})
+    target_include_directories(test_chat_stats PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    target_link_libraries(test_chat_stats PRIVATE nlohmann_json::nlohmann_json)
+    add_cpp_ci_test(ChatStatsTest CI ON COMMAND test_chat_stats)
+endif()
+
 set(_BENCH_STREAM_TIMING_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_bench_stream_timing.cpp")
 if(BUILD_TESTING AND EXISTS "${_BENCH_STREAM_TIMING_TEST_SRC}")
     add_executable(test_bench_stream_timing ${_BENCH_STREAM_TIMING_TEST_SRC})
