@@ -276,6 +276,7 @@ ContainerHost ContainerHost::real() {
 #else
     host.gpu_devices_accessible = account_opens_gpu_devices;
     host.account = process_account;
+    host.uid = []() { return ::geteuid(); };
     host.device_group_ids = host_device_group_ids;
 #endif
     host.env = [](const std::string& name) {
@@ -408,9 +409,14 @@ bool ContainerManager::expect_rootless() const {
 bool ContainerManager::own_podman_socket() const {
     // A socket in the account's own runtime directory is its podman.socket,
     // which runs rootless Podman outside lemond's sandbox.
+    const std::string container_host = host_.env("CONTAINER_HOST");
     const std::string runtime_dir = host_.env("XDG_RUNTIME_DIR");
-    return !runtime_dir.empty() &&
-           host_.env("CONTAINER_HOST").rfind("unix://" + runtime_dir + "/", 0) == 0;
+    if (!runtime_dir.empty()) {
+        return container_host.rfind("unix://" + runtime_dir + "/", 0) == 0;
+    }
+    if (!host_.uid) return false;
+    const std::string own_runtime_dir = "/run/user/" + std::to_string(host_.uid());
+    return container_host.rfind("unix://" + own_runtime_dir + "/", 0) == 0;
 }
 
 bool ContainerManager::local_podman_account() const {

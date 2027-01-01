@@ -115,7 +115,7 @@ class ContainerSmokeTest(unittest.TestCase):
         else:
             options = tool("info", "--format", "{{.SecurityOptions}}").stdout
             rootless = str("rootless" in options)
-        self.assertEqual(rootless.strip().lower(), str(args.mode == "rootless").lower())
+        self.assertEqual(rootless.strip().lower(), str(args.mode != "rootful").lower())
 
     def test_02_install(self):
         self.cli("backends", "install", args.backend, "--force")
@@ -238,7 +238,9 @@ def main():
         help="Container backend as recipe:backend, e.g. llamacpp:nathanw",
     )
     parser.add_argument("--tool", required=True, choices=["podman", "docker"])
-    parser.add_argument("--mode", required=True, choices=["rootless", "rootful"])
+    parser.add_argument(
+        "--mode", required=True, choices=["rootless", "rootful", "remote-rootless"]
+    )
     args = parser.parse_args()
 
     suite = unittest.TestLoader().loadTestsFromTestCase(ContainerSmokeTest)

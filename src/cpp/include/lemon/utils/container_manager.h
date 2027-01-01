@@ -90,6 +90,8 @@ struct ContainerHost {
         device_group_ids;
     // The name of the account this process runs as, or "" when it is unknown.
     std::function<std::string()> account;
+    // The numeric user ID used to locate the account's own runtime directory.
+    std::function<unsigned int()> uid;
     // The environment variable's value, or "" when it is unset.
     std::function<std::string(const std::string& name)> env;
     std::function<bool()> is_root;

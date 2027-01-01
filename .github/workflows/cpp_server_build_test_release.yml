@@ -1931,6 +1931,7 @@ jobs:
           - {tool: podman, mode: rootless, podman_host: 127.0.0.2}
           - {tool: podman, mode: rootful, podman_host: ""}
           - {tool: docker, mode: rootful, podman_host: ""}
+          - {tool: podman, mode: remote-rootless, podman_host: ""}
     env:
       LEMONADE_CI_MODE: "True"
       HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
@@ -1973,6 +1974,12 @@ jobs:
           case "${{ matrix.tool }}-${{ matrix.mode }}" in
             podman-rootless)
               sudo usermod -aG render "$USER"
+              ;;
+            podman-remote-rootless)
+              sudo usermod -aG render "$USER"
+              systemctl --user start podman.socket
+              echo "CONTAINER_HOST=unix:///run/user/$(id -u)/podman/podman.sock" >> "$GITHUB_ENV"
+              echo "XDG_RUNTIME_DIR=/run/lemonade" >> "$GITHUB_ENV"
               ;;
             podman-rootful)
               sudo systemctl start podman.socket

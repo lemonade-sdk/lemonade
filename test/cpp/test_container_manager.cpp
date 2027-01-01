@@ -65,6 +65,7 @@ struct FakeHost {
     // The groups owning the device nodes a run passes in.
     std::vector<std::string> device_gids = {"990"};
     std::string account = "alice";
+    unsigned int uid = 1000;
     std::map<std::string, std::string> subids;  // getsubids arguments -> output
     // `docker info`'s exit code and its OperatingSystem|SecurityOptions answer.
     int docker_info_exit = 0;
@@ -94,6 +95,7 @@ struct FakeHost {
         h.on_path = [this](const std::string& name) { return tools.count(name) > 0; };
         h.gpu_devices_accessible = [this]() { return gpu_access; };
         h.account = [this]() { return account; };
+        h.uid = [this]() { return uid; };
         h.device_group_ids = [this](const std::vector<std::string>&) { return device_gids; };
         h.env = [this](const std::string& name) {
             const auto it = env.find(name);
@@ -343,6 +345,23 @@ void test_tool_choice_and_setup() {
           unreachable && unreachable->id == "podman_info" &&
               lemon::utils::SetupReport{{*unreachable}}.action() ==
                   "systemctl --user enable --now podman.socket");
+
+    FakeHost own_without_xdg = broken;
+    own_without_xdg.env = {{"CONTAINER_HOST", "unix:///run/user/1000/podman/podman.sock"}};
+    const auto own_without_xdg_failure =
+        ContainerManager(own_without_xdg.host()).check_podman();
+    check("an own socket is recognized when XDG_RUNTIME_DIR is unset",
+          own_without_xdg_failure && own_without_xdg_failure->id == "podman_info" &&
+              lemon::utils::SetupReport{{*own_without_xdg_failure}}.action() ==
+                  "systemctl --user enable --now podman.socket");
+
+    FakeHost foreign_socket = own_without_xdg;
+    foreign_socket.uid = 1001;
+    const auto foreign_failure = ContainerManager(foreign_socket.host()).check_podman();
+    check("another account's socket remains remote",
+          foreign_failure && foreign_failure->id == "podman_info" &&
+              lemon::utils::SetupReport{{*foreign_failure}}.action().find(
+                  "with CONTAINER_HOST=") != std::string::npos);
 
     FakeHost elsewhere = broken;
     elsewhere.env = {{"CONTAINER_HOST", "unix:///run/podman-lemonade.sock"}};
@@ -614,6 +633,15 @@ void test_remote_podman_client() {
           selinux_command.find("--security-opt label=disable") != std::string::npos &&
               selinux_command.find(":ro,z") == std::string::npos &&
               selinux_command.find(":ro --env") != std::string::npos);
+
+    FakeHost own_mount = selinux_remote;
+    own_mount.env["CONTAINER_HOST"] = "unix:///run/user/1000/podman/podman.sock";
+    own_mount.env.erase("XDG_RUNTIME_DIR");
+    const std::string own_command =
+        join(ContainerManager(own_mount.host()).run_command(example_spec()));
+    check("own socket without XDG keeps SELinux mount labels",
+          own_command.find("--security-opt label=disable") == std::string::npos &&
+              own_command.find(":ro,z") != std::string::npos);
 
     FakeHost unreachable = remote;
     unreachable.podman_info_exit = 125;
