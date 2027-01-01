@@ -339,6 +339,11 @@ to the container's `extra_hosts`. Lemonade resolves that name to the host gatewa
 publishes rootless backend ports on that address instead of `127.0.0.1`. Model files
 must also have identical absolute paths on the host and in the Lemonade container.
 
+> **Network exposure:** Publishing on a non-loopback `LEMONADE_PODMAN_HOST` can expose
+> backend endpoints directly, bypassing Lemonade's API-key boundary. Use only on trusted
+> networks with appropriate firewall controls, or explicitly accept this exposure before
+> merging.
+
 > **Security note:** Access to the Podman socket permits arbitrary container
 > operations as the host user, even when mounted read-only. Only grant it to a
 > trusted Lemonade container; never expose the socket over unauthenticated TCP.
