@@ -603,6 +603,9 @@ std::vector<std::string> ContainerManager::run_command(const ContainerRunSpec& s
         throw std::runtime_error("Neither podman nor docker is on PATH");
     }
     const bool rootless = rootless_podman();
+    const bool remote_rootless = rootless && !host_.env("CONTAINER_HOST").empty() &&
+                                 !own_podman_socket();
+    const bool disable_selinux_label = remote_rootless && !spec.mounts.empty();
 
     std::vector<std::string> argv = {
         tool_name(*chosen), "run", "--rm", "--init", "--name", spec.name,
@@ -616,6 +619,10 @@ std::vector<std::string> ContainerManager::run_command(const ContainerRunSpec& s
         "--pull=never",
         "--network=" + spec.network,
     };
+    if (disable_selinux_label) {
+        argv.push_back("--security-opt");
+        argv.push_back("label=disable");
+    }
 
     for (const auto& device : spec.devices) {
         argv.push_back("--device");
@@ -653,6 +660,7 @@ std::vector<std::string> ContainerManager::run_command(const ContainerRunSpec& s
         argv.push_back("--cap-add");
         argv.push_back(capability);
     }
+    const std::string mount_options = remote_rootless ? ":ro" : ":ro,z";
     for (const auto& mount : spec.mounts) {
         // -v splits its argument on ':'.
         if (mount.source.find(':') != std::string::npos) {
@@ -660,7 +668,7 @@ std::vector<std::string> ContainerManager::run_command(const ContainerRunSpec& s
                                      " into a container: its path contains ':'");
         }
         argv.push_back("-v");
-        argv.push_back(mount.source + ":" + mount.destination + ":ro,z");
+        argv.push_back(mount.source + ":" + mount.destination + mount_options);
     }
     argv.push_back("--env");
     argv.push_back("HOME=/tmp");

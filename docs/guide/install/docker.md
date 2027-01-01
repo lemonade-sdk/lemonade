@@ -346,6 +346,10 @@ must also have identical absolute paths on the host and in the Lemonade containe
 > networks with appropriate firewall controls, or explicitly accept these risks before
 > deploying.
 
+For remote rootless Podman, model mounts use `:ro` without `:z`/`:Z`, and backend
+containers use `label=disable` so host-owned or unlabeled model files remain readable.
+This weakens SELinux isolation for those backend containers.
+
 > **Security note:** Access to the Podman socket permits arbitrary container
 > operations as the host user, even when mounted read-only. Only grant it to a
 > trusted Lemonade container; never expose the socket over unauthenticated TCP.

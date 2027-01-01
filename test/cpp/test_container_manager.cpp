@@ -606,6 +606,15 @@ void test_remote_podman_client() {
     check("host port probe tracks non-default loopback listeners", detected && released);
 #endif
 
+    FakeHost selinux_remote = remote;
+    selinux_remote.files["/sys/fs/selinux/enforce"] = "0";
+    const std::string selinux_command =
+        join(ContainerManager(selinux_remote.host()).run_command(example_spec()));
+    check("remote rootless Podman disables label separation for host model mounts",
+          selinux_command.find("--security-opt label=disable") != std::string::npos &&
+              selinux_command.find(":ro,z") == std::string::npos &&
+              selinux_command.find(":ro --env") != std::string::npos);
+
     FakeHost unreachable = remote;
     unreachable.podman_info_exit = 125;
     const auto failure = ContainerManager(unreachable.host()).check_podman();
