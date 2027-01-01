@@ -42,19 +42,18 @@ function positiveNumber(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-/** Gufo reports prefill duration as TTFT and cached tokens separately. */
-export function completedPromptTps(stats: StatsData | null): number {
-  if (!stats || !(stats.time_to_first_token > 0)) return 0;
-  const prompt = positiveNumber(stats.prompt_tokens);
-  const cached = total(stats.cache_tokens);
-  const processed = prompt > 0 && cached !== null
-    ? Math.max(0, prompt - cached)
-    : positiveNumber(stats.input_tokens);
-  return processed > 0 ? processed / stats.time_to_first_token : 0;
-}
-
-function total(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+/**
+ * Prefer backend-owned slot timing. Gufo exposes prefill work as flat
+ * `n_prompt_tokens_processed` and `prompt_ms`; its `prompt_ms` is native
+ * prefill duration, not streamed TTFT, so queueing and model-loading delays
+ * cannot inflate this rate.
+ */
+export function slotPromptTps(slot: SlotData): number {
+  const reported = slot.timings?.prompt_per_second;
+  if (typeof reported === 'number' && Number.isFinite(reported) && reported > 0) return reported;
+  const processed = positiveNumber(slot.n_prompt_tokens_processed);
+  const promptMs = positiveNumber(slot.prompt_ms);
+  return processed > 0 && promptMs > 0 ? processed * 1000 / promptMs : 0;
 }
 
 /**

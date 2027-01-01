@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import api, { HealthData, StatsData, SystemStatsData, SlotData, LoadedModel, LogStreamHandle, friendlyErrorMessage } from '../api';
-import { completedPromptTps, decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, sampledSlotTps, selectGenerationTps } from '../features/monitor/throughput';
+import { decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, sampledSlotTps, selectGenerationTps, slotPromptTps } from '../features/monitor/throughput';
 
 /* ── History ring buffer ───────────────────────────────────── */
 
@@ -229,7 +229,7 @@ export function useMonitorData(isActive = true): MonitorData {
       // still cover prefill tokens, but they are not current prompt throughput.
       if (currDecoded > 0) slotPpTps = 0;
 
-      const backendPromptTps = s.timings?.prompt_per_second ?? 0;
+      const backendPromptTps = slotPromptTps(s);
       if (slotPpTps < 0.05 && slotActive && currDecoded === 0 && backendPromptTps > 0) {
         slotPpTps = backendPromptTps;
       }
@@ -362,13 +362,7 @@ export function useMonitorData(isActive = true): MonitorData {
       } else {
         tgt.tps = smoothTarget(tgt.tps, totalTps);
       }
-      const completedPP = activeModel?.recipe === 'gufo' && newCompletion
-        ? completedPromptTps(st)
-        : 0;
-      tgt.ppTps = aggPromptTps > 0 ? aggPromptTps : completedPP;
-      if (tgt.ppTps > countersRef.current.peakPromptTps) {
-        countersRef.current.peakPromptTps = tgt.ppTps;
-      }
+      tgt.ppTps = aggPromptTps;
       tgt.cpu = ss?.cpu_percent ?? null;
       tgt.ram = ss?.memory_gb ?? null;
       tgt.gpu = ss?.gpu_percent ?? null;

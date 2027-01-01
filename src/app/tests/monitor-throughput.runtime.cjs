@@ -19,7 +19,7 @@ assert.deepEqual(
 const exported = {};
 Function('exports', 'require', compiled.outputText)(exported, require);
 const {
-  completedPromptTps, decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, percentDigits, sampledSlotTps, selectGenerationTps,
+  decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, percentDigits, sampledSlotTps, selectGenerationTps, slotPromptTps,
 } = exported;
 
 // Older schemas, then the current one that only reports n_prompt_tokens.
@@ -127,17 +127,24 @@ assert.match(hookSource, /if \(currDecoded > 0\) slotPpTps = 0;/,
 assert.match(hookSource, /aI\.ppTps = aTarget\.ppTps/,
   'prompt samples should not exhibit an exponential release tail');
 
-assert.equal(completedPromptTps({
-  prompt_tokens: 1000, cache_tokens: 200, time_to_first_token: 0.4,
-}), 2000, 'completed Gufo prefill must exclude cached tokens');
-assert.equal(completedPromptTps({
-  prompt_tokens: 1000, cache_tokens: 200, time_to_first_token: 0,
-}), 0, 'completed prefill without a duration must not invent a rate');
-assert.equal(completedPromptTps({
-  input_tokens: 50, time_to_first_token: 0.5,
-}), 100, 'input tokens are a fallback when total prompt tokens are unavailable');
-assert.equal(completedPromptTps({
-  prompt_tokens: 1000, input_tokens: 50, time_to_first_token: 0.5,
-}), 100, 'an unknown cache count must not be treated as zero');
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: 800, prompt_ms: 400,
+}), 2000, 'Gufo native prefill timing must use processed tokens and prompt_ms');
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: 800, prompt_ms: 0,
+}), 0, 'missing native prefill duration must not invent a rate');
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: 800,
+}), 0, 'missing native prefill duration must not fall back to streamed TTFT');
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: 800, prompt_ms: 400,
+  timings: { prompt_per_second: 125 },
+}), 125, 'an explicit backend rate takes precedence');
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: -1, prompt_ms: 400,
+}), 0, 'invalid processed counts must not produce a rate');
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: 800, prompt_ms: Infinity,
+}), 0, 'invalid native durations must not produce a rate');
 
 console.log('Monitor throughput regression checks passed.');

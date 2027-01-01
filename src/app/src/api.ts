@@ -518,7 +518,6 @@ export interface StatsData {
   time_to_first_token: number;
   tokens_per_second: number;
   request_count_total?: number;
-  cache_tokens?: number;
   decode_token_times: number[];
   prompt_tokens: number;
   live?: {
@@ -595,6 +594,7 @@ export interface SlotData {
   top_p: number;
   cache_tokens?: number[] | number;
   n_cache_tokens?: number;
+  prompt_ms?: number;
   timings?: SlotTimings;
   prompt: string;
   truncated: boolean;
