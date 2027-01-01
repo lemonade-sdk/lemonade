@@ -13,19 +13,6 @@ catch (_) {
   try { ts = require('typescript'); } catch (_2) { ts = null; }
 }
 
-if (!ts) {
-  if (require.main === module) {
-    throw new Error("typescript not installed - run 'npm ci' in src/app first");
-  }
-  module.exports = {
-    tests: [{
-      name: 'Monitor polling rejects stale snapshots',
-      run: () => ({ skip: true, reason: "typescript not installed - run 'npm ci' in src/app first" }),
-    }],
-  };
-  return;
-}
-
 const model = (recipe = 'flm') => ({
   model_name: 'test-model',
   recipe,
@@ -202,10 +189,10 @@ function createMonitorHarness({
     }).outputText;
     module._compile(compiled, filename);
   };
-  Module._load = function loadWithMonitorStubs(request, parent) {
+  Module._load = function loadWithMonitorStubs(request, parent, ...args) {
     if (request === 'react') return fakeReact;
     if (request === '../api' && parent?.filename === hookPath) return apiModule;
-    return originalModuleLoad.apply(this, arguments);
+    return originalModuleLoad.apply(this, [request, parent, ...args]);
   };
   global.setInterval = (callback, interval) => {
     const timer = { callback, interval, active: true };
@@ -517,16 +504,28 @@ for (const test of tests) {
   };
 }
 
-module.exports = { tests };
+if (!ts) {
+  if (require.main === module) {
+    throw new Error("typescript not installed - run 'npm ci' in src/app first");
+  }
+  module.exports = {
+    tests: [{
+      name: 'Monitor polling rejects stale snapshots',
+      run: () => ({ skip: true, reason: "typescript not installed - run 'npm ci' in src/app first" }),
+    }],
+  };
+} else {
+  module.exports = { tests };
 
-if (require.main === module) {
-  (async () => {
-    for (const test of tests) {
-      await test.run();
-      console.log(`PASS ${test.name}`);
-    }
-  })().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  });
+  if (require.main === module) {
+    (async () => {
+      for (const test of tests) {
+        await test.run();
+        console.log(`PASS ${test.name}`);
+      }
+    })().catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    });
+  }
 }
