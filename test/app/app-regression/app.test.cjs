@@ -210,7 +210,7 @@ const tests = [
       const source = normalizeWhitespace(readSource(CHAT_VIEW));
       assertMatches(
         source,
-        /handleDeleteConversation = useCallback[\s\S]{0,400}?setFallbackModelOverride\(prev => releaseConversationModel\(prev, wasActive\)\)/,
+        /handleDeleteConversation = useCallback(?:(?!\}, \[).)*?const wasActive = activeId === id; if \(wasActive\) setActiveId\(null\); setFallbackModelOverride\(prev => releaseConversationModel\(prev, wasActive\)\)/,
         'Deleting a conversation must release the override for the active conversation only.',
       );
       assertMatches(
