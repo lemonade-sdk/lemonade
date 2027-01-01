@@ -367,6 +367,19 @@ json GufoServer::reranking(const json& request) {
     return forward_request("/v1/rerank", with_served_model_name(request));
 }
 
+json GufoServer::get_slots() {
+    if (reranker_) {
+        return ErrorResponse::from_exception(
+            UnsupportedOperationException("Slots", "gufo reranking"));
+    }
+    return forward_get_request("/slots");
+}
+
+json GufoServer::slots_action(int, const std::string&, const json&) {
+    return ErrorResponse::from_exception(
+        UnsupportedOperationException("Slot actions", "gufo"));
+}
+
 namespace gufo {
 
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {

@@ -518,6 +518,7 @@ export interface StatsData {
   time_to_first_token: number;
   tokens_per_second: number;
   request_count_total?: number;
+  cache_tokens?: number;
   decode_token_times: number[];
   prompt_tokens: number;
   live?: {

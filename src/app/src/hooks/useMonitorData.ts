@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import api, { HealthData, StatsData, SystemStatsData, SlotData, LoadedModel, LogStreamHandle, friendlyErrorMessage } from '../api';
-import { decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, sampledSlotTps, selectGenerationTps } from '../features/monitor/throughput';
+import { completedPromptTps, decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, sampledSlotTps, selectGenerationTps } from '../features/monitor/throughput';
 
 /* ── History ring buffer ───────────────────────────────────── */
 
@@ -270,14 +270,14 @@ export function useMonitorData(isActive = true): MonitorData {
       // active model. Gate the request on the active health entry rather than
       // merely on stale/all-model metadata that can briefly outlive an unload.
       const supportsSlots = Boolean(
-        activeModel && (activeModel.recipe === 'llamacpp' || activeModel.recipe === 'vllm' || activeModel.recipe === 'strata'),
+        activeModel && (activeModel.recipe === 'llamacpp' || activeModel.recipe === 'vllm' || activeModel.recipe === 'strata' || activeModel.recipe === 'gufo'),
       );
       let nextSlotsUnsupported = Boolean(activeModel);
       let nextSlotStatus = '';
       if (activeModel && !supportsSlots) {
-        nextSlotStatus = 'Current backend does not expose llama.cpp/vLLM slot telemetry.';
+        nextSlotStatus = 'Current backend does not expose llama.cpp/vLLM/Strata/Gufo slot telemetry.';
       } else if (!activeModel) {
-        nextSlotStatus = 'Load a llama.cpp, vLLM or Strata chat model to see slot telemetry.';
+        nextSlotStatus = 'Load a llama.cpp, vLLM, Strata or Gufo chat model to see slot telemetry.';
       }
       if (supportsSlots) {
         const slotsAbortController = new AbortController();
@@ -362,7 +362,13 @@ export function useMonitorData(isActive = true): MonitorData {
       } else {
         tgt.tps = smoothTarget(tgt.tps, totalTps);
       }
-      tgt.ppTps = aggPromptTps;
+      const completedPP = activeModel?.recipe === 'gufo' && newCompletion
+        ? completedPromptTps(st)
+        : 0;
+      tgt.ppTps = aggPromptTps > 0 ? aggPromptTps : completedPP;
+      if (tgt.ppTps > countersRef.current.peakPromptTps) {
+        countersRef.current.peakPromptTps = tgt.ppTps;
+      }
       tgt.cpu = ss?.cpu_percent ?? null;
       tgt.ram = ss?.memory_gb ?? null;
       tgt.gpu = ss?.gpu_percent ?? null;

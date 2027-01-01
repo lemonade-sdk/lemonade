@@ -19,7 +19,7 @@ assert.deepEqual(
 const exported = {};
 Function('exports', 'require', compiled.outputText)(exported, require);
 const {
-  decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, percentDigits, sampledSlotTps, selectGenerationTps,
+  completedPromptTps, decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, percentDigits, sampledSlotTps, selectGenerationTps,
 } = exported;
 
 // Older schemas, then the current one that only reports n_prompt_tokens.
@@ -109,7 +109,7 @@ const hookSource = fs.readFileSync(path.resolve(__dirname, '../src/hooks/useMoni
 const slotsGate = hookSource.match(/const supportsSlots = (Boolean\([\s\S]*?\n\s*\));/);
 assert.ok(slotsGate, 'monitor slot capability gate must be present');
 const supportsSlots = new Function('activeModel', `return ${slotsGate[1]};`);
-for (const recipe of ['llamacpp', 'vllm', 'strata']) {
+for (const recipe of ['llamacpp', 'vllm', 'strata', 'gufo']) {
   assert.equal(supportsSlots({ recipe }), true, `${recipe} must poll slots`);
 }
 for (const model of [undefined, null, { recipe: 'flm' }, { recipe: 'whispercpp' }]) {
@@ -126,5 +126,18 @@ assert.match(hookSource, /if \(currDecoded > 0\) slotPpTps = 0;/,
   'prefill should stop when decoding starts');
 assert.match(hookSource, /aI\.ppTps = aTarget\.ppTps/,
   'prompt samples should not exhibit an exponential release tail');
+
+assert.equal(completedPromptTps({
+  prompt_tokens: 1000, cache_tokens: 200, time_to_first_token: 0.4,
+}), 2000, 'completed Gufo prefill must exclude cached tokens');
+assert.equal(completedPromptTps({
+  prompt_tokens: 1000, cache_tokens: 200, time_to_first_token: 0,
+}), 0, 'completed prefill without a duration must not invent a rate');
+assert.equal(completedPromptTps({
+  input_tokens: 50, time_to_first_token: 0.5,
+}), 100, 'input tokens are a fallback when total prompt tokens are unavailable');
+assert.equal(completedPromptTps({
+  prompt_tokens: 1000, input_tokens: 50, time_to_first_token: 0.5,
+}), 100, 'an unknown cache count must not be treated as zero');
 
 console.log('Monitor throughput regression checks passed.');

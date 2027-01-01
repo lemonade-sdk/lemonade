@@ -42,6 +42,21 @@ function positiveNumber(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+/** Gufo reports prefill duration as TTFT and cached tokens separately. */
+export function completedPromptTps(stats: StatsData | null): number {
+  if (!stats || !(stats.time_to_first_token > 0)) return 0;
+  const prompt = positiveNumber(stats.prompt_tokens);
+  const cached = total(stats.cache_tokens);
+  const processed = prompt > 0 && cached !== null
+    ? Math.max(0, prompt - cached)
+    : positiveNumber(stats.input_tokens);
+  return processed > 0 ? processed / stats.time_to_first_token : 0;
+}
+
+function total(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 /**
  * Prefer exact slot counter deltas. They may be unavailable when a request
  * finishes between 2-second polls, so use server live telemetry in that case.
