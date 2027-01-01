@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import api, { HealthData, StatsData, SystemStatsData, SlotData, LoadedModel, LogStreamHandle, friendlyErrorMessage } from '../api';
-import { decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, sampledSlotTps, selectGenerationTps, slotPromptTps } from '../features/monitor/throughput';
+import { decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, sampledSlotTps, selectGenerationTps, slotPromptTps, slotRequestId } from '../features/monitor/throughput';
 
 /* ── History ring buffer ───────────────────────────────────── */
 
@@ -40,7 +40,7 @@ export interface SessionCounters {
   peakTps: number;
   peakPromptTps: number;
   sessionStart: number;
-  prevSlotTokens: Map<number, { decoded: number; prompted: number; ts: number }>;
+  prevSlotTokens: Map<number, { decoded: number; prompted: number; ts: number; requestId: number | null }>;
 }
 
 function initCounters(): SessionCounters {
@@ -194,13 +194,18 @@ export function useMonitorData(isActive = true): MonitorData {
     for (const s of slotData) {
       const currDecoded = decodedTokensInSlot(s);
       const currPrompted = s.n_prompt_tokens_processed || 0;
+      const requestId = slotRequestId(s);
       const prev = c.prevSlotTokens.get(s.id);
+      const requestChanged = Boolean(prev && prev.requestId !== requestId);
 
-      c.prevSlotTokens.set(s.id, { decoded: currDecoded, prompted: currPrompted, ts: now });
+      c.prevSlotTokens.set(s.id, { decoded: currDecoded, prompted: currPrompted, ts: now, requestId });
 
       const winMap = slotWindowRef.current;
       let samples = winMap.get(s.id) || [];
-      if (prev && currDecoded < prev.decoded) samples = [];
+      if (prev && (requestChanged || currDecoded < prev.decoded)) {
+        samples = [];
+        interpSlotRef.current.delete(s.id);
+      }
       samples.push({ ts: now, decoded: currDecoded, prompted: currPrompted });
       samples = samples.filter(p => p.ts >= cutoff);
       winMap.set(s.id, samples);

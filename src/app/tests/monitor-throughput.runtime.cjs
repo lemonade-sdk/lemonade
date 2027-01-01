@@ -19,7 +19,7 @@ assert.deepEqual(
 const exported = {};
 Function('exports', 'require', compiled.outputText)(exported, require);
 const {
-  decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, percentDigits, sampledSlotTps, selectGenerationTps, slotPromptTps,
+  decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, percentDigits, sampledSlotTps, selectGenerationTps, slotPromptTps, slotRequestId,
 } = exported;
 
 // Older schemas, then the current one that only reports n_prompt_tokens.
@@ -42,6 +42,11 @@ assert.equal(decodedTokensInSlot({ next_token: { n_decoded: 23 } }), 23);
 assert.equal(decodedTokensInSlot({ next_token: [{ n_decoded: 31 }] }), 31);
 assert.equal(decodedTokensInSlot({ next_token: [] }), 0);
 assert.equal(decodedTokensInSlot({ n_decoded: -2 }), 0);
+
+assert.equal(slotRequestId({ id_task: 7, task_id: 7 }), 7);
+assert.equal(slotRequestId({ task_id: 8 }), 8);
+assert.equal(slotRequestId({ id_task: Number.NaN, task_id: 9 }), 9);
+assert.equal(slotRequestId({}), null);
 
 const activeStats = {
   live: { active_requests: 1, estimated_tokens_per_second: 47 },

@@ -581,6 +581,8 @@ export interface JobRecord {
 
 export interface SlotData {
   id: number;
+  id_task?: number;
+  task_id?: number;
   n_ctx: number;
   n_decoded?: number;
   next_token?: { n_decoded?: number } | Array<{ n_decoded?: number }>;

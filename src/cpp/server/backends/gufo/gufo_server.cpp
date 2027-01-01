@@ -10,6 +10,7 @@
 #include "lemon/backends/llamacpp/llamacpp_server.h"
 #include "lemon/gguf_reader.h"
 #include "lemon/backends/gufo/reasoning_efforts.h"
+#include "lemon/backends/gufo/slot_cache.h"
 #include "lemon/gguf_shard_utils.h"
 #include "lemon/model_manager.h"
 #include "lemon/model_types.h"
@@ -372,7 +373,13 @@ json GufoServer::get_slots() {
         return ErrorResponse::from_exception(
             UnsupportedOperationException("Slots", "gufo reranking"));
     }
-    return forward_get_request("/slots");
+    auto slots = forward_get_request("/slots");
+    if (slots.contains("error")) return slots;
+    if (!slots.is_array()) {
+        return ErrorResponse::from_exception(BackendException("gufo", "Invalid /slots response"));
+    }
+    gufo::add_cache_token_counts(slots);
+    return slots;
 }
 
 json GufoServer::slots_action(int, const std::string&, const json&) {

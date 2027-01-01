@@ -448,6 +448,48 @@ const tests = [
       } finally { monitor.dispose(); }
     },
   },
+  {
+    name: 'Monitor resets slot samples when Gufo changes requests',
+    async run() {
+      const first = {
+        ...slot(),
+        id_task: 7,
+        task_id: 7,
+        n_decoded: 100,
+        next_token: [{ n_decoded: 100 }],
+      };
+      const sameRequest = {
+        ...slot(),
+        id_task: 7,
+        task_id: 7,
+        n_decoded: 150,
+        next_token: [{ n_decoded: 150 }],
+      };
+      const second = {
+        ...slot(),
+        id_task: 8,
+        task_id: 8,
+        n_decoded: 180,
+        next_token: [{ n_decoded: 180 }],
+      };
+      const monitor = createMonitorHarness({
+        healthValues: [health('gufo')],
+        statsValues: [stats(1), stats(2), stats(3)],
+        slotsValues: [[first], [sameRequest], [second]],
+      });
+      try {
+        await monitor.mount();
+        await new Promise(resolve => nativeSetTimeout(resolve, 700));
+        await monitor.poll();
+        assert.ok(monitor.data().slotLive[0].tps > 0,
+          'samples from the same Gufo request must still produce a rate');
+        await new Promise(resolve => nativeSetTimeout(resolve, 700));
+        await monitor.poll();
+        assert.equal(monitor.data().slotLive[0].tps, 0,
+          'samples from different Gufo requests must never be subtracted');
+      } finally { monitor.dispose(); }
+    },
+  },
 ];
 
 for (const test of tests) {

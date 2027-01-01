@@ -9,6 +9,14 @@ export function decodedTokensInSlot(slot: SlotData): number {
     : 0;
 }
 
+/** Gufo exposes the current request identity as id_task/task_id. */
+export function slotRequestId(slot: SlotData): number | null {
+  for (const id of [slot.id_task, slot.task_id]) {
+    if (typeof id === 'number' && Number.isFinite(id)) return id;
+  }
+  return null;
+}
+
 /**
  * Current llama.cpp omits the cache fields; there n_prompt_tokens is the slot's
  * live context, growing with generated tokens and retained while idle.
