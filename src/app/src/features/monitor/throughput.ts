@@ -9,6 +9,14 @@ export function decodedTokensInSlot(slot: SlotData): number {
     : 0;
 }
 
+/** Gufo exposes the current request identity as id_task/task_id. */
+export function slotRequestId(slot: SlotData): number | null {
+  for (const id of [slot.id_task, slot.task_id]) {
+    if (typeof id === 'number' && Number.isFinite(id)) return id;
+  }
+  return null;
+}
+
 /**
  * Current llama.cpp omits the cache fields; there n_prompt_tokens is the slot's
  * live context, growing with generated tokens and retained while idle.
@@ -40,6 +48,20 @@ export function sampledSlotTps(target: number, active: boolean): number {
 
 function positiveNumber(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Prefer backend-owned slot timing. Gufo exposes prefill work as flat
+ * `n_prompt_tokens_processed` and `prompt_ms`; its `prompt_ms` is native
+ * prefill duration, not streamed TTFT, so queueing and model-loading delays
+ * cannot inflate this rate.
+ */
+export function slotPromptTps(slot: SlotData): number {
+  const reported = slot.timings?.prompt_per_second;
+  if (typeof reported === 'number' && Number.isFinite(reported) && reported > 0) return reported;
+  const processed = positiveNumber(slot.n_prompt_tokens_processed);
+  const promptMs = positiveNumber(slot.prompt_ms);
+  return processed > 0 && promptMs > 0 ? processed * 1000 / promptMs : 0;
 }
 
 /**

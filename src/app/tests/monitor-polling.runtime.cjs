@@ -13,19 +13,6 @@ catch (_) {
   try { ts = require('typescript'); } catch (_2) { ts = null; }
 }
 
-if (!ts) {
-  if (require.main === module) {
-    throw new Error("typescript not installed - run 'npm ci' in src/app first");
-  }
-  module.exports = {
-    tests: [{
-      name: 'Monitor polling rejects stale snapshots',
-      run: () => ({ skip: true, reason: "typescript not installed - run 'npm ci' in src/app first" }),
-    }],
-  };
-  return;
-}
-
 const model = (recipe = 'flm') => ({
   model_name: 'test-model',
   recipe,
@@ -202,10 +189,10 @@ function createMonitorHarness({
     }).outputText;
     module._compile(compiled, filename);
   };
-  Module._load = function loadWithMonitorStubs(request, parent) {
+  Module._load = function loadWithMonitorStubs(request, parent, ...args) {
     if (request === 'react') return fakeReact;
     if (request === '../api' && parent?.filename === hookPath) return apiModule;
-    return originalModuleLoad.apply(this, arguments);
+    return originalModuleLoad.apply(this, [request, parent, ...args]);
   };
   global.setInterval = (callback, interval) => {
     const timer = { callback, interval, active: true };
@@ -413,7 +400,7 @@ const tests = [
         await oldPoll;
         const data = monitor.data();
         assert.equal(data.slotsUnsupported, false);
-        assert.equal(data.slotStatus, 'Load a llama.cpp, vLLM or Strata chat model to see slot telemetry.');
+        assert.equal(data.slotStatus, 'Load a llama.cpp, vLLM, Strata or Gufo chat model to see slot telemetry.');
         assert.equal(data.lastError, null);
         assert.equal(data.stats.request_count_total, 3);
       } finally { monitor.dispose(); }
@@ -448,6 +435,48 @@ const tests = [
       } finally { monitor.dispose(); }
     },
   },
+  {
+    name: 'Monitor resets slot samples when Gufo changes requests',
+    async run() {
+      const first = {
+        ...slot(),
+        id_task: 7,
+        task_id: 7,
+        n_decoded: 100,
+        next_token: [{ n_decoded: 100 }],
+      };
+      const sameRequest = {
+        ...slot(),
+        id_task: 7,
+        task_id: 7,
+        n_decoded: 150,
+        next_token: [{ n_decoded: 150 }],
+      };
+      const second = {
+        ...slot(),
+        id_task: 8,
+        task_id: 8,
+        n_decoded: 180,
+        next_token: [{ n_decoded: 180 }],
+      };
+      const monitor = createMonitorHarness({
+        healthValues: [health('gufo')],
+        statsValues: [stats(1), stats(2), stats(3)],
+        slotsValues: [[first], [sameRequest], [second]],
+      });
+      try {
+        await monitor.mount();
+        await new Promise(resolve => nativeSetTimeout(resolve, 700));
+        await monitor.poll();
+        assert.ok(monitor.data().slotLive[0].tps > 0,
+          'samples from the same Gufo request must still produce a rate');
+        await new Promise(resolve => nativeSetTimeout(resolve, 700));
+        await monitor.poll();
+        assert.equal(monitor.data().slotLive[0].tps, 0,
+          'samples from different Gufo requests must never be subtracted');
+      } finally { monitor.dispose(); }
+    },
+  },
 ];
 
 for (const test of tests) {
@@ -475,16 +504,28 @@ for (const test of tests) {
   };
 }
 
-module.exports = { tests };
+if (!ts) {
+  if (require.main === module) {
+    throw new Error("typescript not installed - run 'npm ci' in src/app first");
+  }
+  module.exports = {
+    tests: [{
+      name: 'Monitor polling rejects stale snapshots',
+      run: () => ({ skip: true, reason: "typescript not installed - run 'npm ci' in src/app first" }),
+    }],
+  };
+} else {
+  module.exports = { tests };
 
-if (require.main === module) {
-  (async () => {
-    for (const test of tests) {
-      await test.run();
-      console.log(`PASS ${test.name}`);
-    }
-  })().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  });
+  if (require.main === module) {
+    (async () => {
+      for (const test of tests) {
+        await test.run();
+        console.log(`PASS ${test.name}`);
+      }
+    })().catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    });
+  }
 }

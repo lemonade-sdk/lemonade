@@ -19,7 +19,7 @@ assert.deepEqual(
 const exported = {};
 Function('exports', 'require', compiled.outputText)(exported, require);
 const {
-  decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, percentDigits, sampledSlotTps, selectGenerationTps,
+  decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, percentDigits, sampledSlotTps, selectGenerationTps, slotPromptTps, slotRequestId,
 } = exported;
 
 // Older schemas, then the current one that only reports n_prompt_tokens.
@@ -42,6 +42,11 @@ assert.equal(decodedTokensInSlot({ next_token: { n_decoded: 23 } }), 23);
 assert.equal(decodedTokensInSlot({ next_token: [{ n_decoded: 31 }] }), 31);
 assert.equal(decodedTokensInSlot({ next_token: [] }), 0);
 assert.equal(decodedTokensInSlot({ n_decoded: -2 }), 0);
+
+assert.equal(slotRequestId({ id_task: 7, task_id: 7 }), 7);
+assert.equal(slotRequestId({ task_id: 8 }), 8);
+assert.equal(slotRequestId({ id_task: Number.NaN, task_id: 9 }), 9);
+assert.equal(slotRequestId({}), null);
 
 const activeStats = {
   live: { active_requests: 1, estimated_tokens_per_second: 47 },
@@ -109,7 +114,7 @@ const hookSource = fs.readFileSync(path.resolve(__dirname, '../src/hooks/useMoni
 const slotsGate = hookSource.match(/const supportsSlots = (Boolean\([\s\S]*?\n\s*\));/);
 assert.ok(slotsGate, 'monitor slot capability gate must be present');
 const supportsSlots = new Function('activeModel', `return ${slotsGate[1]};`);
-for (const recipe of ['llamacpp', 'vllm', 'strata']) {
+for (const recipe of ['llamacpp', 'vllm', 'strata', 'gufo']) {
   assert.equal(supportsSlots({ recipe }), true, `${recipe} must poll slots`);
 }
 for (const model of [undefined, null, { recipe: 'flm' }, { recipe: 'whispercpp' }]) {
@@ -126,5 +131,25 @@ assert.match(hookSource, /if \(currDecoded > 0\) slotPpTps = 0;/,
   'prefill should stop when decoding starts');
 assert.match(hookSource, /aI\.ppTps = aTarget\.ppTps/,
   'prompt samples should not exhibit an exponential release tail');
+
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: 800, prompt_ms: 400,
+}), 2000, 'Gufo native prefill timing must use processed tokens and prompt_ms');
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: 800, prompt_ms: 0,
+}), 0, 'missing native prefill duration must not invent a rate');
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: 800,
+}), 0, 'missing native prefill duration must not fall back to streamed TTFT');
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: 800, prompt_ms: 400,
+  timings: { prompt_per_second: 125 },
+}), 125, 'an explicit backend rate takes precedence');
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: -1, prompt_ms: 400,
+}), 0, 'invalid processed counts must not produce a rate');
+assert.equal(slotPromptTps({
+  n_prompt_tokens_processed: 800, prompt_ms: Infinity,
+}), 0, 'invalid native durations must not produce a rate');
 
 console.log('Monitor throughput regression checks passed.');

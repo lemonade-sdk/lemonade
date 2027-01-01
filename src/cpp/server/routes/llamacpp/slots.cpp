@@ -20,7 +20,7 @@ public:
         s.summary = "Read each slot's processing state";
         s.modality = "slots state";
         s.description =
-            "Returns the state of each processing slot in the llama.cpp server. Slots are the "
+            "Returns the state of each processing slot in the active backend. Slots are the "
             "parallel contexts that serve concurrent requests.";
 
         RouteResponse response;

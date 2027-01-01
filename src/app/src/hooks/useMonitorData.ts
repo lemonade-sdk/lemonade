@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import api, { HealthData, StatsData, SystemStatsData, SlotData, LoadedModel, LogStreamHandle, friendlyErrorMessage } from '../api';
-import { decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, sampledSlotTps, selectGenerationTps } from '../features/monitor/throughput';
+import { decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, sampledSlotTps, selectGenerationTps, slotPromptTps, slotRequestId } from '../features/monitor/throughput';
 
 /* ── History ring buffer ───────────────────────────────────── */
 
@@ -40,7 +40,7 @@ export interface SessionCounters {
   peakTps: number;
   peakPromptTps: number;
   sessionStart: number;
-  prevSlotTokens: Map<number, { decoded: number; prompted: number; ts: number }>;
+  prevSlotTokens: Map<number, { decoded: number; prompted: number; ts: number; requestId: number | null }>;
 }
 
 function initCounters(): SessionCounters {
@@ -194,13 +194,18 @@ export function useMonitorData(isActive = true): MonitorData {
     for (const s of slotData) {
       const currDecoded = decodedTokensInSlot(s);
       const currPrompted = s.n_prompt_tokens_processed || 0;
+      const requestId = slotRequestId(s);
       const prev = c.prevSlotTokens.get(s.id);
+      const requestChanged = Boolean(prev && prev.requestId !== requestId);
 
-      c.prevSlotTokens.set(s.id, { decoded: currDecoded, prompted: currPrompted, ts: now });
+      c.prevSlotTokens.set(s.id, { decoded: currDecoded, prompted: currPrompted, ts: now, requestId });
 
       const winMap = slotWindowRef.current;
       let samples = winMap.get(s.id) || [];
-      if (prev && currDecoded < prev.decoded) samples = [];
+      if (prev && (requestChanged || currDecoded < prev.decoded)) {
+        samples = [];
+        interpSlotRef.current.delete(s.id);
+      }
       samples.push({ ts: now, decoded: currDecoded, prompted: currPrompted });
       samples = samples.filter(p => p.ts >= cutoff);
       winMap.set(s.id, samples);
@@ -229,7 +234,7 @@ export function useMonitorData(isActive = true): MonitorData {
       // still cover prefill tokens, but they are not current prompt throughput.
       if (currDecoded > 0) slotPpTps = 0;
 
-      const backendPromptTps = s.timings?.prompt_per_second ?? 0;
+      const backendPromptTps = slotPromptTps(s);
       if (slotPpTps < 0.05 && slotActive && currDecoded === 0 && backendPromptTps > 0) {
         slotPpTps = backendPromptTps;
       }
@@ -270,14 +275,14 @@ export function useMonitorData(isActive = true): MonitorData {
       // active model. Gate the request on the active health entry rather than
       // merely on stale/all-model metadata that can briefly outlive an unload.
       const supportsSlots = Boolean(
-        activeModel && (activeModel.recipe === 'llamacpp' || activeModel.recipe === 'vllm' || activeModel.recipe === 'strata'),
+        activeModel && (activeModel.recipe === 'llamacpp' || activeModel.recipe === 'vllm' || activeModel.recipe === 'strata' || activeModel.recipe === 'gufo'),
       );
       let nextSlotsUnsupported = Boolean(activeModel);
       let nextSlotStatus = '';
       if (activeModel && !supportsSlots) {
-        nextSlotStatus = 'Current backend does not expose llama.cpp/vLLM slot telemetry.';
+        nextSlotStatus = 'Current backend does not expose llama.cpp/vLLM/Strata/Gufo slot telemetry.';
       } else if (!activeModel) {
-        nextSlotStatus = 'Load a llama.cpp, vLLM or Strata chat model to see slot telemetry.';
+        nextSlotStatus = 'Load a llama.cpp, vLLM, Strata or Gufo chat model to see slot telemetry.';
       }
       if (supportsSlots) {
         const slotsAbortController = new AbortController();

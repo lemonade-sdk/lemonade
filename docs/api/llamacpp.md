@@ -257,7 +257,7 @@ Register the model with its projector file, for example on `/v1/pull`: `{"model_
 ## `GET /v1/slots`
 <sub>![Status](https://img.shields.io/badge/status-fully_available-green)</sub>
 
-Returns the state of each processing slot in the llama.cpp server. Slots are the parallel contexts that serve concurrent requests.
+Returns the state of each processing slot in the active backend. Slots are the parallel contexts that serve concurrent requests.
 
 Requires `LEMONADE_API_KEY` when it is set.
 

@@ -12,7 +12,7 @@
 
 namespace lemon {
 
-// Slots and tokenize act on the most recently used model's llama.cpp server rather than on a
+// Slots and tokenize act on the most recently used model's server rather than on a
 // named model, so they reach it the same way and fail the same way.
 class RecentLlamaCpp {
 public:
