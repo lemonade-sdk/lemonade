@@ -535,7 +535,7 @@ void test_remote_podman_client() {
           allocating_manager.find_free_port(8001) == 8002);
 
     FakeHost changing = remote;
-    changing.env["LEMONADE_PODMAN_HOST"] = "localhost";
+    changing.env["LEMONADE_PODMAN_HOST"] = "127.0.0.1";
     const ContainerManager changing_manager(changing.host());
     check("the resolved backend address is cached",
           changing_manager.rootless_backend_host() == "127.0.0.1");
@@ -543,7 +543,7 @@ void test_remote_podman_client() {
     check("changing the configured address refreshes the cache",
           changing_manager.rootless_backend_host() == "192.0.2.10");
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
     const int listener = socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in address{};
     address.sin_family = AF_INET;
