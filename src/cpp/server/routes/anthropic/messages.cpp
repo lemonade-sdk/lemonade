@@ -591,13 +591,16 @@ json convert_anthropic_to_openai_chat(ServerContext& ctx, const RouteRequest& re
             bool has_tool_calls = !assistant_tool_calls.empty();
             bool has_reasoning = !reasoning_parts.empty();
 
+            // Anthropic puts tool_result blocks first in a user turn, before any
+            // text. The OpenAI tool messages must come right after the assistant
+            // tool_calls they answer, so emit them before the user text.
+            for (const auto& tool_msg : tool_result_messages) {
+                messages.push_back(tool_msg);
+            }
+
             bool is_tool_result_only = (role == "user" && !has_content && !has_tool_calls && !tool_result_messages.empty());
             if (!is_tool_result_only && (role == "assistant" || has_content || has_tool_calls || has_reasoning)) {
                 messages.push_back(openai_msg);
-            }
-
-            for (const auto& tool_msg : tool_result_messages) {
-                messages.push_back(tool_msg);
             }
         }
     }
