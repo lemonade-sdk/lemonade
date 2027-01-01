@@ -26,7 +26,7 @@ inline const std::set<std::string>& reserved_custom_arg_flags() {
     return kReserved;
 }
 
-// Gufo is an inference engine with model-specific gfx1151 kernels. It reads
+// Gufo is an inference engine with model-specific RDNA 3.5 kernels. It reads
 // ordinary GGUFs for text models and the official safetensors checkpoint for
 // its reranker, and runs only the few models it was written for, so they get
 // their own recipe rather than a llamacpp backend.
@@ -52,11 +52,11 @@ inline const BackendDescriptor descriptor = {
          "Gufo Options"},
     },
     /*support*/ {
-        {"rocm", BackendTier::Guest, BackendFormat::Container, {"linux"}, {{"amd_gpu", {"gfx1151"}}}, "AMD Strix Halo"},
+        {"rocm", BackendTier::Guest, BackendFormat::Container, {"linux"}, {{"amd_gpu", {"gfx1150", "gfx1151"}}}, "AMD Strix Halo and Strix Point"},
         {"rocm", BackendTier::Guest, BackendFormat::Native, {"windows"}, {{"amd_gpu", {"gfx1151"}}}, "AMD Strix Halo"},
     },
     /*about*/ {
-        {"rocm", {"Open-source engine with model-specific Strix Halo kernels, for a handful of top models.",
+        {"rocm", {"Open-source engine with model-specific RDNA 3.5 kernels, for a handful of top models.",
                   "Gufo (gufo-org)", "Gufo (gufo-org)", "MIT", "https://github.com/gufo-org/gufo"}},
     },
     /*supported_modes*/ {"chat", "reranking"},
