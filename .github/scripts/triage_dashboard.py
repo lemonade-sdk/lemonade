@@ -27,7 +27,7 @@ from pathlib import Path
 
 PREFIX_FAMILIES = ("engine::", "area::", "runtime::", "priority::")
 TYPE_LABELS = {"bug", "enhancement", "documentation", "question"}
-COMPONENT_LABELS = {"cpp", "app", "web ui", "audio"}
+COMPONENT_LABELS = {"cpp", "app", "web ui", "audio", "router"}
 
 
 def gh_api_pages(path):
@@ -207,7 +207,7 @@ const FAMILY_META = {
 const ASSIGNEE_UNASSIGNED = "assignee::__none__";
 
 const TYPE_LABELS = new Set(["bug", "enhancement", "documentation", "question"]);
-const COMPONENT_LABELS = new Set(["cpp", "app", "web ui", "audio"]);
+const COMPONENT_LABELS = new Set(["cpp", "app", "web ui", "audio", "router"]);
 
 function familyOf(label) {
   for (const prefix of ["engine::", "area::", "runtime::", "priority::"]) {
