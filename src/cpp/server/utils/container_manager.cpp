@@ -20,8 +20,12 @@
 
 #ifndef _WIN32
 #include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
 #include <netdb.h>
+#include <poll.h>
 #include <pwd.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -195,6 +199,58 @@ std::string resolve_ipv4(const std::string& host) {
 #endif
 }
 
+#ifndef _WIN32
+// A non-loopback publish address can belong to the Podman host rather than to
+// lemond's network namespace. Try a local bind first, then probe the address
+// with a bounded nonblocking connection when the address is not local.
+bool host_port_available(const std::string& host, int port) {
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<unsigned short>(port));
+    if (inet_pton(AF_INET, host.c_str(), &address.sin_addr) != 1) return false;
+
+    const int binder = socket(AF_INET, SOCK_STREAM, 0);
+    if (binder < 0) return false;
+    const int bind_result =
+        bind(binder, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+    const int bind_error = errno;
+    close(binder);
+    if (bind_result == 0) return true;
+    if (bind_error != EADDRNOTAVAIL) return false;
+
+    const int probe = socket(AF_INET, SOCK_STREAM, 0);
+    if (probe < 0) return false;
+    const int flags = fcntl(probe, F_GETFL, 0);
+    if (flags < 0 || fcntl(probe, F_SETFL, flags | O_NONBLOCK) < 0) {
+        close(probe);
+        return false;
+    }
+    const int connect_result =
+        connect(probe, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+    if (connect_result == 0) {
+        close(probe);
+        return false;
+    }
+    if (errno != EINPROGRESS) {
+        const bool available = errno == ECONNREFUSED;
+        close(probe);
+        return available;
+    }
+
+    pollfd ready{probe, POLLOUT, 0};
+    if (poll(&ready, 1, 50) <= 0) {
+        close(probe);
+        return false;
+    }
+    int error = 0;
+    socklen_t error_size = sizeof(error);
+    const int option_result = getsockopt(probe, SOL_SOCKET, SO_ERROR, &error, &error_size);
+    close(probe);
+    if (option_result != 0 || error == 0) return false;
+    return error == ECONNREFUSED;
+}
+#endif
+
 }  // namespace
 
 ContainerHost ContainerHost::real() {
@@ -221,6 +277,9 @@ ContainerHost ContainerHost::real() {
     host.is_root = []() { return ::geteuid() == 0; };
 #endif
     host.read_file = [](const std::string& path) { return utils::read_file(path); };
+#ifndef _WIN32
+    host.port_available = host_port_available;
+#endif
     host.run = run_on_host;
     return host;
 }
@@ -234,14 +293,35 @@ ContainerManager& ContainerManager::global() {
 
 std::string ContainerManager::rootless_backend_host() const {
     const std::string configured = host_.env("LEMONADE_PODMAN_HOST");
-    if (configured.empty()) return "127.0.0.1";
-
-    const std::string resolved = resolve_ipv4(configured);
-    if (resolved.empty()) {
-        throw std::runtime_error("LEMONADE_PODMAN_HOST must resolve to an IPv4 address: " +
-                                 configured);
+    std::lock_guard<std::mutex> lock(rootless_backend_host_mutex_);
+    if (rootless_backend_host_cache_ && configured == rootless_backend_host_configured_) {
+        return *rootless_backend_host_cache_;
     }
+
+    std::string resolved = "127.0.0.1";
+    if (!configured.empty()) {
+        resolved = resolve_ipv4(configured);
+        if (resolved.empty()) {
+            throw std::runtime_error("LEMONADE_PODMAN_HOST must resolve to an IPv4 address: " +
+                                     configured);
+        }
+    }
+    rootless_backend_host_configured_ = configured;
+    rootless_backend_host_cache_ = resolved;
     return resolved;
+}
+
+int ContainerManager::find_free_port(int start_port) const {
+    if (!rootless_podman()) return ProcessManager::find_free_port(start_port);
+
+    const std::string host = rootless_backend_host();
+    if (host == "127.0.0.1" || !host_.port_available) {
+        return ProcessManager::find_free_port(start_port);
+    }
+    for (int port = start_port; port < start_port + 1000; ++port) {
+        if (host_.port_available(host, port)) return port;
+    }
+    return -1;
 }
 
 std::optional<ContainerTool> ContainerManager::tool() const {
@@ -568,8 +648,10 @@ std::vector<std::string> ContainerManager::run_command(const ContainerRunSpec& s
     // rootful one at the container's address on its network.
     if (rootless) {
         const std::string port = std::to_string(spec.port);
+        const std::string backend_host =
+            spec.backend_host.empty() ? rootless_backend_host() : spec.backend_host;
         argv.push_back("-p");
-        argv.push_back(rootless_backend_host() + ":" + port + ":" + port);
+        argv.push_back(backend_host + ":" + port + ":" + port);
     }
 
     argv.push_back(spec.image);

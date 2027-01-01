@@ -25,9 +25,11 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
+#include <arpa/inet.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -77,6 +79,7 @@ struct FakeHost {
         "time=\"2026-10-17T00:57:31Z\" level=warning msg=\"Falling back to --cgroup-manager=cgroupfs\"\n";
     std::map<std::string, std::string> files = {{"/etc/os-release", "ID=ubuntu\nID_LIKE=debian\n"}};
     std::map<std::string, std::string> env;
+    std::set<std::pair<std::string, int>> occupied_ports;
     bool root = false;
     std::set<std::string> images;  // references `image inspect` finds
     lemon::utils::CommandResult rmi = {0, ""};
@@ -100,6 +103,9 @@ struct FakeHost {
         h.read_file = [this](const std::string& path) {
             const auto it = files.find(path);
             return it == files.end() ? std::string() : it->second;
+        };
+        h.port_available = [this](const std::string& address, int port) {
+            return occupied_ports.count({address, port}) == 0;
         };
         h.run = [this](const std::vector<std::string>& argv, int timeout_seconds,
                        bool capture_stderr) {
@@ -513,6 +519,52 @@ void test_remote_podman_client() {
     localhost_address.env["LEMONADE_PODMAN_HOST"] = "localhost";
     check("podman host names are resolved for publishing",
           ContainerManager(localhost_address.host()).rootless_backend_host() == "127.0.0.1");
+#endif
+
+    ContainerRunSpec fixed_address = example_spec();
+    fixed_address.backend_host = "192.0.2.20";
+    check("an already resolved backend address is reused for publishing",
+          join(addressed_manager.run_command(fixed_address)).find(
+              " -p 192.0.2.20:8001:8001") != std::string::npos);
+
+    FakeHost allocating = remote;
+    allocating.env["LEMONADE_PODMAN_HOST"] = "192.0.2.10";
+    allocating.occupied_ports = {{"192.0.2.10", 8001}};
+    const ContainerManager allocating_manager(allocating.host());
+    check("port allocation checks the configured publish address",
+          allocating_manager.find_free_port(8001) == 8002);
+
+    FakeHost changing = remote;
+    changing.env["LEMONADE_PODMAN_HOST"] = "localhost";
+    const ContainerManager changing_manager(changing.host());
+    check("the resolved backend address is cached",
+          changing_manager.rootless_backend_host() == "127.0.0.1");
+    changing.env["LEMONADE_PODMAN_HOST"] = "192.0.2.10";
+    check("changing the configured address refreshes the cache",
+          changing_manager.rootless_backend_host() == "192.0.2.10");
+
+#ifndef _WIN32
+    const int listener = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = 0;
+    address.sin_addr.s_addr = inet_addr("127.0.0.2");
+    const bool listener_ready = listener >= 0 &&
+                                bind(listener, reinterpret_cast<const sockaddr*>(&address),
+                                     sizeof(address)) == 0 &&
+                                listen(listener, 1) == 0;
+    socklen_t address_size = sizeof(address);
+    const bool address_ready = listener_ready &&
+                               getsockname(listener, reinterpret_cast<sockaddr*>(&address),
+                                           &address_size) == 0;
+    const int probe_port = address_ready ? ntohs(address.sin_port) : 0;
+    const auto real_host = ContainerHost::real();
+    const bool detected = address_ready &&
+                          !real_host.port_available("127.0.0.2", probe_port);
+    if (listener >= 0) close(listener);
+    const bool released = address_ready &&
+                          real_host.port_available("127.0.0.2", probe_port);
+    check("host port probe tracks non-default loopback listeners", detected && released);
 #endif
 
     FakeHost unreachable = remote;

@@ -36,6 +36,7 @@ struct ContainerRunSpec {
     std::string backend;
     std::string model;
     int port = 0;
+    std::string backend_host;  // resolved rootless publish address, when already known
     std::string network;
     std::vector<std::string> devices;
     std::vector<std::string> cap_add;
@@ -93,6 +94,9 @@ struct ContainerHost {
     std::function<std::string(const std::string& name)> env;
     std::function<bool()> is_root;
     std::function<std::string(const std::string& path)> read_file;
+    // Tests whether a TCP port can be published on a host address. This can
+    // probe a different network namespace from lemond.
+    std::function<bool(const std::string& address, int port)> port_available;
     // Runs a command line and waits for it. Without `capture_stderr`, stderr
     // stays out of `output`, since Podman prints warnings there even when the
     // command succeeds.
@@ -120,6 +124,8 @@ public:
     // Address used to publish and reach rootless Podman's backend port.
     // LEMONADE_PODMAN_HOST overrides the default loopback address.
     std::string rootless_backend_host() const;
+    // Choose a port that is free where rootless Podman will publish it.
+    int find_free_port(int start_port = 8001) const;
 
     // Every failed check of the tool on PATH and the account's access to it.
     // Rerun on each call, so a fix takes effect without a restart.
@@ -187,6 +193,9 @@ private:
     static bool needs_crun(bool rootless, const std::string& runtime);
 
     ContainerHost host_;
+    mutable std::mutex rootless_backend_host_mutex_;
+    mutable std::string rootless_backend_host_configured_;
+    mutable std::optional<std::string> rootless_backend_host_cache_;
     mutable std::mutex podman_mode_mutex_;
     mutable std::optional<bool> podman_rootless_;
     // Podman's network backend, "netavark" or "cni", from the same answer.

@@ -246,7 +246,7 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
     const int parallel_requests = parallel::requested(options.get_option(parallel::kOption));
     const ContainerPolicy* container = gufo::descriptor.container_for(kBackend);
     device_type_ = DEVICE_GPU;
-    port_ = choose_port();
+    port_ = choose_port(container);
 
     ServerCommand command;
     command.program = container
@@ -327,7 +327,7 @@ void GufoServer::load_rerank(const std::string& model_name, const ModelInfo& mod
     const std::string gufo_args = options.get_option("gufo_args");
     const ContainerPolicy* container = gufo::descriptor.container_for(kBackend);
     device_type_ = DEVICE_GPU;
-    port_ = choose_port();
+    port_ = choose_port(container);
 
     ServerCommand command;
     command.program = container

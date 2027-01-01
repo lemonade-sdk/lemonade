@@ -630,7 +630,7 @@ protected:
     std::atomic<bool>* load_cancel_flag() const { return load_cancel_; }
 
     // Choose an available port
-    int choose_port();
+    int choose_port(const ContainerPolicy* container = nullptr);
 
     // Configure/start the generic backend watchdog. Non-streaming requests are
     // always monitored so a hung backend becomes a reload+retry delay instead
