@@ -2,7 +2,7 @@
     "Llama-3.1-8B-NPU": {
         "checkpoint": "amd/Llama-3.1-8B_rai_1.9.0_npu",
         "recipe": "ryzenai-llm",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -20,7 +20,7 @@
     "Llama-3.2-1B-NPU": {
         "checkpoint": "amd/Llama-3.2-1B_rai_1.9.0_npu",
         "recipe": "ryzenai-llm",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -29,7 +29,7 @@
     "Meta-Llama-3-8B-NPU": {
         "checkpoint": "amd/Meta-Llama-3-8B_rai_1.9.0_npu",
         "recipe": "ryzenai-llm",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -47,7 +47,7 @@
     "Mistral-7B-Instruct-v0.2-NPU": {
         "checkpoint": "amd/Mistral-7B-Instruct-v0.2_rai_1.9.0_npu",
         "recipe": "ryzenai-llm",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -65,7 +65,7 @@
     "Phi-3-mini-128k-instruct-NPU": {
         "checkpoint": "amd/Phi-3-mini-128k-instruct_rai_1.9.0_npu",
         "recipe": "ryzenai-llm",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -74,7 +74,7 @@
     "Phi-3.5-mini-instruct-NPU": {
         "checkpoint": "amd/Phi-3.5-mini-instruct_rai_1.9.0_npu",
         "recipe": "ryzenai-llm",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -101,7 +101,7 @@
     "Qwen2-1.5B-NPU": {
         "checkpoint": "amd/Qwen2-1.5B_rai_1.9.0_npu",
         "recipe": "ryzenai-llm",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -110,7 +110,7 @@
     "Qwen2-7B-NPU": {
         "checkpoint": "amd/Qwen2-7B_rai_1.9.0_npu",
         "recipe": "ryzenai-llm",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -128,7 +128,7 @@
     "Qwen2.5-7B-Instruct-NPU": {
         "checkpoint": "amd/Qwen2.5-7B-Instruct_rai_1.9.0_npu",
         "recipe": "ryzenai-llm",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -238,7 +238,7 @@
     "Llama-3.2-3B-NPU": {
         "checkpoint": "amd/Llama-3.2-3B_rai_1.9.0_npu",
         "recipe": "ryzenai-llm",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -266,7 +266,7 @@
     "Qwen3-4B-NPU": {
         "checkpoint": "amd/Qwen3-4B_rai_1.9.0_npu",
         "recipe": "ryzenai-llm",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "reasoning"
@@ -412,7 +412,7 @@
         "source": "modelscope",
         "checkpoint": "OpenBMB/MiniCPM4-8B-GGUF:MiniCPM4-8B-Q4_K_M.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -422,7 +422,7 @@
         "source": "modelscope",
         "checkpoint": "OpenBMB/MiniCPM3-4B-GGUF:minicpm3-4b-q4_k_m.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -459,7 +459,7 @@
         "checkpoint": "OpenBMB/MiniCPM-V-4_5-gguf:MiniCPM-V-4_5-Q4_K_M.gguf",
         "mmproj": "mmproj-model-f16.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "vision"
@@ -471,7 +471,7 @@
         "checkpoint": "OpenBMB/MiniCPM-V-4-gguf:ggml-model-Q4_K_M.gguf",
         "mmproj": "mmproj-model-f16.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "vision"
@@ -549,7 +549,7 @@
         "checkpoint": "OpenBMB/MiniCPM-o-2_6-gguf:Model-7.6B-Q4_K_M.gguf",
         "mmproj": "mmproj-model-f16.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "vision"
@@ -578,7 +578,7 @@
     "Qwen3-1.7B-GGUF": {
         "checkpoint": "unsloth/Qwen3-1.7B-GGUF:Q4_0",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "reasoning"
@@ -588,7 +588,7 @@
     "Qwen3-4B-GGUF": {
         "checkpoint": "unsloth/Qwen3-4B-GGUF:Q4_0",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "reasoning"
@@ -598,7 +598,7 @@
     "Qwen3-8B-GGUF": {
         "checkpoint": "unsloth/Qwen3-8B-GGUF:Q4_1",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "reasoning"
@@ -608,7 +608,7 @@
     "DeepSeek-Qwen3-8B-GGUF": {
         "checkpoint": "unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF:Q4_1",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "reasoning"
@@ -618,7 +618,7 @@
     "Qwen3-14B-GGUF": {
         "checkpoint": "unsloth/Qwen3-14B-GGUF:Q4_0",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "reasoning"
@@ -628,7 +628,7 @@
     "Qwen3-4B-Instruct-2507-GGUF": {
         "checkpoint": "unsloth/Qwen3-4B-Instruct-2507-GGUF:Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -638,7 +638,7 @@
     "Qwen3-30B-A3B-GGUF": {
         "checkpoint": "unsloth/Qwen3-30B-A3B-GGUF:Q4_0",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "reasoning"
@@ -648,7 +648,7 @@
     "Qwen3-30B-A3B-Instruct-2507-GGUF": {
         "checkpoint": "unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF:Qwen3-30B-A3B-Instruct-2507-Q4_0.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -683,7 +683,7 @@
     "Qwen3-30B-A3B-Instruct-2507-HRX": {
         "checkpoint": "unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF:Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf",
         "recipe": "llamacpp-hrx",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -729,7 +729,7 @@
     "Qwen3-4B-Instruct-2507-HRX": {
         "checkpoint": "unsloth/Qwen3-4B-Instruct-2507-GGUF:Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
         "recipe": "llamacpp-hrx",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -757,7 +757,7 @@
     "MiniCPM3-4B-HRX": {
         "checkpoint": "OpenBMB/MiniCPM3-4B-GGUF:minicpm3-4b-q4_k_m.gguf",
         "recipe": "llamacpp-hrx",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -766,7 +766,7 @@
     "Qwen3-4B-HRX": {
         "checkpoint": "unsloth/Qwen3-4B-GGUF:Qwen3-4B-Q4_0.gguf",
         "recipe": "llamacpp-hrx",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "reasoning"
@@ -822,7 +822,7 @@
     "Qwen3-1.7B-HRX": {
         "checkpoint": "unsloth/Qwen3-1.7B-GGUF:Qwen3-1.7B-Q4_0.gguf",
         "recipe": "llamacpp-hrx",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "reasoning"
@@ -832,7 +832,7 @@
     "Llama-3.2-1B-Instruct-HRX": {
         "checkpoint": "unsloth/Llama-3.2-1B-Instruct-GGUF:Llama-3.2-1B-Instruct-UD-Q4_K_XL.gguf",
         "recipe": "llamacpp-hrx",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -850,7 +850,7 @@
     "LFM2-1.2B-HRX": {
         "checkpoint": "LiquidAI/LFM2-1.2B-GGUF:LFM2-1.2B-Q4_K_M.gguf",
         "recipe": "llamacpp-hrx",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -948,8 +948,7 @@
         "labels": [
             "chat",
             "coding",
-            "tool-calling",
-            "hot"
+            "tool-calling"
         ],
         "size": 18.6
     },
@@ -960,15 +959,14 @@
         "labels": [
             "chat",
             "coding",
-            "tool-calling",
-            "hot"
+            "tool-calling"
         ],
         "size": 48.0
     },
     "Nemotron-3-Nano-30B-A3B-GGUF": {
         "checkpoint": "unsloth/Nemotron-3-Nano-30B-A3B-GGUF:Nemotron-3-Nano-30B-A3B-UD-Q4_K_XL.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -1160,7 +1158,7 @@
     "LFM2-1.2B-GGUF": {
         "checkpoint": "LiquidAI/LFM2-1.2B-GGUF:LFM2-1.2B-Q4_K_M.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -1316,7 +1314,7 @@
     "Llama-3.2-1B-Instruct-GGUF": {
         "checkpoint": "unsloth/Llama-3.2-1B-Instruct-GGUF:Llama-3.2-1B-Instruct-UD-Q4_K_XL.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -1325,7 +1323,7 @@
     "Llama-3.2-3B-Instruct-GGUF": {
         "checkpoint": "unsloth/Llama-3.2-3B-Instruct-GGUF:Llama-3.2-3B-Instruct-UD-Q4_K_XL.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -1355,7 +1353,7 @@
         "checkpoint": "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M",
         "mmproj": "mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "vision"
@@ -1366,7 +1364,7 @@
         "checkpoint": "ggml-org/Qwen2.5-VL-3B-Instruct-GGUF:Q4_K_M",
         "mmproj": "mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "vision"
@@ -1424,7 +1422,7 @@
     "Qwen3-Next-80B-A3B-Instruct-GGUF": {
         "checkpoint": "unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:Qwen3-Next-80B-A3B-Instruct-UD-Q4_K_XL.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -1497,7 +1495,7 @@
         "checkpoint": "unsloth/Qwen3.5-35B-A3B-GGUF:Qwen3.5-35B-A3B-UD-Q4_K_XL.gguf",
         "mmproj": "mmproj-F16.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "vision",
@@ -1534,7 +1532,7 @@
         "checkpoint": "unsloth/Qwen3.5-27B-GGUF:Qwen3.5-27B-UD-Q4_K_XL.gguf",
         "mmproj": "mmproj-F16.gguf",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "vision",
@@ -1550,8 +1548,7 @@
         "labels": [
             "chat",
             "vision",
-            "tool-calling",
-            "hot"
+            "tool-calling"
         ],
         "size": 23.3
     },
@@ -1615,8 +1612,7 @@
             "chat",
             "vision",
             "tool-calling",
-            "mtp",
-            "hot"
+            "mtp"
         ],
         "size": 18.8
     },
@@ -1778,7 +1774,6 @@
         "suggested": true,
         "labels": [
             "chat",
-            "hot",
             "reasoning",
             "tool-calling"
         ],
@@ -1790,7 +1785,6 @@
         "suggested": true,
         "labels": [
             "chat",
-            "hot",
             "reasoning",
             "tool-calling"
         ],
@@ -1839,7 +1833,7 @@
     "LFM2-8B-A1B-GGUF": {
         "checkpoint": "LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -1848,7 +1842,7 @@
     "LFM2-24B-A2B-GGUF": {
         "checkpoint": "LiquidAI/LFM2-24B-A2B-GGUF:Q4_K_M",
         "recipe": "llamacpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat"
         ],
@@ -1998,7 +1992,7 @@
     "SD-Turbo": {
         "checkpoint": "stabilityai/sd-turbo:sd_turbo.safetensors",
         "recipe": "sd-cpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "image"
         ],
@@ -2123,7 +2117,7 @@
             "vae": "Comfy-Org/Qwen-Image_ComfyUI:split_files/vae/qwen_image_vae.safetensors"
         },
         "recipe": "sd-cpp",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "image"
         ],
@@ -2160,6 +2154,28 @@
             "sampling_method": "euler",
             "flow_shift": 3.0,
             "sdcpp_args": "--diffusion-fa --offload-to-cpu"
+        }
+    },
+    "Anima-Turbo-SDCPP": {
+        "checkpoints": {
+            "main": "circlestone-labs/Anima:split_files/diffusion_models/anima-turbo-v1.0.safetensors",
+            "text_encoder": "circlestone-labs/Anima:split_files/text_encoders/qwen_3_06b_base.safetensors",
+            "vae": "circlestone-labs/Anima:split_files/vae/qwen_image_vae.safetensors"
+        },
+        "recipe": "sd-cpp",
+        "suggested": true,
+        "labels": [
+            "image"
+        ],
+        "size": 5.4,
+        "recipe_options": {
+            "steps": 8,
+            "cfg_scale": 1.0,
+            "width": 1024,
+            "height": 1024,
+            "soft_pixel_cap": 2097152,
+            "sampling_method": "euler",
+            "flow_shift": 3.0
         }
     },
     "Z-Image-Turbo": {
@@ -3501,7 +3517,7 @@
             "shard_2": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF:IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf"
         },
         "recipe": "strata",
-        "suggested": true,
+        "suggested": false,
         "labels": ["chat", "reasoning", "tool-calling"],
         "size": 83.6,
         "min_resident_gb": 62,
@@ -3535,7 +3551,7 @@
             "shard_2": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf"
         },
         "recipe": "strata",
-        "suggested": true,
+        "suggested": false,
         "labels": ["chat", "reasoning", "tool-calling"],
         "size": 75.8,
         "min_resident_gb": 60,
@@ -3588,7 +3604,7 @@
             "shard_3": "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00003-of-00003.gguf"
         },
         "recipe": "strata",
-        "suggested": true,
+        "suggested": false,
         "labels": ["chat", "reasoning", "tool-calling"],
         "size": 93.7,
         "min_resident_gb": 48,
@@ -3706,7 +3722,7 @@
             "shard_3": "unsloth/Qwen3.8-Flash-Next-GGUF:UD-Q2_0/Qwen3.8-Flash-Next-UD-Q2_0-00003-of-00003.gguf"
         },
         "recipe": "strata",
-        "suggested": true,
+        "suggested": false,
         "labels": ["chat", "reasoning", "tool-calling"],
         "size": 70.5,
         "min_resident_gb": 48,
@@ -3724,7 +3740,7 @@
             "shard_3": "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ2_XS/Qwen3.8-Flash-Next-UD-IQ2_XS-00003-of-00003.gguf"
         },
         "recipe": "strata",
-        "suggested": true,
+        "suggested": false,
         "labels": ["chat", "reasoning", "tool-calling"],
         "size": 75.8,
         "min_resident_gb": 48,
@@ -3743,7 +3759,7 @@
             "shard_4": "unsloth/Qwen3.8-Flash-Next-GGUF:UD-Q2_K_XL/Qwen3.8-Flash-Next-UD-Q2_K_XL-00004-of-00004.gguf"
         },
         "recipe": "strata",
-        "suggested": true,
+        "suggested": false,
         "labels": ["chat", "reasoning", "tool-calling"],
         "size": 79.6,
         "min_resident_gb": 48,
@@ -3762,7 +3778,7 @@
             "shard_4": "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00004-of-00004.gguf"
         },
         "recipe": "strata",
-        "suggested": true,
+        "suggested": false,
         "labels": ["chat", "reasoning", "tool-calling"],
         "size": 83.6,
         "min_resident_gb": 48,
@@ -3876,7 +3892,7 @@
             "embd": "Maximilian228/Qwen3.8-Flash-Next-NVFP4-GPTQ-Strata:token-embd-bf16.gguf"
         },
         "recipe": "strata",
-        "suggested": true,
+        "suggested": false,
         "labels": ["chat", "reasoning", "tool-calling"],
         "size": 128.0,
         "min_resident_gb": 80,
@@ -4115,7 +4131,7 @@
     "Llama-3.2-3B-Instruct-Loom": {
         "checkpoint": "loom-fun/unsloth-Llama-3.2-3B-Instruct-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -4198,7 +4214,7 @@
     "Ornith-1.0-35B-Loom": {
         "checkpoint": "loom-fun/lmstudio-community-Ornith-1.0-35B-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "vision",
@@ -4210,7 +4226,7 @@
     "Ornith-1.0-9B-Loom": {
         "checkpoint": "loom-fun/unsloth-Ornith-1.0-9B-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "vision",
@@ -4261,7 +4277,7 @@
     "Qwen2.5-0.5B-Instruct-Loom": {
         "checkpoint": "loom-fun/bartowski-Qwen2.5-0.5B-Instruct-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -4271,7 +4287,7 @@
     "Qwen2.5-1.5B-Instruct-Loom": {
         "checkpoint": "loom-fun/bartowski-Qwen2.5-1.5B-Instruct-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -4281,7 +4297,7 @@
     "Qwen2.5-32B-Instruct-Loom": {
         "checkpoint": "loom-fun/bartowski-Qwen2.5-32B-Instruct-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -4291,7 +4307,7 @@
     "Qwen2.5-7B-Instruct-Loom": {
         "checkpoint": "loom-fun/bartowski-Qwen2.5-7B-Instruct-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -4301,7 +4317,7 @@
     "Qwen2.5-VL-7B-Instruct-Loom": {
         "checkpoint": "loom-fun/ggml-org-Qwen2.5-VL-7B-Instruct-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "vision"
@@ -4322,7 +4338,7 @@
     "Qwen3-1.7B-Loom": {
         "checkpoint": "loom-fun/ggml-org-Qwen3-1.7B-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling",
@@ -4333,7 +4349,7 @@
     "Qwen3-14B-Loom": {
         "checkpoint": "loom-fun/ggml-org-Qwen3-14B-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling",
@@ -4344,7 +4360,7 @@
     "Qwen3-30B-A3B-Instruct-2507-Loom": {
         "checkpoint": "loom-fun/unsloth-Qwen3-30B-A3B-Instruct-2507-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -4354,7 +4370,7 @@
     "Qwen3-4B-Instruct-2507-Loom": {
         "checkpoint": "loom-fun/unsloth-Qwen3-4B-Instruct-2507-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling"
@@ -4603,7 +4619,7 @@
     "Spark-X2.5-4B-Loom": {
         "checkpoint": "loom-fun/XHToken-Spark-X2.5-4B-loom",
         "recipe": "loom",
-        "suggested": true,
+        "suggested": false,
         "labels": [
             "chat",
             "tool-calling",
