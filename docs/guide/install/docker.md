@@ -334,15 +334,17 @@ Verify the connection with `docker exec lemonade-server podman-remote info`,
 then use the Backend Manager to install a container backend.
 
 When `lemond` itself runs in a container on a bridge network, set
-`LEMONADE_PODMAN_HOST=host.docker.internal` and add `host.docker.internal:host-gateway`
+`LEMONADE_PODMAN_HOST=host.docker.internal` and
+`LEMONADE_PODMAN_ALLOW_NON_LOOPBACK=1`, and add `host.docker.internal:host-gateway`
 to the container's `extra_hosts`. Lemonade resolves that name to the host gateway and
 publishes rootless backend ports on that address instead of `127.0.0.1`. Model files
 must also have identical absolute paths on the host and in the Lemonade container.
 
-> **Network exposure:** Publishing on a non-loopback `LEMONADE_PODMAN_HOST` can expose
-> backend endpoints directly, bypassing Lemonade's API-key boundary. Use only on trusted
-> networks with appropriate firewall controls, or explicitly accept this exposure before
-> merging.
+> **Network exposure:** Non-loopback publishing requires
+> `LEMONADE_PODMAN_ALLOW_NON_LOOPBACK=1`. It can expose backend endpoints directly,
+> bypass Lemonade's API-key boundary, and send plaintext HTTP. Use only on trusted
+> networks with appropriate firewall controls, or explicitly accept these risks before
+> deploying.
 
 > **Security note:** Access to the Podman socket permits arbitrary container
 > operations as the host user, even when mounted read-only. Only grant it to a

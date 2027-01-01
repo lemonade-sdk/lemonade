@@ -178,6 +178,7 @@ public:
 
 private:
     const char* tool_name(ContainerTool tool) const;
+    void validate_backend_host(const std::string& host) const;
     CommandResult invoke(const std::vector<std::string>& args, int timeout_seconds,
                          bool capture_stderr = true) const;
     void remove_network(const std::string& name) const;

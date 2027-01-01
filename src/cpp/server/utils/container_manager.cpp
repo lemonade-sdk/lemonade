@@ -199,6 +199,17 @@ std::string resolve_ipv4(const std::string& host) {
 #endif
 }
 
+bool is_loopback_host(const std::string& host) {
+    if (host == "localhost" || host == "::1") return true;
+#ifndef _WIN32
+    in_addr address{};
+    return inet_pton(AF_INET, host.c_str(), &address) == 1 &&
+           (ntohl(address.s_addr) >> 24) == 127;
+#else
+    return host == "127.0.0.1";
+#endif
+}
+
 #ifndef _WIN32
 // A non-loopback publish address can belong to the Podman host rather than to
 // lemond's network namespace. Try a local bind first, then probe the address
@@ -291,23 +302,36 @@ ContainerManager& ContainerManager::global() {
     return instance;
 }
 
+void ContainerManager::validate_backend_host(const std::string& host) const {
+    if (!is_loopback_host(host) &&
+        host_.env("LEMONADE_PODMAN_ALLOW_NON_LOOPBACK") != "1") {
+        throw std::runtime_error(
+            "LEMONADE_PODMAN_HOST must be a loopback address unless "
+            "LEMONADE_PODMAN_ALLOW_NON_LOOPBACK=1 is set: " + host);
+    }
+}
+
 std::string ContainerManager::rootless_backend_host() const {
     const std::string configured = host_.env("LEMONADE_PODMAN_HOST");
-    std::lock_guard<std::mutex> lock(rootless_backend_host_mutex_);
-    if (rootless_backend_host_cache_ && configured == rootless_backend_host_configured_) {
-        return *rootless_backend_host_cache_;
-    }
-
-    std::string resolved = "127.0.0.1";
-    if (!configured.empty()) {
-        resolved = resolve_ipv4(configured);
-        if (resolved.empty()) {
-            throw std::runtime_error("LEMONADE_PODMAN_HOST must resolve to an IPv4 address: " +
-                                     configured);
+    std::string resolved;
+    {
+        std::lock_guard<std::mutex> lock(rootless_backend_host_mutex_);
+        if (rootless_backend_host_cache_ && configured == rootless_backend_host_configured_) {
+            resolved = *rootless_backend_host_cache_;
+        } else {
+            resolved = "127.0.0.1";
+            if (!configured.empty()) {
+                resolved = resolve_ipv4(configured);
+                if (resolved.empty()) {
+                    throw std::runtime_error(
+                        "LEMONADE_PODMAN_HOST must resolve to an IPv4 address: " + configured);
+                }
+            }
+            rootless_backend_host_configured_ = configured;
+            rootless_backend_host_cache_ = resolved;
         }
     }
-    rootless_backend_host_configured_ = configured;
-    rootless_backend_host_cache_ = resolved;
+    validate_backend_host(resolved);
     return resolved;
 }
 
@@ -650,6 +674,7 @@ std::vector<std::string> ContainerManager::run_command(const ContainerRunSpec& s
         const std::string port = std::to_string(spec.port);
         const std::string backend_host =
             spec.backend_host.empty() ? rootless_backend_host() : spec.backend_host;
+        validate_backend_host(backend_host);
         argv.push_back("-p");
         argv.push_back(backend_host + ":" + port + ":" + port);
     }

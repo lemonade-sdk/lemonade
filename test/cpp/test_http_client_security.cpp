@@ -7,7 +7,9 @@
 // effective under the Release build the CI `default` preset uses, where
 // -DNDEBUG would compile assert() to a no-op.
 
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <vector>
@@ -20,6 +22,26 @@
 using lemon::utils::HttpClient;
 using lemon::utils::HttpSecurityPolicy;
 using lemon::utils::MultipartField;
+
+#ifndef _WIN32
+class EnvVarGuard {
+public:
+    explicit EnvVarGuard(const char* name) : name_(name) {
+        const char* value = std::getenv(name);
+        present_ = value != nullptr;
+        if (present_) value_ = value;
+    }
+    ~EnvVarGuard() {
+        if (present_) setenv(name_.c_str(), value_.c_str(), 1);
+        else unsetenv(name_.c_str());
+    }
+
+private:
+    std::string name_;
+    std::string value_;
+    bool present_ = false;
+};
+#endif
 
 struct TestResult {
     int passed = 0;
@@ -275,6 +297,72 @@ int main() {
     // the ExternalHttpsOnly policy configuration in apply_http_security_policy()
     // and by the AllowInsecureHttp file://-block, which uses the same libcurl
     // mechanism to restrict redirect targets.
+
+#ifndef _WIN32
+    {
+        httplib::Server proxy;
+        const int proxy_port = proxy.bind_to_any_port("127.0.0.1");
+        if (proxy_port <= 0) {
+            r.check(false, "proxy: failed to bind proxy test server");
+        } else {
+            std::atomic<int> proxy_requests{0};
+            proxy.set_pre_routing_handler(
+                [&proxy_requests](const httplib::Request&, httplib::Response& res) {
+                    ++proxy_requests;
+                    res.set_content("proxy", "text/plain");
+                    return httplib::Server::HandlerResponse::Handled;
+                });
+            std::thread proxy_thread([&proxy]() { proxy.listen_after_bind(); });
+            proxy.wait_until_ready();
+            EnvVarGuard http_proxy_guard("http_proxy");
+            EnvVarGuard https_proxy_guard("HTTP_PROXY");
+            EnvVarGuard no_proxy_guard("no_proxy");
+            EnvVarGuard no_proxy_upper_guard("NO_PROXY");
+            const std::string proxy_url = "http://127.0.0.1:" + std::to_string(proxy_port);
+            setenv("http_proxy", proxy_url.c_str(), 1);
+            setenv("HTTP_PROXY", proxy_url.c_str(), 1);
+            unsetenv("no_proxy");
+            unsetenv("NO_PROXY");
+
+            try {
+                const bool reachable =
+                    HttpClient::is_reachable(base + "/ok", 5, HttpSecurityPolicy::TrustedLoopback);
+                r.check(reachable && proxy_requests == 0,
+                        "loopback: readiness ignores environment proxy");
+            } catch (const std::exception& e) {
+                r.check(false, std::string("loopback: readiness ignores environment proxy (threw: ") +
+                                           e.what() + ")");
+            }
+            try {
+                auto resp = HttpClient::post(base + "/post-ok", "{}", {}, 5,
+                                             HttpSecurityPolicy::TrustedLoopback);
+                r.check(resp.status_code == 200 && resp.body == "post-ok" && proxy_requests == 0,
+                        "loopback: non-streaming POST ignores environment proxy");
+            } catch (const std::exception& e) {
+                r.check(false, std::string("loopback: non-streaming POST ignores environment proxy (threw: ") +
+                                           e.what() + ")");
+            }
+            try {
+                std::string streamed_body;
+                auto resp = HttpClient::post_stream(
+                    base + "/post-ok", "{}",
+                    [&streamed_body](const char* data, size_t length) {
+                        streamed_body.append(data, length);
+                        return true;
+                    },
+                    {}, 5, nullptr, HttpSecurityPolicy::TrustedLoopback);
+                r.check(resp.status_code == 200 && streamed_body == "post-ok" &&
+                            proxy_requests == 0,
+                        "loopback: streaming POST ignores environment proxy");
+            } catch (const std::exception& e) {
+                r.check(false, std::string("loopback: streaming POST ignores environment proxy (threw: ") +
+                                           e.what() + ")");
+            }
+            proxy.stop();
+            proxy_thread.join();
+        }
+    }
+#endif
 
     svr.stop();
     server_thread.join();

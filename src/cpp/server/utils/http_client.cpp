@@ -682,9 +682,11 @@ bool apply_http_security_policy(
 
     switch (policy) {
         case HttpSecurityPolicy::TrustedLoopback:
-            // Managed loopback backends are plain HTTP and must never redirect.
+            // Managed backends are plain HTTP, must never redirect, and must not
+            // inherit ambient proxy settings.
             return set(CURLOPT_FOLLOWLOCATION, 0L) &&
-                   set_proto(CURLOPT_PROTOCOLS_STR, CURLOPT_PROTOCOLS, "HTTP", 1L /* CURLPROTO_HTTP */);
+                   set_proto(CURLOPT_PROTOCOLS_STR, CURLOPT_PROTOCOLS, "HTTP", 1L /* CURLPROTO_HTTP */) &&
+                   set(CURLOPT_PROXY, "");
         case HttpSecurityPolicy::AllowInsecureHttp:
             return apply_protocols("HTTP,HTTPS", "HTTP,HTTPS");
         case HttpSecurityPolicy::ExternalHttpsOnly:

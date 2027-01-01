@@ -508,6 +508,7 @@ void test_remote_podman_client() {
 
     FakeHost addressed = remote;
     addressed.env["LEMONADE_PODMAN_HOST"] = "192.0.2.10";
+    addressed.env["LEMONADE_PODMAN_ALLOW_NON_LOOPBACK"] = "1";
     const ContainerManager addressed_manager(addressed.host());
     check("remote rootless Podman uses the configured backend address",
           addressed_manager.rootless_backend_host() == "192.0.2.10" &&
@@ -529,6 +530,7 @@ void test_remote_podman_client() {
 
     FakeHost allocating = remote;
     allocating.env["LEMONADE_PODMAN_HOST"] = "192.0.2.10";
+    allocating.env["LEMONADE_PODMAN_ALLOW_NON_LOOPBACK"] = "1";
     allocating.occupied_ports = {{"192.0.2.10", 8001}};
     const ContainerManager allocating_manager(allocating.host());
     check("port allocation checks the configured publish address",
@@ -536,12 +538,47 @@ void test_remote_podman_client() {
 
     FakeHost changing = remote;
     changing.env["LEMONADE_PODMAN_HOST"] = "127.0.0.1";
+    changing.env["LEMONADE_PODMAN_ALLOW_NON_LOOPBACK"] = "1";
     const ContainerManager changing_manager(changing.host());
     check("the resolved backend address is cached",
           changing_manager.rootless_backend_host() == "127.0.0.1");
     changing.env["LEMONADE_PODMAN_HOST"] = "192.0.2.10";
     check("changing the configured address refreshes the cache",
           changing_manager.rootless_backend_host() == "192.0.2.10");
+
+    FakeHost rejected = remote;
+    rejected.env["LEMONADE_PODMAN_HOST"] = "192.0.2.10";
+    bool rejected_host = false;
+    try {
+        (void)ContainerManager(rejected.host()).rootless_backend_host();
+    } catch (const std::runtime_error&) {
+        rejected_host = true;
+    }
+    check("non-loopback host requires explicit opt-in", rejected_host);
+
+    ContainerRunSpec rejected_spec = example_spec();
+    rejected_spec.backend_host = "192.0.2.20";
+    bool rejected_command = false;
+    try {
+        (void)ContainerManager(rejected.host()).run_command(rejected_spec);
+    } catch (const std::runtime_error&) {
+        rejected_command = true;
+    }
+    check("run_command rejects non-loopback spec host without opt-in", rejected_command);
+
+    FakeHost loopback_alias = remote;
+    loopback_alias.env["LEMONADE_PODMAN_HOST"] = "127.0.0.2";
+    check("loopback aliases do not require opt-in",
+          ContainerManager(loopback_alias.host()).rootless_backend_host() == "127.0.0.2");
+
+    changing.env.erase("LEMONADE_PODMAN_ALLOW_NON_LOOPBACK");
+    bool cache_rejected = false;
+    try {
+        (void)changing_manager.rootless_backend_host();
+    } catch (const std::runtime_error&) {
+        cache_rejected = true;
+    }
+    check("cached non-loopback address is revalidated when opt-in is removed", cache_rejected);
 
 #if !defined(_WIN32) && !defined(__APPLE__)
     const int listener = socket(AF_INET, SOCK_STREAM, 0);
