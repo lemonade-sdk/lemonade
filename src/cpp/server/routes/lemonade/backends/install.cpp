@@ -39,7 +39,7 @@ const RouteError kInvalidCloudOption{
     "`declared_models` has more than 256 entries, an entry without a `checkpoint` or with a "
     "field other than `checkpoint` and `labels`, a repeated `checkpoint`, two that register "
     "under one model name, a `checkpoint` that is empty, over 256 characters, contains "
-    "whitespace or a control character, or names a model that is not a chat model, or "
+    "whitespace or a control character, or "
     "`labels` that are malformed or name a mode a cloud model cannot serve"};
 
 ordered_json install_schema() {
