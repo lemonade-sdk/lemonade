@@ -23,7 +23,16 @@ inline const BackendDescriptor descriptor = {
     /*selectable_backend*/ false,  // rocm is the only backend
     /*uses_ctx_size*/   true,
     /*dynamic_models*/  false,
-    /*options*/ {},
+    /*options*/ {
+        // #4505: small Halogen checkpoints can fit next to other local servers;
+        // let per-model options relax the recipe-wide exclusivity instead of
+        // flipping the descriptor default for everyone.
+        {"slot_policy", "", "exclusive_host",
+         "ARGS",
+         "Slot/eviction policy for this model: exclusive_host (default, owns the machine), "
+         "standard (counts toward LRU slots), or coexist_by_type (one server per model type)",
+         "Eviction", true},
+    },
     /*support*/ {
         {"rocm", BackendTier::Guest, BackendFormat::Container, {"linux"}, {{"amd_gpu", {"gfx1151"}}}, /*device_summary*/ "AMD Strix Halo"},
     },
