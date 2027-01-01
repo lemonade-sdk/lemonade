@@ -84,6 +84,42 @@ Discovery is unchanged — `GET <base_url>/models`, which these providers serve 
 
 Relayed requests take no router slot — there is no local model to load — so they do not appear in `/v1/stats`.
 
+### Providers with no model listing
+
+Discovery needs `GET <base_url>/models`. A provider that does not serve it, or that leaves a model out of it, has nothing for `lemond` to register. Name the models yourself with `--model`, once per model:
+
+```bash
+lemonade cloud install acme \
+  --base-url https://gateway.example.com/v1 \
+  --model vendor.model-a \
+  --model vendor.model-b
+```
+
+Declared models are registered in addition to whatever the provider lists, as `<provider>.<id>` like any other cloud model, and the id is sent upstream unchanged. The name is cleaned up the way a listed id's is: for provider `acme`, both `foo` and `accounts/acme/models/foo` register as `acme.foo`. A model the provider also lists as a chat model keeps the provider's metadata, and a declared id whose name a listed model already holds is accepted but not registered. A declared model has none, so its capability labels come from its id and from the `labels` it is declared with, and it reports no context window or price. A declared id is taken at your word: it is registered as a chat model whatever its name suggests, and even when the provider lists it as something other than a chat model, so a model that answers `/chat/completions` under an unusual name or listing can be used. An id is refused only when it would get the same name as another declared id, as `foo` and `accounts/acme/models/foo` do. Labels are refused when they name a mode other than `chat`, the only one a cloud model serves.
+
+With no listing to call, `lemond` cannot check the API key when the provider is installed: `models discovered` counts the declared models either way, and a wrong key shows up as an upstream error on the first request. A provider that answers the listing request with `401` has rejected the key: nothing is registered for it, declared or not, until it is given a key it accepts.
+
+The list persists per provider in `config.json`. A later `cloud install` that omits `--model` keeps it; one that passes `--model` replaces it, and the next request uses the new ids even for a model that is already loaded. To clear it, send `"declared_models": []` to [`POST /v1/install`](../../api/lemonade.md).
+
+In the API, `system-info` and `config.json` the list is `declared_models`, an array of model definitions. Only `checkpoint`, the upstream model id, is required; `labels` is optional and takes the [model labels](../../api/openai.md#model-labels). `--model ID` declares `{"checkpoint": "ID"}`.
+
+```json
+"declared_models": [
+  {"checkpoint": "vendor.model-a"},
+  {"checkpoint": "vendor.model-b", "labels": ["vision", "tool-calling"]}
+]
+```
+
+Oracle Cloud Infrastructure Generative AI is one such provider: its OpenAI-compatible endpoint serves chat completions but no model listing.
+
+```bash
+export LEMONADE_OCI_API_KEY=sk-XXXXX
+lemonade cloud install oci \
+  --base-url https://inference.generativeai.us-chicago-1.oci.oraclecloud.com/openai/v1 \
+  --model xai.grok-4.3 \
+  --model meta.llama-3.3-70b-instruct
+```
+
 ## Using cloud models
 
 Cloud-discovered models use a dot-namespaced name: `<provider>.<upstream-id>`. For example, after installing Fireworks you'll see entries like:
@@ -167,7 +203,7 @@ A common admin pattern: set `LEMONADE_FIREWORKS_API_KEY` in the systemd / Docker
 | Provider installed but `models_discovered: 0` in `system-info` | No resolvable key — env var missing or runtime key not POSTed. |
 | `POST /v1/cloud/auth` returns 409 | Env var is set for that provider. Unset it or use the env-var value going forward. |
 | Chat returns "No API key for cloud provider X" | Same as above — check `LEMONADE_<PROVIDER>_API_KEY` is exported in `lemond`'s environment, not your shell. |
-| Cloud model missing from `/v1/models` | Provider doesn't expose it as chat-capable, or discovery failed. Check `lemond` logs for warnings from the `Cloud` component. |
+| Cloud model missing from `/v1/models` | Provider doesn't expose it as chat-capable, or discovery failed. Check `lemond` logs for warnings from the `Cloud` component. If the provider has no `/models` endpoint or omits the model, declare it with `--model`. |
 | Chat completions returns "speaks the 'anthropic' wire format" | The provider was installed with `--wire-format anthropic`; send the request to `POST /v1/messages` instead. With `stream: true` this arrives as an SSE error frame on a `200`, not a `400`. |
 | An `anthropic` provider 401s with a valid key | It likely expects `x-api-key` rather than the default `Authorization: Bearer `. Re-install with `--auth-header-name x-api-key --auth-header-prefix ""`. With `stream: true` on `/v1/messages` the `401` appears as an SSE `error` event on a `200`, so check the event body rather than the status code. |
 

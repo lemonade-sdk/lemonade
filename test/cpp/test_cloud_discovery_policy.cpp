@@ -11,11 +11,14 @@
 // effective under the Release build the CI `default` preset uses, where
 // -DNDEBUG would compile assert() to a no-op.
 
+#include <algorithm>
 #include <cstdio>
+#include <initializer_list>
 #include <map>
 #include <atomic>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <httplib.h>
 
@@ -1376,6 +1379,207 @@ int main() {
                                       {"supported_openai_params", nlohmann::json::array({"temperature"})}};
             r.check(!has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
                     "merge: openai parameter metadata suppresses the o1 reasoning inference");
+        }
+    }
+
+    // Declared models: registered in addition to the listing, and the only
+    // models a provider with no /models endpoint can have.
+    {
+        using Declared = CloudProviderRegistry::DeclaredModel;
+        const auto declare = [](std::initializer_list<const char*> checkpoints) {
+            std::vector<Declared> declared;
+            for (const char* checkpoint : checkpoints) {
+                declared.push_back(Declared{checkpoint, {}});
+            }
+            return declared;
+        };
+        std::vector<lemon::ModelInfo> models;
+        models.push_back(CloudServer::build_discovered_model(
+            "acme", nlohmann::json{{"id", "listed-model"}, {"context_length", 8000}}, nullptr));
+        CloudServer::append_declared_models("acme", declare({"listed-model", "declared-model"}),
+                                            models);
+        r.check(models.size() == 2, "declared: an id the listing already has is not added twice");
+        r.check(models[0].checkpoint() == "listed-model" && models[0].max_context_window == 8000,
+                "declared: the listed entry keeps the provider's own metadata");
+        r.check(models[1].model_name == "acme.declared-model" &&
+                    models[1].checkpoint() == "declared-model" &&
+                    models[1].recipe == "cloud" && models[1].cloud_provider == "acme",
+                "declared: an unlisted id becomes a cloud model under the provider's namespace");
+
+        std::vector<lemon::ModelInfo> none;
+        CloudServer::append_declared_models("acme", declare({}), none);
+        r.check(none.empty(), "declared: an empty declared list adds nothing");
+
+        // "accounts/acme/models/foo" and "foo" both become "acme.foo".
+        std::vector<lemon::ModelInfo> wrapped;
+        wrapped.push_back(CloudServer::build_discovered_model(
+            "acme", nlohmann::json{{"id", "accounts/acme/models/foo"}}, nullptr));
+        CloudServer::append_declared_models("acme", declare({"foo"}), wrapped);
+        r.check(wrapped.size() == 1 && wrapped[0].checkpoint() == "accounts/acme/models/foo",
+                "declared: an id whose public name a listed model holds is skipped");
+
+        // The chat-only rule a listing goes through reads the id; a declared
+        // id is the operator's word and is not put through it.
+        const auto unusual =
+            declare({"openai/gpt-4o-audio-preview", "acme/lsd-chat-7b", "text-embedding-3-small"});
+        r.check(CloudServer::validate_declared_models("acme", unusual).empty(),
+                "declared: an id is not refused for what its name suggests");
+        std::vector<lemon::ModelInfo> by_name;
+        CloudServer::append_declared_models("acme", unusual, by_name);
+        r.check(by_name.size() == 3 &&
+                    by_name[0].checkpoint() == "openai/gpt-4o-audio-preview" &&
+                    by_name[1].checkpoint() == "acme/lsd-chat-7b" &&
+                    by_name[2].checkpoint() == "text-embedding-3-small",
+                "declared: an id is registered whatever its name suggests");
+        r.check(std::all_of(by_name.begin(), by_name.end(), [](const lemon::ModelInfo& m) {
+                    return m.type == lemon::ModelType::LLM && m.recipe == "cloud";
+                }),
+                "declared: an id with an unusual name is still a cloud chat model");
+
+        r.check(CloudServer::validate_declared_models("acme", declare({"foo", "bar"})).empty(),
+                "declared: distinct public names are no conflict");
+        r.check(CloudServer::validate_declared_models("acme", declare({})).empty(),
+                "declared: an empty list is no conflict");
+        r.check(!CloudServer::validate_declared_models("acme", declare({"foo", "acme/foo"})).empty(),
+                "declared: an id and its provider-prefixed form conflict");
+        r.check(!CloudServer::validate_declared_models(
+                     "acme", declare({"bar", "foo", "accounts/acme/models/foo"})).empty(),
+                "declared: an id and its accounts/.../models/ form conflict");
+
+        // Declared labels describe the model the declaration registers.
+        std::vector<lemon::ModelInfo> labelled;
+        CloudServer::append_declared_models(
+            "acme", {Declared{"plain-model", {}}, Declared{"seeing-model", {"vision", "chat"}}},
+            labelled);
+        r.check(labelled.size() == 2 && !has_label(labelled[0].labels, "vision") &&
+                    labelled[0].input_modalities.empty(),
+                "declared: an entry without labels claims no capability");
+        r.check(labelled.size() == 2 && has_label(labelled[1].labels, "vision") &&
+                    has_label(labelled[1].labels, "cloud") &&
+                    std::count(labelled[1].labels.begin(), labelled[1].labels.end(), "chat") == 1,
+                "declared: labels join the cloud and chat labels without repeating one");
+        r.check(labelled.size() == 2 &&
+                    labelled[1].input_modalities == std::vector<std::string>{"text", "image"},
+                "declared: a vision label gives the model its image input");
+
+        // A listed model keeps what the provider says about it.
+        std::vector<lemon::ModelInfo> listed;
+        listed.push_back(CloudServer::build_discovered_model(
+            "acme", nlohmann::json{{"id", "listed-model"}}, nullptr));
+        CloudServer::append_declared_models("acme", {Declared{"listed-model", {"vision"}}},
+                                            listed);
+        r.check(listed.size() == 1 && !has_label(listed[0].labels, "vision"),
+                "declared: labels do not reach a model the provider lists");
+
+        // The cloud backend serves chat and nothing else.
+        r.check(!CloudServer::validate_declared_models(
+                     "acme", {Declared{"some-model", {"embeddings"}}}).empty(),
+                "declared: a label naming a mode cloud does not serve is refused");
+        std::vector<lemon::ModelInfo> wrong_mode;
+        CloudServer::append_declared_models("acme", {Declared{"some-model", {"embeddings"}}},
+                                            wrong_mode);
+        r.check(wrong_mode.empty(),
+                "declared: an entry whose labels name another mode is skipped");
+    }
+
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        r.check(port > 0, "declared: bound a local port for the no-listing provider");
+        if (port > 0) {
+            // No /models route registered: httplib answers 404, as a provider
+            // without a listing endpoint does.
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+
+            CloudProviderRegistry registry;
+            CloudProviderRegistry::InstallOptions options;
+            options.allow_insecure_http = true;
+            options.declared_models = std::vector<CloudProviderRegistry::DeclaredModel>{
+                {"vendor.model-a", {}}, {"vendor.model-b", {}}};
+            registry.install("nolist", base_url, options);
+
+            r.check(CloudServer::discover_provider_models(registry, "nolist").empty(),
+                    "declared: no API key -> nothing registered, declared or not");
+
+            registry.set_runtime_key("nolist", "test-key");
+            auto models = CloudServer::discover_provider_models(registry, "nolist");
+            r.check(models.size() == 2,
+                    "declared: a 404 listing still yields the declared models");
+            if (models.size() == 2) {
+                r.check(models[0].checkpoint() == "vendor.model-a" &&
+                            models[1].checkpoint() == "vendor.model-b",
+                        "declared: models keep the declared order and upstream ids");
+            }
+
+            CloudProviderRegistry::InstallOptions cleared;
+            cleared.declared_models = std::vector<CloudProviderRegistry::DeclaredModel>{};
+            registry.install("nolist", base_url, cleared);
+            r.check(CloudServer::discover_provider_models(registry, "nolist").empty(),
+                    "declared: clearing the list leaves a 404 listing with no models");
+
+            svr.stop();
+            server_thread.join();
+        }
+    }
+
+    // A listing overrules a declaration on the key, not on what a model is.
+    {
+        httplib::Server svr;
+        std::atomic<int> listing_status{200};
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        r.check(port > 0, "declared: bound a local port for the listing provider");
+        if (port > 0) {
+            svr.Get("/v1/models",
+                    [&listing_status](const httplib::Request&, httplib::Response& res) {
+                res.status = listing_status.load();
+                res.set_content(R"json({"data": [
+                    {"id": "vendor.model-a", "supports_chat": false},
+                    {"id": "vendor.model-c"}
+                ]})json", "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+
+            CloudProviderRegistry registry;
+            CloudProviderRegistry::InstallOptions options;
+            options.allow_insecure_http = true;
+            options.declared_models = std::vector<CloudProviderRegistry::DeclaredModel>{
+                {"vendor.model-a", {}}, {"vendor.model-b", {}}};
+            registry.install("listing", base_url, options);
+            registry.set_runtime_key("listing", "test-key");
+
+            auto models = CloudServer::discover_provider_models(registry, "listing");
+            r.check(models.size() == 3 && models[0].checkpoint() == "vendor.model-c" &&
+                        models[1].checkpoint() == "vendor.model-a" &&
+                        models[2].checkpoint() == "vendor.model-b",
+                    "declared: an id the listing marks as not a chat model is registered");
+
+            listing_status = 401;
+            r.check(CloudServer::discover_provider_models(registry, "listing").empty(),
+                    "declared: a listing that rejects the key registers nothing");
+
+            // Not a verdict on the key: a gateway answers 403 for a route it does not serve.
+            listing_status = 403;
+            r.check(CloudServer::discover_provider_models(registry, "listing").size() == 2,
+                    "declared: a 403 listing still yields the declared models");
+
+            listing_status = 503;
+            r.check(CloudServer::discover_provider_models(registry, "listing").size() == 2,
+                    "declared: a failing listing still yields the declared models");
+
+            CloudServer::ListingVerdict verdict;
+            listing_status = 401;
+            CloudServer::discover_models("listing", "test-key", base_url,
+                                         /*allow_insecure_http=*/true, {}, "openai",
+                                         /*listing_optional=*/true, &verdict);
+            r.check(verdict.key_rejected,
+                    "verdict: a 401 is the provider rejecting the key");
+
+            svr.stop();
+            server_thread.join();
         }
     }
 

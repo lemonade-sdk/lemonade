@@ -2475,6 +2475,9 @@ The same backend can carry different labels on different operating systems. Each
     - `auth_header_name` - Header this provider's API key is sent in (default `Authorization`).
     - `auth_header_prefix` - Value prefix placed before the key (default `Bearer `).
     - `wire_format` - Request/response shape this provider speaks: `openai` (default) or `anthropic`.
+    - `declared_models` - Models declared for this provider, registered in addition to the ones it lists. Empty when none are declared.
+      - `checkpoint` - The upstream model id.
+      - `labels` - The labels declared for the model; absent when none are.
     - `env_var` - Canonical environment variable name for this provider's API key (e.g. `LEMONADE_FIREWORKS_API_KEY`). The variable's *name* is reported, never its value.
     - `env_var_set` - `true` if the env var is set in `lemond`'s environment.
     - `runtime_key_set` - `true` if an in-memory key has been supplied through [`POST /v1/cloud/auth`](#post-v1cloudauth) since `lemond` started.
@@ -2510,9 +2513,10 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `auth_header_name` | No | Cloud providers: the header that carries the API key. Defaults to `"Authorization"`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `auth_header_prefix` | No | Cloud providers: the text before the key in that header. Defaults to `"Bearer "`; pass `""` for gateways that expect the bare key. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `wire_format` | No | Cloud providers: `"openai"` or `"anthropic"`. An `"anthropic"` provider is served only through [`POST /v1/messages`](./anthropic.md#post-v1messages). Defaults to `"openai"`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `declared_models` | No | Cloud providers: models to register in addition to the ones the provider lists, for a provider with no `/models` endpoint or one that omits a model. Each entry is a model definition with a required `checkpoint`, the upstream model id, and optional `labels`; see [Model Labels](./openai.md#model-labels). Replaces the declared list; pass `[]` to clear it. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `subscribe` | No | Only applies when `stream` is `true`. If `false`, the server owns the download and answers at once with a snapshot of its job, which [`GET /v1/downloads`](#get-v1downloads) and [`POST /v1/downloads/control`](#post-v1downloadscontrol) then report and control. With `true`, closing the stream cancels the download. Defaults to `true`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
-Errors carry an `error` string, except a cloud provider's field that has the right type but fails the provider checks, which carries an `error` object: a missing or empty `provider` or `base_url`, an invalid `provider`, `base_url`, `auth_header_name` or `auth_header_prefix`, or an `http://` base URL without `allow_insecure_http`.
+Errors carry an `error` string, except a cloud provider's field that has the right type but fails the provider checks, which carries an `error` object: a missing or empty `provider` or `base_url`, an invalid `provider`, `base_url`, `auth_header_name`, `auth_header_prefix` or `declared_models`, or an `http://` base URL without `allow_insecure_http`.
 
 ### Install a Cloud Provider
 <sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>
@@ -2660,6 +2664,7 @@ data: {"file": "llama-b11393-bin-ubuntu-vulkan-x64.tar.gz", "file_index": 1, "to
   "auth_header_name": "Authorization",
   "auth_header_prefix": "Bearer ",
   "wire_format": "openai",
+  "declared_models": [],
   "models_discovered": 0,
   "auth_state": {"env_var_set": false, "runtime_key_set": false}
 }
@@ -2697,7 +2702,10 @@ A cloud provider registered.
 - `auth_header_name` - The header that carries the API key.
 - `auth_header_prefix` - The text before the key in that header.
 - `wire_format` - The API the provider speaks: `openai` or `anthropic`.
-- `models_discovered` - Chat models discovered with the resolved API key; `0` when no key resolves.
+- `declared_models` - The provider's declared models; empty when none are declared.
+  - `checkpoint` - The upstream model id.
+  - `labels` - The labels declared for the model; absent when none are.
+- `models_discovered` - Chat models registered with the resolved API key, listed and declared together; `0` when no key resolves or the provider answers its model listing with `401`.
 - `auth_state` - Which API keys are set for the provider.
   - `env_var_set` - Whether `LEMONADE_<PROVIDER>_API_KEY` is set for `lemond`.
   - `runtime_key_set` - Whether a key is held in `lemond`'s memory.
@@ -2756,7 +2764,7 @@ A `progress` event reports one file; a `complete` event follows the last one, an
 | `400` |  | A cloud install is missing `provider` or `base_url`, or one is empty |
 | `400` |  | `provider` is longer than 64 characters or not lowercase `[a-z0-9_-]` |
 | `400` |  | `base_url` does not start with `https://` or `http://`, has no host, or contains whitespace |
-| `400` |  | `auth_header_name` is empty, over 128 characters or not a valid HTTP header name, or `auth_header_prefix` is over 128 characters or contains a control character |
+| `400` |  | `auth_header_name` is empty, over 128 characters or not a valid HTTP header name, or `auth_header_prefix` is over 128 characters or contains a control character, or `declared_models` has more than 256 entries, an entry without a `checkpoint` or with a field other than `checkpoint` and `labels`, a repeated `checkpoint`, two that register under one model name, a `checkpoint` that is empty, over 256 characters, contains whitespace or a control character, or `labels` that are malformed or name a mode a cloud model cannot serve |
 | `400` | `insecure_http_requires_opt_in` | The provider's base URL is `http://`, an API key would be sent to it, and neither this request nor an earlier install sets `allow_insecure_http` |
 | `500` |  | The request fails unexpectedly |
 <!-- END GENERATED: lemonade.install -->
@@ -3003,7 +3011,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `auth_state` - Which API keys are set for the provider.
   - `env_var_set` - Whether `LEMONADE_<PROVIDER>_API_KEY` is set for `lemond`.
   - `runtime_key_set` - Whether a key is held in `lemond`'s memory.
-- `models_discovered` - Chat models discovered with the key; `0` when discovery fails.
+- `models_discovered` - Chat models registered with the key, listed and declared together. `0` when the provider answers its model listing with `401`; any other listing failure leaves only the declared models. When a later request for the same provider finished first, it is the number that request registered.
 - `warnings` - Present when the provider's base URL is `http://`.
 - `warning` - The warnings joined into one string, for older clients.
 

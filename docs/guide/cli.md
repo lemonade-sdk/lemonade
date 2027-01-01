@@ -851,6 +851,7 @@ lemonade cloud install PROVIDER --base-url URL [--api-key KEY]
 | `--auth-header-name HEADER` | No | Header carrying the API key. Default `Authorization`. |
 | `--auth-header-prefix PREFIX` | No | Value prefix before the key. Default `Bearer `; pass `""` for none. |
 | `--wire-format FORMAT` | No | `openai` (default) or `anthropic`. `anthropic` providers are reachable via `POST /v1/messages` only. |
+| `--model ID` | No | Upstream model id to register in addition to the ones the provider lists. Repeatable. The given ids replace the provider's declared list. |
 
 Omitted options keep the provider's current setting, so re-running `cloud install` to change only the base URL won't reset a custom auth header.
 
