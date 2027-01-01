@@ -25,7 +25,8 @@ inline const BackendDescriptor descriptor = {
     /*options*/ {
         {"flm_args", "--flm-args", "", "ARGS",
          "Safe flm serve tuning args: --pmode, --prefill-chunk-len, "
-         "--img-pre-resize, --socket, --q-len, --preemption",
+         "--img-pre-resize, --socket, --q-len, --preemption; for model folders "
+         "from extra_models_dir also --family, --xclbin-folder",
          "FastFlowLM Options"},
     },
     /*support*/ {

@@ -25,6 +25,9 @@
 #include <chrono>
 #include <fstream>
 #include <algorithm>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <lemon/utils/aixlog.hpp>
 
 #ifdef _WIN32
@@ -146,6 +149,39 @@ std::string FastFlowLMServer::download_model(const std::string& checkpoint, bool
     return checkpoint;
 }
 
+namespace {
+
+// Written by the threads that read flm's output, read by the load that started it.
+struct StartupError {
+    std::mutex mutex;
+    std::condition_variable reported;
+    std::string message;
+    bool loading = false;
+};
+
+// flm names a model folder itself, "<folder name>:local", and answers only to that name.
+std::string served_folder_name(const json& models) {
+    const std::string suffix = ":local";
+    if (models.contains("data")) {
+        for (const auto& entry : models["data"]) {
+            const std::string id = entry.value("id", std::string());
+            if (id.size() > suffix.size() &&
+                id.compare(id.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                return id;
+            }
+        }
+    }
+    return "";
+}
+
+// Whether flm reads the model in place from a folder the user supplied, instead of
+// managing it under a catalog tag.
+bool is_imported_folder(const ModelInfo& info) {
+    return info.source == local_origin::extra_models_dir;
+}
+
+}  // namespace
+
 void FastFlowLMServer::load(const std::string& model_name,
                             const ModelInfo& model_info,
                             const RecipeOptions& options,
@@ -154,11 +190,13 @@ void FastFlowLMServer::load(const std::string& model_name,
 
     int ctx_size = options.get_option("ctx_size");
     std::string flm_args = options.get_option("flm_args");
-    FLMArgResolution flm_arg_resolution = resolve_flm_args(flm_args, ctx_size);
+    const bool imported = is_imported_folder(model_info);
+    const FlmModelSource model_source =
+        imported ? FlmModelSource::Folder : FlmModelSource::Catalog;
+    FLMArgResolution flm_arg_resolution = resolve_flm_args(flm_args, ctx_size, model_source);
 
     std::cout << "[FastFlowLM] Options: ctx_size=" << ctx_size << std::endl;
     // Note: checkpoint_ is set by Router via set_model_metadata() before load() is called
-    // We use checkpoint_ (base class field) for FLM API calls
 
     if (fastflowlm::find_flm_in_path().empty()) {
         backend_manager_->install_backend(fastflowlm::spec()->recipe, "npu");
@@ -171,23 +209,25 @@ void FastFlowLMServer::load(const std::string& model_name,
             "\nVisit " + DRIVER_INSTALL_URL + " for driver installation instructions.");
     }
 
-    // Resolving the source can wait on a registry probe in auto mode, so an installed
-    // model must load without it.
-    const auto installed = fastflowlm::flm_installed_checkpoints();
-    if (!do_not_upgrade ||
-        std::find(installed.begin(), installed.end(), model_info.checkpoint()) == installed.end()) {
-        if (model_manager_ == nullptr) {
-            throw std::runtime_error("Model manager is unavailable while resolving the download source for: " +
-                                     model_info.checkpoint());
+    if (!imported) {
+        // Resolving the source can wait on a registry probe in auto mode, so an installed
+        // model must load without it.
+        const auto installed = fastflowlm::flm_installed_checkpoints();
+        if (!do_not_upgrade ||
+            std::find(installed.begin(), installed.end(), model_info.checkpoint()) == installed.end()) {
+            if (model_manager_ == nullptr) {
+                throw std::runtime_error("Model manager is unavailable while resolving the download source for: " +
+                                         model_info.checkpoint());
+            }
+            const RegistryId source = model_manager_->download_source_for(model_info);
+            download_model(model_info.checkpoint(), do_not_upgrade, source);
         }
-        const RegistryId source = model_manager_->download_source_for(model_info);
-        download_model(model_info.checkpoint(), do_not_upgrade, source);
     }
 
     port_ = choose_port();
 
     auto args = build_flm_serve_args(model_type_, model_info.checkpoint(),
-                                      ctx_size, port_, flm_arg_resolution);
+                                      ctx_size, port_, flm_arg_resolution, model_source);
 
     LOG(INFO, "FastFlowLM") << "Starting flm-server..." << std::endl;
     LOG(INFO, "ProcessManager") << "Starting process: \"" << flm_path << "\"";
@@ -203,11 +243,24 @@ void FastFlowLMServer::load(const std::string& model_name,
     // FLM has no /health route.
     command.ready_endpoint = model_type_ == ModelType::CLASSIFICATION ? "/v1/systemone/models"
                                                                       : "/api/tags";
+    auto startup_error = std::make_shared<StartupError>();
+    auto classify_line = [startup_error, classify = FlmOutputClassifier{}](
+                             const std::string& line) mutable {
+        {
+            std::lock_guard<std::mutex> lock(startup_error->mutex);
+            if (line.find("Loading model:") != std::string::npos) startup_error->loading = true;
+            if (startup_error->message.empty()) startup_error->message = flm_error_message(line);
+        }
+        startup_error->reported.notify_all();
+        return classify(line);
+    };
     try {
         // 5 minutes: large models can take time to load
-        const bool inherit_output = (log_level_ == "info") || is_debug();
+        // An imported folder's output is read at every log level, for flm's reason to
+        // refuse it.
+        const bool inherit_output = imported || (log_level_ == "info") || is_debug();
         start_server(std::make_unique<NativeProcess>(
-                         ProcessOutput{inherit_output, true, FlmOutputClassifier{}}),
+                         ProcessOutput{inherit_output, true, classify_line}),
                      command);
     } catch (const std::runtime_error&) {
         if (load_cancelled()) throw;
@@ -215,7 +268,35 @@ void FastFlowLMServer::load(const std::string& model_name,
         LOG(ERROR, "FastFlowLM") << "  1. Check if FLM is installed correctly: flm --version" << std::endl;
         LOG(ERROR, "FastFlowLM") << "  2. Try running: flm serve <model> --ctx-len 8192 --port 8001" << std::endl;
         LOG(ERROR, "FastFlowLM") << "  3. Check NPU drivers are installed (Windows only)" << std::endl;
+        if (imported) {
+            std::unique_lock<std::mutex> lock(startup_error->mutex);
+            // The threads that read flm's output can lag behind its exit.
+            startup_error->reported.wait_for(lock, std::chrono::milliseconds(500), [&] {
+                return !startup_error->message.empty();
+            });
+            if (!startup_error->message.empty()) {
+                // flm quotes the user's files, and invalid UTF-8 cannot go into a JSON reply.
+                const std::string reason =
+                    json::parse(json(startup_error->message)
+                                    .dump(-1, ' ', false, json::error_handler_t::replace))
+                        .get<std::string>();
+                const std::string message =
+                    "FastFlowLM could not load the model folder: " + reason;
+                if (startup_error->loading) throw std::runtime_error(message);
+                // Refused before loading began, so freeing memory for a retry cannot help.
+                throw ConfigurationException(message);
+            }
+        }
         throw;
+    }
+    served_model_ = checkpoint_;
+    if (imported) {
+        served_model_ = served_folder_name(read_context_metadata("/v1/models"));
+        if (served_model_.empty()) {
+            // The router's retry starts a second flm while this instance still exists.
+            stop_server();
+            throw std::runtime_error("FastFlowLM started but does not list the model folder");
+        }
     }
 }
 
@@ -229,7 +310,7 @@ json FastFlowLMServer::chat_completion(const json& request) {
     // FLM requires the checkpoint name in the request (e.g., "gemma3:4b")
     // (whereas llama-server ignores the model name field)
     json modified_request = request;
-    modified_request["model"] = checkpoint_;
+    modified_request["model"] = served_model_;
 
     return forward_request("/v1/chat/completions", modified_request);
 }
@@ -244,7 +325,7 @@ json FastFlowLMServer::completion(const json& request) {
     // FLM requires the checkpoint name in the request (e.g., "lfm2:1.2b")
     // (whereas llama-server ignores the model name field)
     json modified_request = request;
-    modified_request["model"] = checkpoint_;
+    modified_request["model"] = served_model_;
 
     return forward_request("/v1/completions", modified_request);
 }
@@ -434,7 +515,7 @@ void FastFlowLMServer::forward_streaming_request(const std::string& endpoint,
     // not the Lemonade model name (e.g., "Gemma3-4b-it-FLM")
     try {
         json request = json::parse(request_body);
-        request["model"] = checkpoint_;
+        request["model"] = served_model_;
         // FLM reports token usage on a stream only when asked. When the usage log
         // needs it and the client did not ask, Lemonade asks and drops the extra chunk.
         bool injected_usage = false;
@@ -508,6 +589,13 @@ public:
 
     std::vector<ModelInfo> discover_models(const BackendOpsContext&) const override {
         return flm_discover_models();
+    }
+
+    DownloadPolicy plan_download(const ModelInfo& info,
+                                 const BackendOpsContext& ctx) const override {
+        // Not flm's to pull: the shared path serves local files where they sit.
+        if (is_imported_folder(info)) return DownloadPolicy::Repository;
+        return BackendOps::plan_download(info, ctx);
     }
 
     bool is_downloaded(const ModelInfo& info, const BackendOpsContext&) const override {

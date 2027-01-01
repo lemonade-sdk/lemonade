@@ -1,5 +1,6 @@
 #include "lemon/backends/fastflowlm/flm_arg_resolver.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cctype>
 #include <cstddef>
@@ -14,7 +15,7 @@ namespace backends {
 namespace {
 
 constexpr std::size_t MAX_ARGUMENT_STRING_LENGTH = 4096;
-constexpr std::size_t MAX_ARGUMENT_TOKENS = 12;
+constexpr std::size_t MAX_ARGUMENT_TOKENS = 16;
 constexpr long long MAX_SERVE_CONCURRENCY = 1024;
 
 std::vector<std::string> tokenize(const std::string& input) {
@@ -119,7 +120,25 @@ std::string validate_preemption(const std::string& value) {
     throw std::invalid_argument("--preemption must be one of: 0, 1, false, true");
 }
 
+bool is_folder_flag(const std::string& flag) {
+    return flag == "--family" || flag == "--xclbin-folder";
+}
+
+std::string validate_name(const std::string& flag, const std::string& value) {
+    const bool plain = std::isalnum(static_cast<unsigned char>(value.front())) &&
+        std::all_of(value.begin(), value.end(), [](unsigned char c) {
+            return std::isalnum(c) || c == '.' || c == '-' || c == '_';
+        });
+    if (!plain) {
+        throw std::invalid_argument(flag + " must be a name, not a path: " + value);
+    }
+    return value;
+}
+
 std::string validate_value(const std::string& flag, const std::string& value, int ctx_size) {
+    if (is_folder_flag(flag)) {
+        return validate_name(flag, value);
+    }
     if (flag == "--pmode") {
         return validate_pmode(value);
     }
@@ -141,7 +160,8 @@ std::string validate_value(const std::string& flag, const std::string& value, in
 
 } // namespace
 
-FLMArgResolution resolve_flm_args(const std::string& flm_args, int ctx_size) {
+FLMArgResolution resolve_flm_args(const std::string& flm_args, int ctx_size,
+                                  FlmModelSource source) {
     std::vector<std::string> tokens = tokenize(flm_args);
     FLMArgResolution resolution;
     std::set<std::string> seen_flags;
@@ -162,11 +182,21 @@ FLMArgResolution resolve_flm_args(const std::string& flm_args, int ctx_size) {
         if (i + 1 >= tokens.size()) {
             throw std::invalid_argument("flm_args flag requires a value: " + flag);
         }
+        if (is_folder_flag(flag) && source != FlmModelSource::Folder) {
+            throw std::invalid_argument(
+                flag + " only applies to FastFlowLM model folders from extra_models_dir");
+        }
 
         const std::string canonical_value = validate_value(flag, tokens[i + 1], ctx_size);
         resolution.args.push_back(flag);
         resolution.args.push_back(canonical_value);
         i += 2;
+    }
+
+    if (source == FlmModelSource::Folder && seen_flags.count("--family") == 0) {
+        throw std::invalid_argument(
+            "FastFlowLM needs the model family to run a model folder. Load it with "
+            "`--flm-args \"--family <family>\"`, for example `--flm-args \"--family qwen3\"`");
     }
 
     return resolution;
@@ -175,9 +205,12 @@ FLMArgResolution resolve_flm_args(const std::string& flm_args, int ctx_size) {
 std::vector<std::string> build_flm_serve_args(ModelType model_type,
                                               const std::string& checkpoint,
                                               int ctx_size, int port,
-                                              const FLMArgResolution& resolution) {
+                                              const FLMArgResolution& resolution,
+                                              FlmModelSource source) {
     std::vector<std::string> args = {"serve"};
-    if (model_type == ModelType::TRANSCRIPTION) {
+    if (source == FlmModelSource::Folder) {
+        args.insert(args.end(), {"--model-dir", checkpoint, "--ctx-len", std::to_string(ctx_size)});
+    } else if (model_type == ModelType::TRANSCRIPTION) {
         args.insert(args.end(), {"--asr", checkpoint});
     } else if (model_type == ModelType::EMBEDDING) {
         args.insert(args.end(), {"--embed", "1"});

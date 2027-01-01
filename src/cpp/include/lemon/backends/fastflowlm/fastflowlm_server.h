@@ -62,6 +62,9 @@ private:
 
     // Get the path to the flm executable from the install directory
     std::string get_flm_path();
+
+    // The name flm answers to. Differs from checkpoint_ for an imported model folder.
+    std::string served_model_;
 };
 
 namespace fastflowlm {

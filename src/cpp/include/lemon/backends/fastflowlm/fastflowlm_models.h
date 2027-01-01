@@ -13,6 +13,9 @@ namespace lemon {
 namespace backends {
 namespace fastflowlm {
 
+// The file that marks a directory as an FLM NPU model folder.
+inline constexpr char kModelFile[] = "model.q4nx";
+
 // Locate the FLM executable (install dir on Windows, system PATH on Linux).
 std::string find_flm_binary();
 

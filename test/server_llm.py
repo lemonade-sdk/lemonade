@@ -34,6 +34,7 @@ from utils.server_base import (
     run_server_tests,
     load_model,
     pull_model_with_retry,
+    set_server_config,
     OpenAI,
     AsyncOpenAI,
     httpx,
@@ -740,6 +741,76 @@ class LLMTests(ServerTestBase):
                 response1,
                 f"Different {param_name} should produce different outputs",
             )
+
+    @skip_if_unsupported("imported_model_folder")
+    def test_014b_imported_model_folder(self):
+        """A model folder in extra_models_dir runs once its family is named."""
+        installed = self.get_test_model("llm")
+        pull_model_with_retry(installed)
+        response = requests.get(
+            f"{self.base_url}/models/{installed}/files?include_paths=true",
+            headers=_auth_headers(),
+            timeout=TIMEOUT_DEFAULT,
+        )
+        response.raise_for_status()
+        folder = next(
+            os.path.dirname(file["path"])
+            for file in response.json()["files"]
+            if file["name"] == "config.json"
+        )
+        imported = f"extra.{os.path.basename(folder)}"
+
+        config = requests.get(
+            f"http://localhost:{PORT}/internal/config",
+            headers=_auth_headers(),
+            timeout=TIMEOUT_DEFAULT,
+        )
+        config.raise_for_status()
+        prior_dir = config.json().get("extra_models_dir", "")
+        set_server_config({"extra_models_dir": os.path.dirname(folder)})
+        try:
+            refused = load_model(imported)
+            self.assertNotEqual(refused.status_code, 200)
+            self.assertIn("--family", refused.text)
+
+            refused = load_model(imported, flm_args="--family not-a-family")
+            self.assertNotEqual(refused.status_code, 200)
+            self.assertIn("not-a-family", refused.text)
+
+            loaded = load_model(
+                imported,
+                flm_args=f"--family llama3 --xclbin-folder {os.path.basename(folder)}",
+            )
+            self.assertEqual(loaded.status_code, 200, loaded.text)
+
+            completion = self.get_openai_client().chat.completions.create(
+                model=imported,
+                messages=SIMPLE_MESSAGES,
+                max_completion_tokens=20,
+            )
+            self.assertTrue(completion.choices[0].message.content)
+
+            stream = self.get_openai_client().chat.completions.create(
+                model=imported,
+                messages=SIMPLE_MESSAGES,
+                max_completion_tokens=20,
+                stream=True,
+            )
+            self.assertTrue(
+                any(
+                    chunk.choices and chunk.choices[0].delta.content for chunk in stream
+                )
+            )
+        finally:
+            try:
+                requests.post(
+                    f"{self.base_url}/unload",
+                    json={"model_name": imported},
+                    headers=_auth_headers(),
+                    timeout=TIMEOUT_DEFAULT,
+                )
+            finally:
+                set_server_config({"extra_models_dir": prior_dir})
 
     # =========================================================================
     # EMBEDDINGS TESTS

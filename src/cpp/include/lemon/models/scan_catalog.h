@@ -39,6 +39,12 @@ class ScanCatalog {
                         const std::filesystem::path& search_path,
                         std::set<std::string>& claimed_names) const;
 
+    // An FLM model folder is one model: flm reads the directory, not a file in it.
+    void add_flm_folder(const std::filesystem::path& folder,
+                        std::map<std::string, ModelInfo>& discovered,
+                        const std::filesystem::path& search_path,
+                        std::set<std::string>& claimed_names) const;
+
     std::string extra_models_dir_;
     DeviceType device_;
 };
