@@ -32,7 +32,7 @@ public:
     SlotPolicy effective_slot_policy(const RecipeOptions& options) const override {
         if (options.has_option("slot_policy")) {
             if (const auto value = options.string_option("slot_policy")) {
-                if (const auto policy = slot_policy_from_string(*value)) {
+                if (const auto policy = slot_policy_option_value(*value)) {
                     return *policy;
                 }
             }

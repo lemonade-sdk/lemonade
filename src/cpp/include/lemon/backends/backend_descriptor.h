@@ -75,15 +75,15 @@ inline const char* slot_policy_to_string(SlotPolicy p) {
     return "standard";
 }
 
-// Inverse of slot_policy_to_string(); nullopt for unrecognized names. Used to
-// resolve a per-load "slot_policy" option (see BackendOption) on top of the
-// recipe-static descriptor default.
-inline std::optional<SlotPolicy> slot_policy_from_string(const std::string& name) {
+// Inverse of slot_policy_to_string(); nullopt for unrecognized names.
+// The "slot_policy" recipe option (see BackendOption) is a per-load
+// relaxation knob, not an identity switch: only the local-sharing policies
+// are user-selectable. Identity policies (ExclusiveNpu, Unmetered) describe
+// what a backend *is* and stay descriptor-owned.
+inline std::optional<SlotPolicy> slot_policy_option_value(const std::string& name) {
     if (name == "standard")        return SlotPolicy::Standard;
-    if (name == "exclusive_npu")   return SlotPolicy::ExclusiveNpu;
     if (name == "coexist_by_type") return SlotPolicy::CoexistByType;
     if (name == "exclusive_host")  return SlotPolicy::ExclusiveHost;
-    if (name == "unmetered")       return SlotPolicy::Unmetered;
     return std::nullopt;
 }
 

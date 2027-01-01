@@ -341,7 +341,7 @@ static SlotPolicy slot_policy_for_load(const std::string& recipe,
                                        const RecipeOptions& options) {
     if (options.has_option("slot_policy")) {
         if (const auto value = options.string_option("slot_policy")) {
-            if (const auto policy = slot_policy_from_string(*value)) {
+            if (const auto policy = slot_policy_option_value(*value)) {
                 return *policy;
             }
         }

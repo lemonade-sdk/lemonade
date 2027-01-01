@@ -130,6 +130,13 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `ctx_size` | `--ctx-size` | SIZE | -1 | Context size for the model |
 | `flm_args` | `--flm-args` | ARGS | "" | Safe flm serve tuning args: --pmode, --prefill-chunk-len, --img-pre-resize, --socket, --q-len, --preemption |
 
+#### `halogen` — Halogen
+
+| Option | CLI flag | Type | Default | Description |
+|--------|----------|------|---------|-------------|
+| `ctx_size` | `--ctx-size` | SIZE | -1 | Context size for the model |
+| `slot_policy` | — | ARGS | exclusive_host | Slot/eviction policy for this model: exclusive_host (default, owns the machine), standard (counts toward LRU slots), or coexist_by_type (one server per model type) |
+
 #### `gufo` — Gufo
 
 | Option | CLI flag | Type | Default | Description |
