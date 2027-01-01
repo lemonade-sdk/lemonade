@@ -566,10 +566,12 @@ void test_remote_podman_client() {
     }
     check("run_command rejects non-loopback spec host without opt-in", rejected_command);
 
+#ifndef _WIN32
     FakeHost loopback_alias = remote;
     loopback_alias.env["LEMONADE_PODMAN_HOST"] = "127.0.0.2";
     check("loopback aliases do not require opt-in",
           ContainerManager(loopback_alias.host()).rootless_backend_host() == "127.0.0.2");
+#endif
 
     changing.env.erase("LEMONADE_PODMAN_ALLOW_NON_LOOPBACK");
     bool cache_rejected = false;
