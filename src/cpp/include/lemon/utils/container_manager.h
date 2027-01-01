@@ -117,6 +117,9 @@ public:
     // Only rootless Podman publishes a port from an --internal network; under
     // rootful Podman or Docker, lemond connects at the container's address.
     bool rootless_podman() const;
+    // Address used to publish and reach rootless Podman's backend port.
+    // LEMONADE_PODMAN_HOST overrides the default loopback address.
+    std::string rootless_backend_host() const;
 
     // Every failed check of the tool on PATH and the account's access to it.
     // Rerun on each call, so a fix takes effect without a restart.

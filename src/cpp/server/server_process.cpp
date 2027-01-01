@@ -182,7 +182,7 @@ std::string ContainerProcess::start(const ServerCommand& command) {
     spawn(std::move(command_line), "", {});
 
     if (manager.rootless_podman()) {
-        return "127.0.0.1";
+        return manager.rootless_backend_host();
     }
     // The tool attaches the container's address asynchronously after `run` starts.
     const auto deadline =

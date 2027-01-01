@@ -19,6 +19,8 @@
 #include <lemon/utils/aixlog.hpp>
 
 #ifndef _WIN32
+#include <arpa/inet.h>
+#include <netdb.h>
 #include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -163,6 +165,36 @@ std::string name_token(const std::string& token) {
     return out;
 }
 
+std::string resolve_ipv4(const std::string& host) {
+#ifndef _WIN32
+    if (host.empty()) return "";
+
+    in_addr numeric{};
+    if (inet_pton(AF_INET, host.c_str(), &numeric) == 1) return host;
+
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* results = nullptr;
+    if (getaddrinfo(host.c_str(), nullptr, &hints, &results) != 0) return "";
+
+    std::string resolved;
+    for (const addrinfo* current = results; current; current = current->ai_next) {
+        if (current->ai_family != AF_INET) continue;
+        const auto* address = reinterpret_cast<const sockaddr_in*>(current->ai_addr);
+        char buffer[INET_ADDRSTRLEN]{};
+        if (inet_ntop(AF_INET, &address->sin_addr, buffer, sizeof(buffer))) {
+            resolved = buffer;
+            break;
+        }
+    }
+    if (results) freeaddrinfo(results);
+    return resolved;
+#else
+    return host;
+#endif
+}
+
 }  // namespace
 
 ContainerHost ContainerHost::real() {
@@ -198,6 +230,18 @@ ContainerManager::ContainerManager(ContainerHost host) : host_(std::move(host)) 
 ContainerManager& ContainerManager::global() {
     static ContainerManager instance;
     return instance;
+}
+
+std::string ContainerManager::rootless_backend_host() const {
+    const std::string configured = host_.env("LEMONADE_PODMAN_HOST");
+    if (configured.empty()) return "127.0.0.1";
+
+    const std::string resolved = resolve_ipv4(configured);
+    if (resolved.empty()) {
+        throw std::runtime_error("LEMONADE_PODMAN_HOST must resolve to an IPv4 address: " +
+                                 configured);
+    }
+    return resolved;
 }
 
 std::optional<ContainerTool> ContainerManager::tool() const {
@@ -525,7 +569,7 @@ std::vector<std::string> ContainerManager::run_command(const ContainerRunSpec& s
     if (rootless) {
         const std::string port = std::to_string(spec.port);
         argv.push_back("-p");
-        argv.push_back("127.0.0.1:" + port + ":" + port);
+        argv.push_back(rootless_backend_host() + ":" + port + ":" + port);
     }
 
     argv.push_back(spec.image);

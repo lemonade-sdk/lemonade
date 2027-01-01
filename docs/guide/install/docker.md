@@ -333,6 +333,12 @@ If the socket check fails, verify that `podman.socket` is active on the host.
 Verify the connection with `docker exec lemonade-server podman-remote info`,
 then use the Backend Manager to install a container backend.
 
+When `lemond` itself runs in a container on a bridge network, set
+`LEMONADE_PODMAN_HOST=host.docker.internal` and add `host.docker.internal:host-gateway`
+to the container's `extra_hosts`. Lemonade resolves that name to the host gateway and
+publishes rootless backend ports on that address instead of `127.0.0.1`. Model files
+must also have identical absolute paths on the host and in the Lemonade container.
+
 > **Security note:** Access to the Podman socket permits arbitrary container
 > operations as the host user, even when mounted read-only. Only grant it to a
 > trusted Lemonade container; never expose the socket over unauthenticated TCP.

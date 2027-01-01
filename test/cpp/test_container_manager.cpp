@@ -497,6 +497,23 @@ void test_remote_podman_client() {
     check("remote image inspection uses the selected client",
           !manager.has_image("missing-image") &&
               remote.runs.back().front() == "podman-remote");
+    check("remote rootless Podman defaults to loopback",
+          manager.rootless_backend_host() == "127.0.0.1");
+
+    FakeHost addressed = remote;
+    addressed.env["LEMONADE_PODMAN_HOST"] = "192.0.2.10";
+    const ContainerManager addressed_manager(addressed.host());
+    check("remote rootless Podman uses the configured backend address",
+          addressed_manager.rootless_backend_host() == "192.0.2.10" &&
+              join(addressed_manager.run_command(example_spec())).find(
+                  " -p 192.0.2.10:8001:8001") != std::string::npos);
+
+#ifndef _WIN32
+    FakeHost localhost_address = remote;
+    localhost_address.env["LEMONADE_PODMAN_HOST"] = "localhost";
+    check("podman host names are resolved for publishing",
+          ContainerManager(localhost_address.host()).rootless_backend_host() == "127.0.0.1");
+#endif
 
     FakeHost unreachable = remote;
     unreachable.podman_info_exit = 125;
