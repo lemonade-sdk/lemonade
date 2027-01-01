@@ -124,12 +124,15 @@ std::string ContainerProcess::start(const ServerCommand& command) {
     name_ = ContainerManager::container_name(instance, recipe_, backend_, model_);
     manager.remove_container(name_);
 
+    const bool rootless = manager.rootless_podman();
+    const std::string backend_host = rootless ? manager.rootless_backend_host() : "";
     utils::ContainerRunSpec spec;
     spec.name = name_;
     spec.recipe = recipe_;
     spec.backend = backend_;
     spec.model = model_;
     spec.port = command.port;
+    spec.backend_host = backend_host;
     spec.image = image_;
     spec.devices = policy_.devices;
     spec.cap_add = policy_.cap_add;
@@ -181,8 +184,8 @@ std::string ContainerProcess::start(const ServerCommand& command) {
                                   << join_command_line(command_line) << std::endl;
     spawn(std::move(command_line), "", {});
 
-    if (manager.rootless_podman()) {
-        return "127.0.0.1";
+    if (rootless) {
+        return backend_host;
     }
     // The tool attaches the container's address asynchronously after `run` starts.
     const auto deadline =

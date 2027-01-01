@@ -412,7 +412,7 @@ void LlamaCppServer::load(const std::string& model_name,
     std::string draft_path = model_info.resolved_path("draft");
     std::string lora_path = model_info.resolved_path("lora");
 
-    port_ = choose_port();
+    port_ = choose_port(container);
 
     std::string executable =
         container ? "" : BackendUtils::get_backend_binary_path(*llamacpp::spec(), llamacpp_backend);

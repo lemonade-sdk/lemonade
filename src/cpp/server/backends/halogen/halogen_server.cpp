@@ -829,7 +829,7 @@ void HalogenServer::load(const std::string& model_name, const ModelInfo& model_i
                              : kNativeContext;
 
     device_type_ = DEVICE_GPU;
-    port_ = choose_port();
+    port_ = choose_port(halogen::descriptor.container_for(kBackend));
 
     ServerCommand command;
     command.model_files = {checkpoint, lookup_table, draft, tokenizer, vision};
