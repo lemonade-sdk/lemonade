@@ -75,6 +75,18 @@ inline const char* slot_policy_to_string(SlotPolicy p) {
     return "standard";
 }
 
+// Inverse of slot_policy_to_string(); nullopt for unrecognized names. Used to
+// resolve a per-load "slot_policy" option (see BackendOption) on top of the
+// recipe-static descriptor default.
+inline std::optional<SlotPolicy> slot_policy_from_string(const std::string& name) {
+    if (name == "standard")        return SlotPolicy::Standard;
+    if (name == "exclusive_npu")   return SlotPolicy::ExclusiveNpu;
+    if (name == "coexist_by_type") return SlotPolicy::CoexistByType;
+    if (name == "exclusive_host")  return SlotPolicy::ExclusiveHost;
+    if (name == "unmetered")       return SlotPolicy::Unmetered;
+    return std::nullopt;
+}
+
 // Plain data declaring *what a backend is*. This is the single object the
 // registry, the CLI, /system-info, and the docs all read. Behavior lives in the
 // paired WrappedServer subclass (see backend_registry.h for how they bind).
