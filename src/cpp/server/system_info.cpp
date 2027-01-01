@@ -676,22 +676,23 @@ bool SystemInfo::backend_supports_arch(const std::string& recipe,
     }
     const std::string current_os = get_current_os();
     for (const auto& def : recipe_defs()) {
-        if (def.recipe != recipe || def.backend != matrix_backend) {
+        if (def.recipe != recipe || def.backend != matrix_backend ||
+            def.supported_os.count(current_os) == 0) {
             continue;
         }
         auto it = def.devices.find("amd_gpu");
-        if (it == def.devices.end()) {
-            return false;
-        }
-        if (!device_matches_constraint(arch, it->second)) {
-            return false;
+        if (it == def.devices.end() ||
+            !device_matches_constraint(arch, it->second)) {
+            continue;
         }
         auto excluded = def.excluded_families.find("amd_gpu");
         if (excluded != def.excluded_families.end() &&
             device_matches_constraint(arch, excluded->second)) {
-            return false;
+            continue;
         }
-        return arch_gate_allows(def.arch_gates, arch, current_os, channel);
+        if (arch_gate_allows(def.arch_gates, arch, current_os, channel)) {
+            return true;
+        }
     }
     return false;
 }

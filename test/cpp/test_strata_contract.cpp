@@ -86,9 +86,11 @@ int main(int argc, char** argv) {
     const lemon::json rdna2_assets = {
         {"strata-engine-9.8.7-linux-x86_64-hip-rx6000.tar.gz", "sha256:" + std::string(64, 'a')},
         {"strata-engine-9.8.7-windows-x86_64-hip-rdna2.tar.gz", "sha256:" + std::string(64, 'a')}};
+    const bool rocm_supported = lemon::get_current_os() == "linux" ||
+                                lemon::get_current_os() == "windows";
     for (const std::string arch : {"gfx1030", "gfx1031"}) {
-        check("Strata advertises supported RDNA2 architectures",
-              lemon::SystemInfo::backend_supports_arch("strata", "rocm", arch));
+        check("Strata advertises supported RDNA2 architectures on Linux and Windows",
+              lemon::SystemInfo::backend_supports_arch("strata", "rocm", arch) == rocm_supported);
         check("Linux RDNA2 architectures select the RX 6000 archive",
               strata::engine_asset("linux-x86_64", "rocm", arch, rdna2_assets) ==
                   "strata-engine-9.8.7-linux-x86_64-hip-rx6000.tar.gz");

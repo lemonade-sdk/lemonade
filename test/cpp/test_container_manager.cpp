@@ -915,6 +915,15 @@ void test_descriptors_and_pins() {
                                 versions[desc->recipe][backend].get<std::string>()));
         }
     }
+    const bool on_linux = lemon::get_current_os() == "linux";
+    const bool on_windows = lemon::get_current_os() == "windows";
+    check("gufo:rocm supports Strix Point only on Linux",
+          lemon::SystemInfo::backend_supports_arch("gufo", "rocm", "gfx1150") == on_linux);
+    check("gufo:rocm supports Strix Halo on Linux and Windows",
+          lemon::SystemInfo::backend_supports_arch("gufo", "rocm", "gfx1151") ==
+              (on_linux || on_windows));
+    check("gufo:rocm rejects unsupported AMD architectures",
+          !lemon::SystemInfo::backend_supports_arch("gufo", "rocm", "gfx1100"));
 #ifdef _WIN32
     check("gufo:rocm runs the release's Windows build on the host",
           lemon::backends::gufo::descriptor.container_for("rocm") == nullptr);
