@@ -26,11 +26,15 @@ public:
 
     // #4505: the descriptor pins the recipe to ExclusiveHost because halogen
     // owns the machine by default; a per-model "slot_policy" option relaxes it
-    // for checkpoints that fit alongside other local servers.
+    // for checkpoints that fit alongside other local servers. Guard on
+    // has_option(): descriptor defaults ladder into one global defaults table,
+    // so an unset knob must not resolve via string_option().
     SlotPolicy effective_slot_policy(const RecipeOptions& options) const override {
-        if (const auto value = options.string_option("slot_policy")) {
-            if (const auto policy = slot_policy_from_string(*value)) {
-                return *policy;
+        if (options.has_option("slot_policy")) {
+            if (const auto value = options.string_option("slot_policy")) {
+                if (const auto policy = slot_policy_from_string(*value)) {
+                    return *policy;
+                }
             }
         }
         return descriptor_ ? descriptor_->slot_policy : SlotPolicy::Standard;

@@ -334,11 +334,16 @@ static bool is_unmetered_recipe(const std::string& recipe) {
 // Per-load policy: an explicit "slot_policy" option (declared by the backend's
 // descriptor) wins over the recipe-static default, so a model can opt out of
 // its recipe's exclusivity (e.g. a small halogen checkpoint next to llamacpp).
+// Guard on has_option(): descriptor defaults fold into one global defaults
+// table (RecipeOptions::option_matching ladders into it), so an unset knob
+// would otherwise leak halogen's "exclusive_host" into every other recipe.
 static SlotPolicy slot_policy_for_load(const std::string& recipe,
                                        const RecipeOptions& options) {
-    if (const auto value = options.string_option("slot_policy")) {
-        if (const auto policy = slot_policy_from_string(*value)) {
-            return *policy;
+    if (options.has_option("slot_policy")) {
+        if (const auto value = options.string_option("slot_policy")) {
+            if (const auto policy = slot_policy_from_string(*value)) {
+                return *policy;
+            }
         }
     }
     return slot_policy_for_recipe(recipe);
@@ -1194,7 +1199,7 @@ void Router::load_model(const std::string& model_name,
         //   CoexistByType (flm): coexist with other FLM types (max 1 per type),
         //                but evict exclusive-NPU peers.
         // Standard/Unmetered backends share no device exclusivity.
-        switch (slot_policy_for_recipe(model_info.recipe)) {
+        switch (slot_policy_for_load(model_info.recipe, effective_options)) {
             case SlotPolicy::ExclusiveNpu: {
                 // Hardware exclusivity is stronger than count-based pools. Never
                 // alternate a router helper and its candidate across the same NPU:
@@ -1225,8 +1230,7 @@ void Router::load_model(const std::string& model_name,
                 std::vector<WrappedServer*> exclusive_peers;
                 for (const auto& server : loaded_servers_) {
                     if (server->is_backend_alive() && (server->get_device_type() & DEVICE_NPU) &&
-                        slot_policy_for_recipe(server->get_recipe_options().get_recipe()) !=
-                            SlotPolicy::CoexistByType) {
+                        slot_policy_for_server(server.get()) != SlotPolicy::CoexistByType) {
                         if (should_reject_residency_displacement(
                                 requested_residency_class,
                                 server->get_residency_class())) {
