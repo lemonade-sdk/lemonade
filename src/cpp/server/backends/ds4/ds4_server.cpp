@@ -101,7 +101,7 @@ void Ds4Server::load(const std::string& model_name, const ModelInfo& model_info,
     backend_manager_->install_backend(ds4::spec()->recipe, backend);
     const std::string image = BackendUtils::get_backend_image(ds4::descriptor.recipe, backend);
 
-    port_ = choose_port();
+    port_ = choose_port(ds4::descriptor.container_for(backend));
 
     std::vector<std::string> args;
     args.push_back("-m");

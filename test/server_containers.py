@@ -22,6 +22,7 @@ import requests
 from openai import OpenAI
 
 from utils.server_base import (
+    _auth_headers,
     load_model,
     pull_model_with_retry,
     unload_model,
@@ -137,9 +138,17 @@ class ContainerSmokeTest(unittest.TestCase):
         ).stdout.strip()
         # lemond publishes a loopback port only when it detects rootless Podman,
         # so this checks lemond's own view of the mode, not just the tool's.
+        # The smoke job can override the address to exercise non-loopback
+        # publishing as well.
+        rootless_podman = args.tool == "podman" and args.mode != "rootful"
+        podman_host = (
+            socket.gethostbyname(os.environ.get("LEMONADE_PODMAN_HOST") or "127.0.0.1")
+            if rootless_podman
+            else "127.0.0.1"
+        )
         published = tool("port", containers[0]).stdout.strip()
-        if args.mode == "rootless":
-            self.assertIn("-> 127.0.0.1:", published)
+        if rootless_podman:
+            self.assertIn(f"-> {podman_host}:", published)
         else:
             self.assertEqual(published, "")
 
@@ -151,6 +160,27 @@ class ContainerSmokeTest(unittest.TestCase):
             model=ENDPOINT_TEST_MODEL, messages=messages, max_completion_tokens=8
         )
         self.assertTrue(completion.choices[0].message.content)
+
+        if rootless_podman and podman_host != "127.0.0.1":
+            response = requests.get(
+                self.url("health"),
+                headers=_auth_headers(),
+                timeout=TIMEOUT_MODEL_OPERATION,
+            )
+            response.raise_for_status()
+            backend_url = next(
+                model["backend_url"]
+                for model in response.json()["all_models_loaded"]
+                if model.get("model_name") == ENDPOINT_TEST_MODEL
+            )
+            self.assertTrue(backend_url.startswith(f"http://{podman_host}:"))
+            direct_client = OpenAI(
+                base_url=backend_url, api_key="lemonade", timeout=TIMEOUT_MODEL_OPERATION
+            )
+            direct_completion = direct_client.chat.completions.create(
+                model=ENDPOINT_TEST_MODEL, messages=messages, max_completion_tokens=8
+            )
+            self.assertTrue(direct_completion.choices[0].message.content)
 
         streamed = ""
         for chunk in client.chat.completions.create(

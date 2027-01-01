@@ -119,7 +119,7 @@ void RocmFpxServer::load(const std::string& model_name,
     const int ctx_size = options.get_option("ctx_size");
     const std::string rocmfpx_args = options.get_option("rocmfpx_args");
     device_type_ = DEVICE_GPU;
-    port_ = choose_port();
+    port_ = choose_port(rocmfpx::descriptor.container_for(kBackend));
 
     ServerCommand command;
     command.program = rocmfpx::descriptor.binary;

@@ -590,8 +590,10 @@ void WrappedServer::backend_watchdog_loop() {
     }
 }
 
-int WrappedServer::choose_port() {
-    const int chosen_port = utils::ProcessManager::find_free_port(8001);
+int WrappedServer::choose_port(const ContainerPolicy* container) {
+    const int chosen_port = container
+                                ? utils::ContainerManager::global().find_free_port(8001)
+                                : utils::ProcessManager::find_free_port(8001);
     if (chosen_port < 0) {
         throw std::runtime_error("Failed to find free port for " + server_name_);
     }

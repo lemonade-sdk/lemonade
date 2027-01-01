@@ -1928,13 +1928,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {tool: podman, mode: rootless}
-          - {tool: podman, mode: rootful}
-          - {tool: docker, mode: rootful}
+          - {tool: podman, mode: rootless, podman_host: 127.0.0.2}
+          - {tool: podman, mode: rootful, podman_host: ""}
+          - {tool: docker, mode: rootful, podman_host: ""}
     env:
       LEMONADE_CI_MODE: "True"
       HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
       PYTHONIOENCODING: utf-8
+      LEMONADE_PODMAN_HOST: ${{ matrix.podman_host }}
     steps:
       - uses: actions/checkout@v5
 
