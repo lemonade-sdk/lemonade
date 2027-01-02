@@ -10,7 +10,6 @@
         "ok:all_models_loaded[].loaded": "boolean",
         "ok:all_models_loaded[].model_name": "string",
         "ok:all_models_loaded[].recipe": "string",
-        "ok:all_models_loaded[].recipe_options.ctx_size": "integer",
         "ok:status": "string"
       },
       "status": "active"

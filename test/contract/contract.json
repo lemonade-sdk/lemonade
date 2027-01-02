@@ -15,8 +15,7 @@
           "all_models_loaded[].model_name": "string",
           "all_models_loaded[].recipe": "string",
           "all_models_loaded[].device": "string",
-          "all_models_loaded[].loaded": "boolean",
-          "all_models_loaded[].recipe_options.ctx_size": "integer"
+          "all_models_loaded[].loaded": "boolean"
         }
       },
       "rules": [
