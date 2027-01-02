@@ -1,5 +1,7 @@
 from copy import deepcopy
+import os
 import runpy
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 runner = runpy.run_path(
@@ -10,6 +12,7 @@ runner = runpy.run_path(
 )
 annotate_pp = runner["annotate_pp"]
 check_regression = runner["check_regression"]
+find_previous_result = runner["find_previous_result"]
 prefill_tps_mean = runner["prefill_tps_mean"]
 
 
@@ -71,7 +74,30 @@ def test_prefill_annotations():
     assert v2 == expected
 
 
+def test_previous_result():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        current = root / "run-20270102T000000Z.json"
+        assert find_previous_result(current) is None
+
+        older = root / "run-20261231T235959Z.json"
+        older.touch()
+        assert find_previous_result(current) == older
+
+        latest = root / "run-20270101T010000Z.json"
+        latest.touch()
+        os.utime(latest, (1, 1))
+        assert find_previous_result(current) == latest
+
+        current.touch()
+        (root / "run-20270103T000000Z.json").touch()
+        (root / "run-20270101T020000Z.ctx4096.json").touch()
+        (root / "run-20270101T020000Z-regression.json").touch()
+        assert find_previous_result(current) == latest
+
+
 def main():
+    test_previous_result()
     test_prefill_annotations()
     backend = {"method": "backend", "mean": 100}
     ttft = {"method": "backend_prefill", "mean": 100}

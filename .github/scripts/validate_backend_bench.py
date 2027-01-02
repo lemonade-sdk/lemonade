@@ -543,16 +543,16 @@ def run_bench(
 # ---------------------------------------------------------------------------
 
 
-def find_previous_result(results_dir: Path, fork_id: str, model: str) -> Path | None:
-    model_dir = results_dir / fork_id / model
-    if not model_dir.exists():
-        return None
-    runs = sorted(
-        [p for p in model_dir.glob("run-*.json") if "regression" not in p.name],
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
+def find_previous_result(run_file: Path) -> Path | None:
+    """Use the closest earlier UTC run, regardless of checkout or copy times."""
+    prior = (
+        path
+        for path in run_file.parent.glob("run-*.json")
+        if path.name < run_file.name
+        and re.fullmatch(r"run-[0-9]{8}T[0-9]{6}Z[.]json", path.name)
+        and path.is_file()
     )
-    return runs[1] if len(runs) > 1 else None
+    return max(prior, key=lambda p: p.name, default=None)
 
 
 def bench_models(data: dict, model: str | None = None) -> list[dict]:
@@ -904,7 +904,7 @@ def main() -> int:
                 f"\n  Model: {model} (--auto-pull enabled, first run may download weights)"
             )
             run_file = output_dir / fork_id / model / f"run-{timestamp}.json"
-            prev_result = find_previous_result(output_dir, fork_id, model)
+            prev_result = find_previous_result(run_file)
 
             result = run_bench(
                 fork,
